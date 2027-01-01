@@ -716,3 +716,117 @@ describe('Money Map first months', () => {
     expect(steps).toEqual(expect.arrayContaining(['Second monthCompare the two', 'Third monthWhat changed', 'Fourth monthHabits']))
   })
 })
+
+// A row kept off the screen is still there to be printed, so it is hidden by class alone.
+const onScreen = el => !el.closest('.hidden')
+const names = (within_, selector) => [...within_.querySelectorAll(selector)].filter(onScreen)
+
+describe('Money Map shows the first few of a long list', () => {
+  const plain = (key, over) => ({ key, label: key, kind: 'category', average: 100, recent: 100, earlier: 100, change: 0, moved: false, sustained: null, stood_out: null, payees: [], ...over })
+  const many = [
+    ...['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven'].map(k => plain(k)),
+    plain('Eight', { change: 50, moved: true, sustained: true }),
+    plain('Nine', { change: 50, moved: true, sustained: false, stood_out: { month: '2026-10', total: 150 } }),
+    plain('Ten'),
+  ]
+  const charge = (name, amount, spending = true) => ({ name, keys: [name.toUpperCase()], category: 'Bills', amount, cadence: 'monthly', active: true, yearly: amount * 12, spending, paid_on: null, usual_day: 1 })
+  const charges = [
+    charge('Rent', 900), charge('Power', 800), charge('Water', 300), charge('Phone', 200), charge('Gym', 100),
+    charge('Fund A', 700, false), charge('Fund B', 600, false), charge('Fund C', 50, false),
+  ]
+
+  beforeEach(() => {
+    habits = {
+      ...HABITS,
+      months: HABITS.months.map(m => (m.month === '2026-10' ? { ...m, rows: many.map(c => row(c.key, 100)) } : m)),
+      categories: many,
+      recurring: charges,
+    }
+  })
+
+  const categoryRows = card => names(card, 'li > button').map(b => b.textContent.match(/^[A-Z][a-z]+/)[0])
+  const repeatRows = card => names(card, '[data-row="repeat"]').map(a => a.querySelector('[title]').title)
+
+  it('lists the first six categories and any that changed, and the rest when asked', async () => {
+    renderPage()
+    const card = await panelOf('Categories')
+    expect(categoryRows(card)).toEqual(['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Eight', 'Nine'])
+    const more = within(card).getByRole('button', { name: 'Show all 10' })
+    expect(more).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(more)
+    expect(categoryRows(card)).toHaveLength(10)
+    const fewer = within(card).getByRole('button', { name: 'Show fewer' })
+    expect(fewer).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(fewer)
+    expect(categoryRows(card)).toHaveLength(8)
+  })
+
+  it('never hides the category a link asks for', async () => {
+    renderPage('/money-map?category=Ten')
+    const card = await panelOf('Categories')
+    expect(categoryRows(card)).toContain('Ten')
+    expect(categoryRows(card)).not.toContain('Seven')
+  })
+
+  it('reads out "About the same" without showing it', async () => {
+    renderPage()
+    const card = await panelOf('Categories')
+    const row_ = within(card).getByRole('button', { name: /^One .*About the same/ })
+    expect(within(row_).getByText('About the same')).toHaveClass('sr-only')
+    expect(within(card).getByRole('button', { name: /^Nine/ })).toHaveTextContent('Varies')
+    expect(within(card).getByText('Varies')).not.toHaveClass('sr-only')
+  })
+
+  it('lists the five largest repeats under their own headings, and all of them when asked', async () => {
+    renderPage()
+    const card = await panelOf('Repeats every month')
+    expect(repeatRows(card)).toEqual(['Rent', 'Power', 'Water', 'Fund A', 'Fund B'])
+    // The share is of every charge, not of those listed: 2,300 of 26,000.
+    expect(card).toHaveTextContent('9% of an average month')
+    fireEvent.click(within(card).getByRole('button', { name: 'Show all 8' }))
+    expect(repeatRows(card)).toEqual(['Rent', 'Power', 'Water', 'Phone', 'Gym', 'Fund A', 'Fund B', 'Fund C'])
+    expect(within(card).getByRole('button', { name: 'Show fewer' })).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('keeps one charge in view when the five largest repeats are all investments', async () => {
+    habits = { ...habits, recurring: [charge('Gym', 100), ...[1, 2, 3, 4, 5, 6].map(n => charge(`Fund ${n}`, 1000 - n, false))] }
+    renderPage()
+    const card = await panelOf('Repeats every month')
+    expect(repeatRows(card)).toEqual(['Gym', 'Fund 1', 'Fund 2', 'Fund 3', 'Fund 4'])
+  })
+
+  it('leaves out a part that has no row among the five largest, with its heading', async () => {
+    habits = { ...habits, recurring: [...charges.filter(c => c.spending), charge('Fund C', 50, false)] }
+    renderPage()
+    const card = await panelOf('Repeats every month')
+    expect(onScreen(within(card).getByText('Invested every month, not counted above'))).toBe(false)
+  })
+
+  it('opens the whole list from the finding of what repeats', async () => {
+    renderPage()
+    fireEvent.click(await findingNamed(/repeats every month/))
+    expect(repeatRows(region('Repeats every month'))).toHaveLength(8)
+    expect(document.activeElement).toContainElement(screen.getByRole('heading', { name: 'Repeats every month' }))
+  })
+
+  it('prints every row and no button to show them', async () => {
+    renderPage()
+    for (const name of ['Categories', 'Repeats every month']) {
+      const card = await panelOf(name)
+      for (const kept of card.querySelectorAll('.hidden:not([class*="@"])')) expect(kept).toHaveClass('print:block')
+      expect(within(card).getByRole('button', { name: /^Show all/ })).toHaveClass('print:hidden')
+    }
+  })
+
+  it('offers nothing to open when the lists are short', async () => {
+    habits = { ...habits, categories: many.slice(0, 6), recurring: charges.slice(0, 5) }
+    renderPage()
+    await panelOf('Categories')
+    expect(screen.queryByRole('button', { name: /^Show (all \d|fewer)/ })).toBeNull()
+  })
+
+  it('does not ask for a choice under the average month', async () => {
+    renderPage()
+    expect(await panelOf('An average month')).not.toHaveTextContent('to look closer')
+  })
+})

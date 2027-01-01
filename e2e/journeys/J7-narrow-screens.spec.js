@@ -147,6 +147,12 @@ test.describe('J7 narrow screens', () => {
       await details.getByText(part, { exact: true }).click()
       await expectAmounts(details.locator('ul > li'), part)
     }
+    // The two long lists show their first rows; every row is checked once they are opened.
+    for (const list of ['Categories', 'Repeats every month']) {
+      const card = page.getByRole('region', { name: list })
+      await card.getByRole('button', { name: /^Show all \d+$/ }).click()
+      await expect(card.getByRole('button', { name: 'Show fewer' })).toBeVisible()
+    }
     for (const list of ['Categories', 'Repeats every month', 'Where you go most']) {
       await expectAmounts(page.getByRole('region', { name: list }).locator('ul > li'), list)
     }
@@ -631,6 +637,9 @@ test.describe('J7 narrow screens, a year on Money Map', () => {
         await open(page, route)
         const categories = page.getByRole('region', { name: 'Categories' })
         await expect(categories.getByRole('button', { name: /^Food & Dining/ })).toBeVisible()
+        // Every row is looked at, so a list that shows only its first rows is opened.
+        const more = page.getByRole('main').getByRole('button', { name: /^Show all \d+$/ })
+        while (await more.count()) await more.first().click()
         for (const name of ['Housing', 'Food & Dining', 'Bills & Utilities', 'Entertainment', 'Transport', 'Shopping']) {
           const text = categories.getByText(name, { exact: true })
           const box = await text.evaluate((el) => ({ shown: el.clientWidth, needed: el.scrollWidth }))
