@@ -4,7 +4,7 @@
 // cannot be confirmed with Enter. Many waiting are answered by payee, or all the fairly sure
 // ones at once, each one answer that one Undo takes back.
 import { test, expect } from '../fixtures.js'
-import { fewWaiting, open, skipToPayment, waitForRows, withFilters, pressShellButton } from '../lib/ui.js'
+import { fewWaiting, open, skipToPayment, waitForRows, withFilters, pressShellButton, openDetails } from '../lib/ui.js'
 import { sortedByServer, uploadFixture } from '../lib/statement.js'
 import { CLEAN_REASON } from '../stub-model.js'
 
@@ -595,7 +595,8 @@ test.describe('J4 internals stay out of sight', () => {
     const labelled = (await app.api.get('/transactions?limit=500&include=annotation')).find((t) => t.annotation_id && t.txn_date.startsWith('2026-11'))
     await page.locator(`[data-txn-id="${labelled.id}"]`).click()
     const drawer = page.getByRole('dialog', { name: /this transaction$/ })
-    await expect(drawer.getByRole('button', { name: 'Close' }).first()).toBeVisible()
+    await openDetails(page)
+    await expect(drawer.getByText('As printed on the statement')).toBeVisible()
     await expect(drawer.getByText(/^(from history|guess|remembered payee|you|rule|your rule|your rule for small payments|imported|paired)$/)).toHaveCount(0)
     expect(await drawer.innerText()).not.toMatch(/\b(from history|remembered payee|your rule|your rule for small payments)\b|\d+%/)
     await page.keyboard.press('Escape')
@@ -645,6 +646,7 @@ test.describe('J4 internals stay out of sight', () => {
     await waitForRows(page)
     const labelled = (await app.api.get('/transactions?limit=500&include=annotation')).find((t) => t.annotation_id && t.txn_date.startsWith('2026-11'))
     await page.locator(`[data-txn-id="${labelled.id}"]`).click()
+    await openDetails(page)
     await expect(page.getByRole('dialog', { name: /this transaction$/ }).getByText(/^(from history|guess|remembered payee|you|rule|your rule|imported|paired|not sorted)$/)).toBeVisible()
   })
 })
@@ -852,6 +854,39 @@ test.describe('J4 the keyboard outside Check', () => {
     expect(await pointerClicks(), 'clicks that came from a pointer').toBe(0)
   })
 
+  test('More opens and closes from the keyboard, and keeps what was typed inside it', async ({ page }) => {
+    await open(page, '/transactions')
+    await waitForRows(page)
+    await tabTo(page, page.getByRole('row').nth(1))
+    await page.keyboard.press('Enter')
+    const panel = page.getByRole('dialog', { name: /(Categorise|Edit) this transaction/ })
+    await expect(panel.getByRole('combobox', { name: 'Category', exact: true })).toBeVisible()
+    await expect(panel.getByRole('textbox', { name: 'Tags' })).toBeHidden()
+
+    const more = panel.getByRole('button', { name: /^More/ })
+    await tabTo(page, more)
+    await page.keyboard.press('Enter')
+    await expect(more).toHaveAttribute('aria-expanded', 'true')
+    await tabTo(page, panel.getByRole('button', { name: /^(Edit note|Add a note)$/ }))
+    await page.keyboard.press('Enter')
+    const note = panel.getByRole('textbox', { name: 'Your note' })
+    await expect(note).toBeFocused()
+    await note.fill('Half a thought')
+
+    await more.focus()
+    await page.keyboard.press('Enter')
+    await expect(note).toBeHidden()
+    await expect(more).toHaveAccessibleName(/Unsaved note/)
+    // Nothing hidden is a stop for Tab.
+    for (let i = 0; i < 12; i++) {
+      await page.keyboard.press('Tab')
+      expect(await page.evaluate(() => document.activeElement?.closest('[hidden]') === null), 'focus in the closed section').toBe(true)
+    }
+    await more.focus()
+    await page.keyboard.press('Enter')
+    await expect(note).toHaveValue('Half a thought')
+  })
+
   test('the search opens with the cursor in its field, so typing works at once', async ({ page }) => {
     await open(page, '/month')
     await pressShellButton(page, 'Search')
@@ -867,7 +902,8 @@ test.describe('J4 the keyboard outside Check', () => {
     await page.getByRole('row').nth(1).click()
     const panel = page.getByRole('dialog', { name: /(Categorise|Edit) this transaction/ })
     await expect(panel).toBeVisible()
-    await page.getByRole('button', { name: /^(Edit|Add) note$/ }).click()
+    await openDetails(page)
+    await page.getByRole('button', { name: /^(Edit note|Add a note)$/ }).click()
     const note = page.getByRole('textbox', { name: 'Your note' })
     await expect(note).toBeFocused()
     const typed = await note.inputValue()
@@ -959,6 +995,7 @@ test.describe('J4 the keyboard outside Check', () => {
   test('Escape in a field of the open payment leaves the field first, and closes the panel second', async ({ page }) => {
     await open(page, '/transactions')
     await page.getByRole('row').nth(1).click()
+    await openDetails(page)
     await expect(page.getByText('As printed on the statement')).toBeVisible()
     const tags = page.getByPlaceholder(/type and press Enter/)
     await tags.click()
