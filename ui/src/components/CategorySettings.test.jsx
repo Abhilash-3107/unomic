@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 
 const { mockApi } = vi.hoisted(() => ({ mockApi: { get: vi.fn(), post: vi.fn(), patch: vi.fn() } }))
 vi.mock('../lib/api.js', () => ({ api: mockApi, ApiError: class extends Error {} }))
@@ -7,12 +8,17 @@ const noopToast = vi.fn()
 vi.mock('../contexts/ToastContext.jsx', () => ({ useToast: () => noopToast }))
 
 import CategorySettings from './CategorySettings.jsx'
+import { announceUndone } from '../lib/undone.js'
 
 const CATS = [
   { id: 'food', name: 'Food', parent_id: null },
   { id: 'cafe', name: 'Cafes', parent_id: 'food' },
   { id: 'rest', name: 'Restaurants', parent_id: 'food' },
+  { id: 'travel', name: 'Travel', parent_id: null },
 ]
+
+// A closed category is one line; its name and how many it holds open it.
+const openFood = async () => fireEvent.click(await screen.findByRole('button', { name: /^Food 2 subcategories/ }))
 
 describe('CategorySettings when a reload fails after a change', () => {
   beforeEach(() => {
@@ -27,7 +33,8 @@ describe('CategorySettings when a reload fails after a change', () => {
       return Promise.resolve(path === '/categories' ? CATS : { duplicates: [], orphans: [] })
     })
     render(<CategorySettings />)
-    expect(await screen.findByText('Cafes')).toBeInTheDocument()
+    await openFood()
+    expect(screen.getByText('Cafes')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 
     failing = true
@@ -52,7 +59,7 @@ describe('CategorySettings controls', () => {
 
   it('names every subcategory action and shows it without a hover, so a keyboard or a touch screen can reach it', async () => {
     render(<CategorySettings />)
-    await screen.findByText('Cafes')
+    await openFood()
     // Not hidden until hovered: nothing in the row carries an opacity of zero.
     const rename = screen.getByRole('button', { name: 'Rename Cafes' })
     expect(rename.className).not.toMatch(/opacity-0/)
@@ -63,7 +70,7 @@ describe('CategorySettings controls', () => {
 
   it('renames in place with a named field and named save and cancel buttons, and Escape cancels', async () => {
     render(<CategorySettings />)
-    await screen.findByText('Cafes')
+    await openFood()
     fireEvent.click(screen.getByRole('button', { name: 'Rename Cafes' }))
     const field = screen.getByRole('textbox', { name: 'New name for Cafes' })
     expect(field).toHaveFocus()
@@ -76,7 +83,7 @@ describe('CategorySettings controls', () => {
   it('says which subcategory was renamed, and to what', async () => {
     mockApi.patch.mockResolvedValue({ change_id: 'c1' })
     render(<CategorySettings />)
-    await screen.findByText('Cafes')
+    await openFood()
     fireEvent.click(screen.getByRole('button', { name: 'Rename Cafes' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'New name for Cafes' }), { target: { value: 'R1' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save name' }))
@@ -86,9 +93,88 @@ describe('CategorySettings controls', () => {
   it('says which subcategory was merged into which', async () => {
     mockApi.post.mockResolvedValue({ moved: 2, change_id: 'c1' })
     render(<CategorySettings />)
-    await screen.findByText('Cafes')
+    await openFood()
     fireEvent.click(screen.getByRole('button', { name: 'Merge Cafes into another subcategory' }))
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'rest' } })
     await waitFor(() => expect(noopToast.mock.calls.at(-1)?.[0]).toBe('Merged "Cafes" into "Restaurants" - 2 transactions moved'))
+  })
+})
+
+describe('CategorySettings closed groups', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockApi.get.mockImplementation(path => Promise.resolve(path === '/categories' ? CATS : { duplicates: [], orphans: [] }))
+    mockApi.post.mockResolvedValue({ moved: 1, change_id: 'c1' })
+    mockApi.patch.mockResolvedValue({ change_id: 'c1' })
+  })
+  const food = () => screen.getByRole('button', { name: /^Food / })
+
+  it('shows one closed line per category with how many it holds', async () => {
+    render(<CategorySettings />)
+    expect(await screen.findByRole('button', { name: /^Food 2 subcategories/ })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('button', { name: /^Travel No subcategories/ })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Cafes')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add a subcategory to Food' })).not.toBeInTheDocument()
+  })
+
+  it('stays open after a change in it, and after its undo', async () => {
+    const user = userEvent.setup()
+    render(<CategorySettings />)
+    await openFood()
+    await user.click(screen.getByRole('button', { name: 'Rename Cafes' }))
+    await user.keyboard('{Control>}a{/Control}Tea{Enter}')
+    await waitFor(() => expect(mockApi.patch).toHaveBeenCalled())
+    expect(food()).toHaveAttribute('aria-expanded', 'true')
+    await act(async () => announceUndone({ ids: ['c1'], transactions: [] }))
+    expect(food()).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('Cafes')).toBeInTheDocument()
+  })
+
+  it('returns focus to the Add button when adding is cancelled or saved', async () => {
+    const user = userEvent.setup()
+    render(<CategorySettings />)
+    await openFood()
+    const add = () => screen.getByRole('button', { name: 'Add a subcategory to Food' })
+    await user.click(add())
+    expect(screen.getByRole('textbox', { name: 'New subcategory in Food' })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(add()).toHaveFocus()
+    await user.click(add())
+    await user.keyboard('Bakery{Enter}')
+    await waitFor(() => expect(add()).toHaveFocus())
+  })
+
+  it('returns focus to the rename and merge buttons on cancel', async () => {
+    const user = userEvent.setup()
+    render(<CategorySettings />)
+    await openFood()
+    await user.click(screen.getByRole('button', { name: 'Rename Cafes' }))
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('button', { name: 'Rename Cafes' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Merge Cafes into another subcategory' }))
+    expect(screen.getByRole('combobox', { name: 'Merge Cafes into' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Cancel merge' }))
+    expect(screen.getByRole('button', { name: 'Merge Cafes into another subcategory' })).toHaveFocus()
+  })
+
+  it('puts focus on the category after a merge took the row away', async () => {
+    const user = userEvent.setup()
+    render(<CategorySettings />)
+    await openFood()
+    await user.click(screen.getByRole('button', { name: 'Merge Cafes into another subcategory' }))
+    await user.selectOptions(screen.getByRole('combobox'), 'rest')
+    await waitFor(() => expect(food()).toHaveFocus())
+  })
+
+  it('keeps a half-typed name when the category is closed and opened again', async () => {
+    const user = userEvent.setup()
+    render(<CategorySettings />)
+    await openFood()
+    await user.click(screen.getByRole('button', { name: 'Add a subcategory to Food' }))
+    await user.keyboard('Bak')
+    await user.click(food())
+    await user.click(food())
+    expect(screen.getByRole('textbox', { name: 'New subcategory in Food' })).toHaveValue('Bak')
+    expect(food()).toHaveFocus()
   })
 })

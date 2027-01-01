@@ -31,7 +31,11 @@ function renderRules() {
   return render(<PrivacyProvider><UserRules /></PrivacyProvider>)
 }
 
+const ADD = 'Add rule for a word'
+const openForm = () => fireEvent.click(screen.getByRole('button', { name: ADD }))
+
 async function fillDraft() {
+  if (!screen.queryByLabelText(/When the transaction mentions/)) openForm()
   fireEvent.change(screen.getByLabelText(/When the transaction mentions/), { target: { value: 'zepto' } })
   // CategoryPicker loads the taxonomy asynchronously; pick once it's there.
   await screen.findByRole('option', { name: 'Food & Dining' })
@@ -63,7 +67,7 @@ describe('UserRules', () => {
     renderRules()
     await fillDraft()
     await waitFor(() => expect(screen.getByText(/Also categorise the 2 existing matches now/)).toBeInTheDocument())
-    fireEvent.click(screen.getByText('Add rule'))
+    fireEvent.click(screen.getByRole('button', { name: 'Add rule' }))
     await waitFor(() => expect(mockApi.post).toHaveBeenCalledWith('/rules', expect.objectContaining({ pattern: 'zepto' })))
     expect(mockApi.post).not.toHaveBeenCalledWith('/rules/r1/apply')
     expect(await screen.findByText('"zepto"')).toBeInTheDocument()
@@ -74,10 +78,12 @@ describe('UserRules', () => {
         : path === '/rules/preview' ? Promise.resolve(PREVIEW)
           : Promise.resolve({ relabeled: 1, labeled: 1, protected: 1, unchanged: 0 })
     ))
+    // The form closed on saving, so this opens it again.
+    await waitFor(() => expect(screen.queryByLabelText(/When the transaction mentions/)).not.toBeInTheDocument())
     await fillDraft()
     await screen.findByRole('checkbox')
     fireEvent.click(screen.getByRole('checkbox'))
-    fireEvent.click(screen.getByText('Add rule'))
+    fireEvent.click(screen.getByRole('button', { name: 'Add rule' }))
     await waitFor(() => expect(mockApi.post).toHaveBeenCalledWith('/rules/r2/apply'))
   })
 
@@ -143,7 +149,7 @@ describe('UserRules', () => {
     await waitFor(() => expect(apply).not.toHaveAttribute('aria-busy'))
   })
 
-  it('moves focus to the next rule after removing one, and to the form after removing the last', async () => {
+  it('moves focus to the next rule after removing one, and to the add button after removing the last', async () => {
     const two = [RULE, { ...RULE, id: 'r2', pattern: 'swiggy' }]
     mockApi.get.mockImplementation(path => Promise.resolve(path === '/categories' ? TREE : two))
     mockApi.delete.mockResolvedValue(null)
@@ -158,7 +164,73 @@ describe('UserRules', () => {
     screen.getByRole('button', { name: 'Remove rule "swiggy"' }).focus()
     await user.keyboard('{Enter}')
     await waitFor(() => expect(screen.queryByRole('switch', { name: 'Use rule "swiggy"' })).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: ADD })).toHaveFocus()
+  })
+})
+
+describe('UserRules add form', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockApi.get.mockImplementation(path => Promise.resolve(path === '/categories' ? TREE : []))
+    mockApi.post.mockImplementation(path => Promise.resolve(path === '/rules/preview' ? PREVIEW : RULE))
+  })
+
+  it('is closed at first, and opens with focus in its first field', async () => {
+    const user = userEvent.setup()
+    renderRules()
+    await screen.findByText('No rules yet')
+    expect(screen.queryByLabelText(/When the transaction mentions/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: ADD }))
     expect(screen.getByLabelText(/When the transaction mentions/)).toHaveFocus()
+    expect(screen.getByText(/Your rules run first/)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['Escape', user => user.keyboard('{Escape}')],
+    ['Close', user => user.click(screen.getByRole('button', { name: 'Close' }))],
+  ])('closes with %s, returns focus to its button and keeps what was typed', async (_how, close) => {
+    const user = userEvent.setup()
+    renderRules()
+    await user.click(screen.getByRole('button', { name: ADD }))
+    await user.keyboard('gym')
+    await close(user)
+    expect(screen.queryByLabelText(/When the transaction mentions/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: ADD })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: ADD }))
+    expect(screen.getByLabelText(/When the transaction mentions/)).toHaveValue('gym')
+  })
+
+  it('closes after saving, empty for the next one, with focus back on its button', async () => {
+    const user = userEvent.setup()
+    renderRules()
+    await fillDraft()
+    await user.click(screen.getByRole('button', { name: 'Add rule' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: ADD })).toHaveFocus())
+    openForm()
+    expect(screen.getByLabelText(/When the transaction mentions/)).toHaveValue('')
+  })
+
+  it('stays open, with the draft, when saving fails', async () => {
+    mockApi.post.mockImplementation(path => (path === '/rules/preview' ? Promise.resolve(PREVIEW) : Promise.reject(new Error('no'))))
+    renderRules()
+    await fillDraft()
+    fireEvent.click(screen.getByRole('button', { name: 'Add rule' }))
+    await waitFor(() => expect(toast).toHaveBeenCalled())
+    expect(screen.getByLabelText(/When the transaction mentions/)).toHaveValue('zepto')
+  })
+
+  it('says the rule was added, and closes, when only categorising the existing ones failed', async () => {
+    mockApi.post.mockImplementation(path => (
+      path === '/rules/preview' ? Promise.resolve(PREVIEW)
+        : path === '/rules' ? Promise.resolve(RULE) : Promise.reject(new Error('no'))
+    ))
+    renderRules()
+    await fillDraft()
+    fireEvent.click(await screen.findByRole('checkbox'))
+    fireEvent.click(screen.getByRole('button', { name: 'Add rule' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: ADD })).toBeInTheDocument())
+    expect(toast.mock.calls.some(([words]) => /categorise the existing/.test(words))).toBe(true)
+    expect(screen.getByText('"zepto"')).toBeInTheDocument()
   })
 })
 
@@ -166,6 +238,8 @@ describe('UserRules examples', () => {
   it('names no shop of one country', async () => {
     mockApi.get.mockResolvedValue([])
     renderRules()
-    expect(await screen.findByLabelText(/When the transaction mentions/)).toHaveAttribute('placeholder', 'e.g. gym, landlord, pharmacy')
+    fireEvent.click(screen.getByRole('button', { name: 'Add rule for a word' }))
+    expect(screen.getByLabelText(/When the transaction mentions/)).toHaveAttribute('placeholder', 'e.g. gym, landlord, pharmacy')
+    await screen.findByText('No rules yet')
   })
 })

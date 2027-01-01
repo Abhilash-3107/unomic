@@ -13,6 +13,7 @@ import { cx } from './ui/cx.js'
 import { useLoad } from '../lib/useLoad.js'
 import { useBusyId } from '../lib/useBusyId.js'
 import { couldnt } from '../lib/errors.js'
+import { useAddForm } from '../lib/useAddForm.js'
 import { shortName } from '../lib/text.js'
 
 const EMPTY = { pattern: '', category: '', subcategory: '', merchant: '' }
@@ -62,9 +63,9 @@ export default function UserRules() {
   const [saving, setSaving] = useState(false)
   const { busyId, run } = useBusyId()
   const listRef = useRef(null)
-  const patternRef = useRef(null)
+  const form = useAddForm()
   // Where focus goes once a removed rule's row is gone: the next rule's switch, or
-  // the add form when none is left. Never the page.
+  // the way to add one when none is left. Never the page.
   const focusAfterRemove = useRef(null)
 
   useEffect(() => {
@@ -72,7 +73,8 @@ export default function UserRules() {
     if (!target) return
     focusAfterRemove.current = null
     const next = target.id && listRef.current?.querySelector(`[data-rule-switch="${target.id}"]`)
-    ;(next || patternRef.current)?.focus()
+    ;(next || form.fallback())?.focus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a changed list moves focus
   }, [data])
 
   // Live preview while typing, debounced so each keystroke isn't a scan.
@@ -106,14 +108,21 @@ export default function UserRules() {
       let msg = `Rule added: "${rule.pattern}" → ${rule.category}${rule.subcategory ? ` › ${rule.subcategory}` : ''}`
       const changes = [rule.change_id]
       if (applyNow && applicable > 0) {
-        const r = await api.post(`/rules/${rule.id}/apply`)
-        changes.push(r.change_id)
-        msg += `. Categorised ${count(r.relabeled + r.labeled, 'existing transaction')}`
-        if (r.reevaluation_failed) msg += `. ${NOT_AGAIN}`
+        // The rule is there whatever happens now, so a failure here is not a failure to add it.
+        try {
+          const r = await api.post(`/rules/${rule.id}/apply`)
+          changes.push(r.change_id)
+          msg += `. Categorised ${count(r.relabeled + r.labeled, 'existing transaction')}`
+          if (r.reevaluation_failed) msg += `. ${NOT_AGAIN}`
+        } catch (err) {
+          toast(couldnt('categorise the existing ones', err), 'error')
+        }
       }
       say(msg, changes)
       setDraft(EMPTY)
+      setPreview(null)
       setApplyNow(false)
+      form.saved()
     } catch (err) {
       toast(couldnt('add rule', err), 'error')
     } finally {
@@ -159,18 +168,24 @@ export default function UserRules() {
   return (
     <section aria-labelledby="rules-title">
       <h2 id="rules-title" className="mb-1 text-base font-medium text-ink">Your rules</h2>
-      <p className="mb-3 max-w-xl text-sm text-muted">
-        Give every transaction that mentions a word or phrase a category. Your rules run
-        first, ahead of the built-in ones and your remembered payees, and match whole
-        words in the description or your note.
-      </p>
+      <p className="mb-3 max-w-xl text-sm text-muted">Any transaction that mentions this gets the category.</p>
 
-      <form onSubmit={save} className="mb-4 space-y-4 rounded-panel bg-surface p-4">
+      {!form.open && (
+        <Button ref={form.buttonRef} icon={Plus} className="mb-4" aria-label="Add rule for a word" onClick={form.show}>
+          Add rule
+        </Button>
+      )}
+      {form.open && (
+      <form ref={form.formRef} onSubmit={save} onKeyDown={form.onKeyDown} aria-label="New rule" className="mb-4 space-y-4 rounded-panel bg-surface p-4">
+        <p className="max-w-xl text-sm text-muted">
+          Your rules run first, ahead of the built-in ones and your remembered payees, and match
+          whole words in the description or your note.
+        </p>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-3">
             <Field label="When the transaction mentions" required>
               <Input
-                ref={patternRef}
+                ref={form.firstRef}
                 value={draft.pattern}
                 onChange={e => setDraft(d => ({ ...d, pattern: e.target.value }))}
                 placeholder="e.g. gym, landlord, pharmacy"
@@ -202,11 +217,13 @@ export default function UserRules() {
               label={`Also categorise the ${count(applicable, 'existing match', 'existing matches')} now`}
             />
           )}
-          <Button type="submit" variant="primary" icon={Plus} disabled={!ready || saving}>
+          <Button variant="ghost" onClick={form.close}>Close</Button>
+          <Button type="submit" variant="primary" icon={Plus} disabled={!ready} loading={saving}>
             {saving ? 'Adding…' : 'Add rule'}
           </Button>
         </div>
       </form>
+      )}
 
       {error ? (
         <InlineError what="your rules" error={error} onRetry={reload} />

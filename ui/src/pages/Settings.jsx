@@ -27,6 +27,19 @@ import { shortName } from '../lib/text.js'
 const which = r => (r.direction === 'credit' ? ' (money in)' : '')
 const ruleId = r => `${r.counterparty_key}|${r.direction}`
 
+// A longer explanation, there when asked for.
+function More({ label, children }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div>
+      <Button size="sm" variant="ghost" className="-ml-3" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {label}
+      </Button>
+      {open && <p className="mt-1 max-w-xl text-sm text-muted">{children}</p>}
+    </div>
+  )
+}
+
 // The payees Unomic categorises without asking, and without an AI model:
 // you gave each one a category, and almost always the same one. The list is computed from your
 // own choices, so choosing differently for a payee is how you change one.
@@ -109,14 +122,17 @@ function RememberedPayees() {
   return (
     <section aria-labelledby="remembered-title">
       <h2 id="remembered-title" className="mb-1 text-base font-medium text-ink">Remembered payees</h2>
-      <p className="mb-3 max-w-xl text-sm text-muted">
-        Give a payee a category once and Unomic uses it for that payee's transactions
-        that wait in Check and for all later ones, no AI needed. The ones already
-        categorised stay as they are. If you give the same payee different categories, it asks you
-        about new ones until almost all your choices agree. Remove (×) a payee to
-        stop using your choices for it. If it has more than one row, they all go; money
-        in is kept apart.
-      </p>
+      <p className="text-sm text-muted">Payees you have categorised before. New ones get the same category.</p>
+      <div className="mb-3">
+        <More label="How this works">
+          Give a payee a category once and Unomic uses it for that payee's transactions
+          that wait in Check and for all later ones, no AI needed. The ones already
+          categorised stay as they are. If you give the same payee different categories, it asks you
+          about new ones until almost all your choices agree. Remove (×) a payee to
+          stop using your choices for it. If it has more than one row, they all go; money
+          in is kept apart.
+        </More>
+      </div>
 
       {error ? (
         <InlineError what="your remembered payees" error={error} onRetry={reload} />
@@ -347,12 +363,16 @@ export default function Settings() {
                           <div>
                             <h2 id="dev-title" className="text-base font-medium text-ink">Developer mode</h2>
                             <p id="dev-description" className="mt-1 max-w-xl text-sm text-muted">
-                              Show how each transaction was categorised - the similar ones it was compared
-                              with, the scores, the model&apos;s explanation, and a summary of recent runs
-                              here. This is always recorded, so turning it on also explains earlier ones.
-                              Solon then shows tokens, tools and what was sent for each answer. These are
-                              recorded only while this is on, and kept with the conversation.
+                              Shows how each transaction was categorised, and what was sent to the model
+                              for each of Solon&apos;s answers.
                             </p>
+                            <More label="What it records">
+                              For transactions: the similar ones each was compared with, the scores, the
+                              model&apos;s explanation, and a summary of recent runs here. This is always
+                              recorded, so turning it on also explains earlier ones. For Solon: tokens,
+                              tools and what was sent, recorded only while this is on and kept with the
+                              conversation.
+                            </More>
                           </div>
                           <Switch
                             aria-labelledby="dev-title"

@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react'
 import { api } from '../lib/api.js'
 import { reloadWithToast, useToast } from '../contexts/ToastContext.jsx'
 import ConfirmDialog from './ConfirmDialog.jsx'
-import { Button, Card, EmptyState, InlineError, Skeleton } from './ui'
+import { Button, Card, InlineError, Skeleton } from './ui'
 import { formatStoredTime } from '../lib/dates.js'
 import { useLoad } from '../lib/useLoad.js'
 import { couldnt } from '../lib/errors.js'
@@ -69,7 +69,7 @@ export default function RestorePoints() {
       ) : points == null ? (
         <Skeleton lines={2} label="Loading your restore points" />
       ) : points.length === 0 ? (
-        <EmptyState title="No restore points yet" description="One is saved before you delete a statement or restore a backup." />
+        <p className="text-sm text-muted">None yet. One is saved before you delete a statement or restore a backup.</p>
       ) : (
         <Card padded={false} className="overflow-hidden">
           <ul className="divide-y divide-rule">

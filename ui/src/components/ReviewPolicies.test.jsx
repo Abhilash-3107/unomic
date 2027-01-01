@@ -83,3 +83,56 @@ describe('policy wording', () => {
     expect(container).not.toHaveTextContent(/UPI|autos/)
   })
 })
+
+describe('policy add form', () => {
+  const ADD = 'Add rule for small payments'
+  const TREE = [{ id: 'tr', name: 'Transport', parent_id: null }]
+  const show = (list = []) => {
+    mockApi.get.mockImplementation(path => Promise.resolve(path === '/policies' ? list : TREE))
+    return render(<PrivacyProvider><ToastProvider><ReviewPolicies /></ToastProvider></PrivacyProvider>)
+  }
+  const limit = () => screen.queryByLabelText(/Payments to people up to/)
+
+  it('is closed at first, with nothing boxed around an empty list', async () => {
+    show()
+    await waitFor(() => expect(screen.queryByText('Loading your rules for small payments')).not.toBeInTheDocument())
+    expect(limit()).not.toBeInTheDocument()
+    expect(screen.queryByText('No rule for small payments yet')).not.toBeInTheDocument()
+  })
+
+  it('opens on the limit, keeps the draft on Escape and returns focus to its button', async () => {
+    const user = userEvent.setup()
+    show()
+    await user.click(screen.getByRole('button', { name: ADD }))
+    expect(limit()).toHaveFocus()
+    expect(screen.getByText(/Businesses, people you've added/)).toBeInTheDocument()
+    await user.clear(limit())
+    await user.type(limit(), '250')
+    await user.keyboard('{Escape}')
+    expect(limit()).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: ADD })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: ADD }))
+    expect(limit()).toHaveValue(250)
+  })
+
+  it('closes after saving, with focus back on its button', async () => {
+    mockApi.post.mockResolvedValue({ ...POLICY, resolved: 0 })
+    const user = userEvent.setup()
+    show()
+    await user.click(screen.getByRole('button', { name: ADD }))
+    await screen.findByRole('option', { name: 'Transport' })
+    await user.selectOptions(screen.getAllByRole('combobox')[0], 'Transport')
+    await user.click(screen.getByRole('button', { name: 'Add rule' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: ADD })).toHaveFocus())
+    expect(screen.queryByRole('form', { name: 'New rule for small payments' })).not.toBeInTheDocument()
+  })
+
+  it('moves focus to the add button after removing the last', async () => {
+    mockApi.delete.mockResolvedValue({ returned_to_review: 0 })
+    const user = userEvent.setup()
+    show([POLICY])
+    ;(await screen.findByRole('button', { name: 'Remove the rule for small payments to people: Transport' })).focus()
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(screen.getByRole('button', { name: ADD })).toHaveFocus())
+  })
+})

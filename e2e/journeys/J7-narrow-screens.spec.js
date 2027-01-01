@@ -60,6 +60,14 @@ test.describe('J7 narrow screens', () => {
           await expect(view).toHaveAttribute('aria-current', 'page')
           await noSidewaysScroll(page)
         }
+        // What is closed at first fits too: a category's list, and the two rule forms.
+        await list.getByRole('link', { name: 'Categories', exact: true }).click()
+        await page.getByRole('button', { name: /^Food & Dining \d+ subcategories/ }).click()
+        await noSidewaysScroll(page)
+        await list.getByRole('link', { name: 'Payees and rules', exact: true }).click()
+        await page.getByRole('button', { name: 'Add rule for a word' }).click()
+        await page.getByRole('button', { name: 'Add rule for small payments' }).click()
+        await noSidewaysScroll(page)
       }
       if (name === 'Groups') {
         await page.getByRole('button', { name: /^Expand/ }).first().click()

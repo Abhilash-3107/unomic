@@ -1,5 +1,5 @@
 import { useCallback, useId, useRef, useState } from 'react'
-import { Button, Card, EmptyState, InlineError, Skeleton } from './ui'
+import { Button, Card, InlineError, Skeleton } from './ui'
 import { usePrivacy } from '../contexts/PrivacyContext.jsx'
 import { useToast } from '../contexts/ToastContext.jsx'
 import { api } from '../lib/api.js'
@@ -22,6 +22,9 @@ export default function PermissionList() {
   const { data, error, reload, setData } = useLoad(useCallback(() => api.get('/assistant/permissions'), []))
   const [removing, setRemoving] = useState(null)
   const heading = useRef(null)
+  // Once shown, it stays for this visit: removing the last one must not take the heading, and
+  // the focus on it, away.
+  const shown = useRef(false)
   const titleId = useId()
 
   async function remove(permission) {
@@ -40,6 +43,10 @@ export default function PermissionList() {
     }
   }
 
+  if (data?.length) shown.current = true
+  // With nothing allowed there is nothing to do here. A list that did not load is not nothing.
+  if (!error && !shown.current && !data?.length) return null
+
   return (
     <section aria-labelledby={titleId}>
       <h2 id={titleId} ref={heading} tabIndex={-1} className="mb-1 rounded-control text-base font-medium text-ink">Always allowed</h2>
@@ -51,7 +58,7 @@ export default function PermissionList() {
       ) : data == null ? (
         <Skeleton lines={2} label="Loading what is always allowed" />
       ) : data.length === 0 ? (
-        <EmptyState title="Nothing is always allowed" description="Choose Always allow on a request from a connected assistant to add one." />
+        <p className="text-sm text-muted">Nothing is always allowed now.</p>
       ) : (
         <Card as="div" padded={false}>
           <ul className="divide-y divide-rule">

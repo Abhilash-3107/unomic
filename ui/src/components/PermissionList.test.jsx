@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 const { mockApi, toast } = vi.hoisted(() => ({ mockApi: { get: vi.fn(), delete: vi.fn() }, toast: vi.fn() }))
@@ -7,6 +7,7 @@ vi.mock('../lib/api.js', () => ({ api: mockApi, ApiError: class extends Error {}
 vi.mock('../contexts/ToastContext.jsx', () => ({ ToastProvider: ({ children }) => children, useToast: () => toast }))
 
 import PermissionList from './PermissionList.jsx'
+import { announceDecided } from '../lib/undone.js'
 import { PrivacyProvider } from '../contexts/PrivacyContext.jsx'
 
 const show = () => render(<PermissionList />, { wrapper: PrivacyProvider })
@@ -46,16 +47,35 @@ describe('what is always allowed', () => {
     expect(screen.getByRole('heading', { name: 'Always allowed' })).toHaveFocus()
   })
 
-  it('says when there is nothing', async () => {
+  it('is not there at all when nothing is always allowed', async () => {
+    list = []
+    const { container } = show()
+    await waitFor(() => expect(mockApi.get).toHaveBeenCalled())
+    await act(async () => {})
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('stays, saying so, when the last one was just removed, so the keyboard has somewhere to be', async () => {
+    list = [permission('p1')]
+    show()
+    await userEvent.click(await screen.findByRole('button', { name: /^Remove: / }))
+    expect(await screen.findByText('Nothing is always allowed now.')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Always allowed' })).toHaveFocus()
+  })
+
+  it('appears when something becomes allowed while the page is open', async () => {
     list = []
     show()
-    expect(await screen.findByText('Nothing is always allowed')).toBeInTheDocument()
+    await waitFor(() => expect(mockApi.get).toHaveBeenCalled())
+    list = [permission('p1')]
+    await act(async () => announceDecided())
+    expect(await screen.findByRole('heading', { name: 'Always allowed' })).toBeInTheDocument()
   })
 
   it('never reads a failed load as nothing', async () => {
     mockApi.get.mockRejectedValue(Object.assign(new Error('x'), { status: 500 }))
     show()
     expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
-    expect(screen.queryByText('Nothing is always allowed')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Always allowed' })).toBeInTheDocument()
   })
 })
