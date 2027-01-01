@@ -65,8 +65,8 @@ test.describe('J7 narrow screens', () => {
         await page.getByRole('button', { name: /^Food & Dining \d+ subcategories/ }).click()
         await noSidewaysScroll(page)
         await list.getByRole('link', { name: 'Payees and rules', exact: true }).click()
-        await page.getByRole('button', { name: 'Add rule for a word' }).click()
-        await page.getByRole('button', { name: 'Add rule for small payments' }).click()
+        await page.getByRole('button', { name: 'Add rule', exact: true }).click()
+        await page.getByRole('button', { name: 'Add small payment rule' }).click()
         await noSidewaysScroll(page)
       }
       if (name === 'Groups') {

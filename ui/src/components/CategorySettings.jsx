@@ -5,11 +5,13 @@ import { useToast } from '../contexts/ToastContext.jsx'
 import { useChangeMessage } from '../lib/undo.js'
 import { useOnUndone } from '../lib/undone.js'
 import TaxonomyHealth from './TaxonomyHealth.jsx'
+import { resetCategoryPickerCache } from './CategoryPicker.jsx'
 import { Button, Card, IconButton, InlineError, Input, Select, Skeleton } from './ui'
 import { couldnt } from '../lib/errors.js'
 import { count } from '../lib/plural.js'
 import { shortName, renamedWords } from '../lib/text.js'
 import { cx } from './ui/cx.js'
+import { useBusyId } from '../lib/useBusyId.js'
 
 // Category management (4.13): add / rename / merge subcategories under each
 // top-level category. Top-level categories are fixed; subcategories are the
@@ -29,6 +31,9 @@ export default function CategorySettings() {
   // Which categories are open. It outlives every reload, a change's and an undo's.
   const [open, setOpen] = useState(() => new Set())
   const root = useRef(null)
+  const heading = useRef(null)
+  // One change at a time, so that a second Enter does not send it twice.
+  const { run } = useBusyId()
   // The control to focus once it is drawn, by its data-focus.
   const focusNext = useRef(null)
   const listId = useId()
@@ -85,51 +90,56 @@ export default function CategorySettings() {
       setLoading(false)
     }
   }
+  // After a change of names: the pickers elsewhere read the categories again.
+  async function reloadChanged() {
+    resetCategoryPickerCache()
+    await load()
+  }
   useEffect(() => { load() }, [])
   useOnUndone(() => load())
 
   const parents = cats.filter(c => c.parent_id === null)
   const subsOf = pid => cats.filter(c => c.parent_id === pid)
 
-  async function addSub(parentId) {
+  const addSub = parentId => run(parentId, async () => {
     const name = addName.trim()
     if (!name) return
     try {
       const made = await api.post('/categories/subcategories', { parent_id: parentId, name })
       stopAdding(parentId)
-      await load()
+      await reloadChanged()
       say(`Added "${shortName(name)}"`, made?.change_id)
     } catch (e) {
       toast(couldnt('add', e), 'error')
     }
-  }
+  })
 
-  async function renameSub(id, was) {
+  const renameSub = (id, was) => run(id, async () => {
     const name = editName.trim()
     if (!name) return
     try {
       const renamed = await api.patch(`/categories/subcategories/${id}`, { name })
       stopRenaming(id)
-      await load()
+      await reloadChanged()
       say(renamedWords(was, name), renamed?.change_id)
     } catch (e) {
       toast(couldnt('rename', e), 'error')
     }
-  }
+  })
 
-  async function mergeSub(sourceId, targetId) {
+  const mergeSub = (sourceId, targetId) => run(sourceId, async () => {
     const named = id => shortName(cats.find(c => c.id === id)?.name)
     try {
       const { moved, change_id: change } = await api.post(`/categories/subcategories/${sourceId}/merge`, { target_id: targetId })
       setMerging(null)
       // Its row goes with it: the category it was in takes the focus.
       focusNext.current = `category-${cats.find(c => c.id === sourceId)?.parent_id}`
-      await load()
+      await reloadChanged()
       say(`Merged "${named(sourceId)}" into "${named(targetId)}" - ${count(moved, 'transaction')} moved`, change, { type: 'info' })
     } catch (e) {
       toast(couldnt('merge', e), 'error')
     }
-  }
+  })
 
   if (loading) return <Skeleton lines={3} label="Loading your categories" />
   if (loadError && cats.length === 0) return <InlineError what="your categories" error={loadError} onRetry={load} />
@@ -137,18 +147,14 @@ export default function CategorySettings() {
   return (
     <div ref={root} className="space-y-5">
       <div>
-        <h2 className="mb-1 text-base font-medium text-ink">Categories</h2>
-        <p className="max-w-xl text-sm text-muted">
-          Refine the subcategories of your categories. Rename one and
-          the change follows every transaction already using it; merge two to fold their
-          transactions together.
-        </p>
+        <h2 ref={heading} tabIndex={-1} className="mb-1 rounded-control text-base font-medium text-ink">Categories</h2>
+        <p className="max-w-xl text-sm text-muted">Rename a subcategory, or merge two. Their transactions follow.</p>
       </div>
 
       {/* A reload that failed (after a merge, say) leaves the list as it was, which may be out of date: say so. */}
       {loadError && <InlineError what="your categories" error={loadError} onRetry={load} />}
 
-      <TaxonomyHealth health={health} categories={cats} onChanged={load} />
+      <TaxonomyHealth health={health} categories={cats} onChanged={reloadChanged} after={heading} />
 
       <Card padded={false} className="divide-y divide-rule overflow-hidden">
         {parents.map(parent => {

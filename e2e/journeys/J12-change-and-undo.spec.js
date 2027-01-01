@@ -157,7 +157,8 @@ test.describe('J12 change and undo', () => {
   test('a rule is added behind its button, and a category stays open after a rename and its undo', async ({ page, app }) => {
     await app.loadDemo()
     await openSettingsView(page, 'Payees and rules')
-    const add = page.getByRole('button', { name: 'Add rule for a word' })
+    // Closed, the button is "Add rule", and "Finish your rule" while a draft waits.
+    const add = page.getByRole('button', { name: /^(Add rule|Finish your rule)$/ })
     const form = page.getByRole('form', { name: 'New rule', exact: true })
     await add.focus()
     await page.keyboard.press('Enter')
@@ -165,9 +166,14 @@ test.describe('J12 change and undo', () => {
     await page.keyboard.type('bookstore')
     await page.keyboard.press('Escape')
     await expect(add).toBeFocused()
+    await expect(add).toHaveText('Finish your rule')
     await page.keyboard.press('Enter')
     await expect(form.getByLabel('When the transaction mentions')).toHaveValue('bookstore')
-    await form.getByLabel('Category', { exact: true }).selectOption('Shopping')
+    const category = form.getByLabel('Category', { exact: true })
+    await category.selectOption('Shopping')
+    // Escape on a dropdown is for the dropdown, not the form around it.
+    await category.press('Escape')
+    await expect(form).toBeVisible()
     await form.getByRole('button', { name: 'Add rule' }).click()
     await expect(form).toHaveCount(0)
     await expect(add).toBeFocused()

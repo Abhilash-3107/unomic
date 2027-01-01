@@ -7,6 +7,9 @@ vi.mock('../lib/api.js', () => ({ api: mockApi, ApiError: class extends Error {}
 const noopToast = vi.fn()
 vi.mock('../contexts/ToastContext.jsx', () => ({ useToast: () => noopToast }))
 
+const resetPicker = vi.hoisted(() => vi.fn())
+vi.mock('./CategoryPicker.jsx', () => ({ resetCategoryPickerCache: resetPicker }))
+
 import CategorySettings from './CategorySettings.jsx'
 import { announceUndone } from '../lib/undone.js'
 
@@ -176,5 +179,74 @@ describe('CategorySettings closed groups', () => {
     await user.click(food())
     expect(screen.getByRole('textbox', { name: 'New subcategory in Food' })).toHaveValue('Bak')
     expect(food()).toHaveFocus()
+  })
+})
+
+describe('CategorySettings after a change', () => {
+  const dup = name => ({ category: 'Food', keep: { id: 'rest', name: 'Restaurants', uses: 2 }, merge: { id: name, name, uses: 1 } })
+  let duplicates
+  beforeEach(() => {
+    vi.clearAllMocks()
+    duplicates = []
+    mockApi.get.mockImplementation(path => Promise.resolve(path === '/categories' ? CATS : { duplicates, orphans: [] }))
+    mockApi.post.mockResolvedValue({ moved: 1, change_id: 'c1' })
+    mockApi.patch.mockResolvedValue({ change_id: 'c1' })
+  })
+
+  it('has the rule form read the categories again after an add, a rename and a merge', async () => {
+    const user = userEvent.setup()
+    render(<CategorySettings />)
+    await openFood()
+    await user.click(screen.getByRole('button', { name: 'Add a subcategory to Food' }))
+    await user.keyboard('Bakery{Enter}')
+    await waitFor(() => expect(resetPicker).toHaveBeenCalledTimes(1))
+    await user.click(screen.getByRole('button', { name: 'Rename Cafes' }))
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(resetPicker).toHaveBeenCalledTimes(2))
+    await user.click(screen.getByRole('button', { name: 'Merge Cafes into another subcategory' }))
+    await user.selectOptions(screen.getByRole('combobox'), 'rest')
+    await waitFor(() => expect(resetPicker).toHaveBeenCalledTimes(3))
+  })
+
+  it.each([
+    ['adds', 'Add a subcategory to Food', 'Bakery{Enter}{Enter}', 'post'],
+    ['renames', 'Rename Cafes', '{Enter}{Enter}', 'patch'],
+  ])('%s once on a double Enter', async (_how, button, keys, method) => {
+    mockApi[method].mockImplementation(() => new Promise(() => {}))
+    const user = userEvent.setup()
+    render(<CategorySettings />)
+    await openFood()
+    await user.click(screen.getByRole('button', { name: button }))
+    await user.keyboard(keys)
+    expect(mockApi[method]).toHaveBeenCalledTimes(1)
+  })
+
+  it('merges once when a merge is chosen twice', async () => {
+    mockApi.post.mockImplementation(() => new Promise(() => {}))
+    render(<CategorySettings />)
+    await openFood()
+    fireEvent.click(screen.getByRole('button', { name: 'Merge Cafes into another subcategory' }))
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'rest' } })
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'rest' } })
+    expect(mockApi.post).toHaveBeenCalledTimes(1)
+  })
+
+  it('moves focus to the next suggestion after a tidy-up merge, then to the heading', async () => {
+    duplicates = [dup('Cafe'), dup('Diner')]
+    mockApi.post.mockImplementation(() => {
+      duplicates = duplicates.slice(1)
+      return Promise.resolve({ moved: 1 })
+    })
+    const user = userEvent.setup()
+    render(<CategorySettings />)
+    const merge = () => screen.getAllByRole('button', { name: /^(Merge into|Move 1 transaction)/ })[0]
+    await screen.findByText('Tidy up')
+    await user.click(merge())
+    await user.click(merge())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Merge into "Restaurants"' })).toHaveFocus())
+    expect(resetPicker).toHaveBeenCalled()
+    await user.click(merge())
+    await user.click(merge())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Categories' })).toHaveFocus())
   })
 })

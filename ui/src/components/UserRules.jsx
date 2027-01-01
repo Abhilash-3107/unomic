@@ -8,7 +8,7 @@ import { useChangeMessage } from '../lib/undo.js'
 import { NOT_AGAIN } from '../lib/words.js'
 import Amount from './Amount.jsx'
 import CategoryPicker from './CategoryPicker.jsx'
-import { Button, Card, Checkbox, EmptyState, Field, IconButton, InlineError, Input, Pill, Skeleton, Switch } from './ui'
+import { Button, Card, Checkbox, Field, IconButton, InlineError, Input, Pill, Skeleton, Switch } from './ui'
 import { cx } from './ui/cx.js'
 import { useLoad } from '../lib/useLoad.js'
 import { useBusyId } from '../lib/useBusyId.js'
@@ -63,7 +63,10 @@ export default function UserRules() {
   const [saving, setSaving] = useState(false)
   const { busyId, run } = useBusyId()
   const listRef = useRef(null)
-  const form = useAddForm()
+  const form = useAddForm(saving)
+  // Read after a save: a list that did not load, or has not yet, is read again instead.
+  const loaded = useRef(data)
+  loaded.current = data
   // Where focus goes once a removed rule's row is gone: the next rule's switch, or
   // the way to add one when none is left. Never the page.
   const focusAfterRemove = useRef(null)
@@ -92,6 +95,7 @@ export default function UserRules() {
     return () => { cancelled = true; clearTimeout(timer) }
   }, [ready, draft.pattern, draft.category, draft.subcategory])
 
+  const waiting = Object.keys(EMPTY).some(key => draft[key] !== EMPTY[key])
   const applicable = preview ? preview.relabel + preview.unlabeled : 0
 
   async function save(e) {
@@ -104,7 +108,8 @@ export default function UserRules() {
         subcategory: draft.subcategory || null,
         merchant: draft.merchant || null,
       })
-      setRules(rs => [...rs, rule])
+      if (loaded.current) setRules(rs => [...rs, rule])
+      else reload()
       let msg = `Rule added: "${rule.pattern}" → ${rule.category}${rule.subcategory ? ` › ${rule.subcategory}` : ''}`
       const changes = [rule.change_id]
       if (applyNow && applicable > 0) {
@@ -168,11 +173,11 @@ export default function UserRules() {
   return (
     <section aria-labelledby="rules-title">
       <h2 id="rules-title" className="mb-1 text-base font-medium text-ink">Your rules</h2>
-      <p className="mb-3 max-w-xl text-sm text-muted">Any transaction that mentions this gets the category.</p>
+      <p className="mb-3 max-w-xl text-sm text-muted">Choose a word, and any transaction that mentions it gets your category.</p>
 
       {!form.open && (
-        <Button ref={form.buttonRef} icon={Plus} className="mb-4" aria-label="Add rule for a word" onClick={form.show}>
-          Add rule
+        <Button ref={form.buttonRef} icon={Plus} className="mb-4" onClick={form.show}>
+          {waiting ? 'Finish your rule' : 'Add rule'}
         </Button>
       )}
       {form.open && (
@@ -187,6 +192,7 @@ export default function UserRules() {
               <Input
                 ref={form.firstRef}
                 value={draft.pattern}
+                readOnly={saving}
                 onChange={e => setDraft(d => ({ ...d, pattern: e.target.value }))}
                 placeholder="e.g. gym, landlord, pharmacy"
               />
@@ -194,6 +200,7 @@ export default function UserRules() {
             <Field label="Payee name (optional)">
               <Input
                 value={draft.merchant}
+                readOnly={saving}
                 onChange={e => setDraft(d => ({ ...d, merchant: e.target.value }))}
                 placeholder="How it should be shown"
               />
@@ -202,7 +209,7 @@ export default function UserRules() {
           <CategoryPicker
             category={draft.category}
             subcategory={draft.subcategory}
-            onChange={({ category, subcategory }) => setDraft(d => ({ ...d, category, subcategory }))}
+            onChange={({ category, subcategory }) => { if (!saving) setDraft(d => ({ ...d, category, subcategory })) }}
           />
         </div>
 
@@ -213,11 +220,11 @@ export default function UserRules() {
             <Checkbox
               className="mr-auto"
               checked={applyNow}
-              onChange={e => setApplyNow(e.target.checked)}
+              onChange={e => { if (!saving) setApplyNow(e.target.checked) }}
               label={`Also categorise the ${count(applicable, 'existing match', 'existing matches')} now`}
             />
           )}
-          <Button variant="ghost" onClick={form.close}>Close</Button>
+          <Button variant="ghost" aria-disabled={saving || undefined} onClick={form.close}>Close</Button>
           <Button type="submit" variant="primary" icon={Plus} disabled={!ready} loading={saving}>
             {saving ? 'Adding…' : 'Add rule'}
           </Button>
@@ -230,7 +237,7 @@ export default function UserRules() {
       ) : data == null ? (
         <Skeleton lines={2} label="Loading your rules" />
       ) : rules.length === 0 ? (
-        <EmptyState title="No rules yet" description="Add one above." />
+        <p className="text-sm text-muted">No rules yet.</p>
       ) : (
         <Card padded={false} className="overflow-hidden">
           <ul ref={listRef} className="divide-y divide-rule">

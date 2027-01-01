@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 // A form that is there when asked for, behind a button that stands in its place. Focus goes to
 // the first field on opening and back to the button on closing. What was typed belongs to the
 // caller, so closing the form never throws it away.
-export function useAddForm() {
+// While `busy` (saving) it cannot be closed, so that what saving empties is what was sent.
+export function useAddForm(busy = false) {
   const [open, setOpen] = useState(false)
   const buttonRef = useRef(null)
   const firstRef = useRef(null)
@@ -25,7 +26,7 @@ export function useAddForm() {
     firstRef,
     formRef,
     show: () => set(true),
-    close: () => set(false),
+    close: () => { if (!busy) set(false) },
     // After saving. Someone who has moved elsewhere meanwhile is left there.
     saved: () => {
       const at = document.activeElement
@@ -34,6 +35,9 @@ export function useAddForm() {
     },
     // Where focus goes when the last row of a list is removed.
     fallback: () => (open ? firstRef : buttonRef).current,
-    onKeyDown: e => { if (e.key === 'Escape' && !e.defaultPrevented) set(false) },
+    // Escape on a dropdown is for its list, not for the form around it.
+    onKeyDown: e => {
+      if (e.key === 'Escape' && !e.defaultPrevented && e.target.tagName !== 'SELECT' && !busy) set(false)
+    },
   }
 }

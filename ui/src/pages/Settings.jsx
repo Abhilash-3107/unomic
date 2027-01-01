@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Navigate, useParams, useSearchParams } from 'react-router-dom'
-import { X } from 'lucide-react'
+import { ChevronRight, X } from 'lucide-react'
 import { useSetDevMode } from '../contexts/DevModeContext.jsx'
 import { api } from '../lib/api.js'
 import { useToast } from '../contexts/ToastContext.jsx'
@@ -33,6 +33,7 @@ function More({ label, children }) {
   return (
     <div>
       <Button size="sm" variant="ghost" className="-ml-3" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <ChevronRight aria-hidden="true" size={16} className={cx(open && 'rotate-90')} />
         {label}
       </Button>
       {open && <p className="mt-1 max-w-xl text-sm text-muted">{children}</p>}
@@ -122,7 +123,7 @@ function RememberedPayees() {
   return (
     <section aria-labelledby="remembered-title">
       <h2 id="remembered-title" className="mb-1 text-base font-medium text-ink">Remembered payees</h2>
-      <p className="text-sm text-muted">Payees you have categorised before. New ones get the same category.</p>
+      <p className="text-sm text-muted">Payees you have categorised before. Their new transactions get the same category.</p>
       <div className="mb-3">
         <More label="How this works">
           Give a payee a category once and Unomic uses it for that payee's transactions

@@ -184,9 +184,10 @@ describe('Settings', () => {
   it('keeps the long explanations closed until asked', async () => {
     renderSettings('/settings/rules')
     await screen.findByRole('heading', { name: 'Remembered payees' })
-    expect(screen.getByText('Payees you have categorised before. New ones get the same category.')).toBeInTheDocument()
+    expect(screen.getByText('Payees you have categorised before. Their new transactions get the same category.')).toBeInTheDocument()
     expect(screen.queryByText(/until almost all your choices agree/)).not.toBeInTheDocument()
     const how = screen.getByRole('button', { name: 'How this works' })
+    expect(how.querySelector('svg')).toBeInTheDocument()
     expect(how).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(how)
     expect(screen.getByText(/until almost all your choices agree/)).toBeInTheDocument()

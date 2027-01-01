@@ -43,7 +43,7 @@ export default function PermissionList() {
     }
   }
 
-  if (data?.length) shown.current = true
+  if (error || data?.length) shown.current = true
   // With nothing allowed there is nothing to do here. A list that did not load is not nothing.
   if (!error && !shown.current && !data?.length) return null
 
@@ -54,7 +54,12 @@ export default function PermissionList() {
         These changes are made without asking you first, each for that one payee or thing only. They are listed under Changes, where you can undo them.
       </p>
       {error ? (
-        <InlineError what="what is always allowed" error={error} onRetry={reload} />
+        <InlineError
+          what="what is always allowed"
+          error={error}
+          // The Retry button goes while the list is read again.
+          onRetry={() => { heading.current?.focus(); reload() }}
+        />
       ) : data == null ? (
         <Skeleton lines={2} label="Loading what is always allowed" />
       ) : data.length === 0 ? (

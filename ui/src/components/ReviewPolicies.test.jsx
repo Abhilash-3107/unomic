@@ -79,13 +79,13 @@ describe('policy wording', () => {
   it('names no country\'s payment system', async () => {
     const { container } = render(<PrivacyProvider><ToastProvider><ReviewPolicies /></ToastProvider></PrivacyProvider>)
     await screen.findByRole('switch', { name: 'Use the rule for small payments to people: Transport' })
-    expect(container).toHaveTextContent('Small payments to people')
+    expect(container).toHaveTextContent('Give small payments to people')
     expect(container).not.toHaveTextContent(/UPI|autos/)
   })
 })
 
 describe('policy add form', () => {
-  const ADD = 'Add rule for small payments'
+  const ADD = 'Add small payment rule'
   const TREE = [{ id: 'tr', name: 'Transport', parent_id: null }]
   const show = (list = []) => {
     mockApi.get.mockImplementation(path => Promise.resolve(path === '/policies' ? list : TREE))
@@ -110,8 +110,8 @@ describe('policy add form', () => {
     await user.type(limit(), '250')
     await user.keyboard('{Escape}')
     expect(limit()).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: ADD })).toHaveFocus()
-    await user.click(screen.getByRole('button', { name: ADD }))
+    expect(screen.getByRole('button', { name: 'Finish your rule for small payments' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Finish your rule for small payments' }))
     expect(limit()).toHaveValue(250)
   })
 
@@ -122,7 +122,7 @@ describe('policy add form', () => {
     await user.click(screen.getByRole('button', { name: ADD }))
     await screen.findByRole('option', { name: 'Transport' })
     await user.selectOptions(screen.getAllByRole('combobox')[0], 'Transport')
-    await user.click(screen.getByRole('button', { name: 'Add rule' }))
+    await user.click(screen.getByRole('button', { name: ADD }))
     await waitFor(() => expect(screen.getByRole('button', { name: ADD })).toHaveFocus())
     expect(screen.queryByRole('form', { name: 'New rule for small payments' })).not.toBeInTheDocument()
   })
@@ -134,5 +134,39 @@ describe('policy add form', () => {
     ;(await screen.findByRole('button', { name: 'Remove the rule for small payments to people: Transport' })).focus()
     await user.keyboard('{Enter}')
     await waitFor(() => expect(screen.getByRole('button', { name: ADD })).toHaveFocus())
+  })
+
+  it.each([
+    ['did not load', () => Promise.reject(new Error('down'))],
+    ['has not loaded', () => new Promise(() => {})],
+  ])('reads the list again after saving when it %s', async (_how, first) => {
+    let reads = 0
+    mockApi.get.mockImplementation(path => {
+      if (path !== '/policies') return Promise.resolve(TREE)
+      return ++reads === 1 ? first() : Promise.resolve([POLICY])
+    })
+    mockApi.post.mockResolvedValue({ ...POLICY, resolved: 0 })
+    const user = userEvent.setup()
+    render(<PrivacyProvider><ToastProvider><ReviewPolicies /></ToastProvider></PrivacyProvider>)
+    await user.click(screen.getByRole('button', { name: ADD }))
+    await screen.findByRole('option', { name: 'Transport' })
+    await user.selectOptions(screen.getAllByRole('combobox')[0], 'Transport')
+    await user.click(screen.getByRole('button', { name: ADD }))
+    expect(await screen.findByLabelText('Amount limit for Transport')).toBeInTheDocument()
+    expect(reads).toBe(2)
+  })
+
+  it('cannot be closed or typed in while saving', async () => {
+    mockApi.post.mockImplementation(() => new Promise(() => {}))
+    const user = userEvent.setup()
+    show()
+    await user.click(screen.getByRole('button', { name: ADD }))
+    await screen.findByRole('option', { name: 'Transport' })
+    await user.selectOptions(screen.getAllByRole('combobox')[0], 'Transport')
+    await user.click(screen.getByRole('button', { name: ADD }))
+    await user.type(limit(), '9{Escape}')
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    expect(limit()).toHaveValue(500)
+    expect(limit()).toHaveAttribute('readonly')
   })
 })

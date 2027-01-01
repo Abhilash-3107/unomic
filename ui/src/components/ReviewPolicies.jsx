@@ -41,7 +41,10 @@ export default function ReviewPolicies() {
   const [saving, setSaving] = useState(false)
   const { busyId, run } = useBusyId()
   const listRef = useRef(null)
-  const form = useAddForm()
+  const form = useAddForm(saving)
+  // Read after a save: a list that did not load, or has not yet, is read again instead.
+  const loaded = useRef(data)
+  loaded.current = data
   // Where focus goes once a removed policy's row is gone: the next policy's switch,
   // or the way to add one when none is left. Never the page.
   const focusAfterRemove = useRef(null)
@@ -57,6 +60,7 @@ export default function ReviewPolicies() {
 
   const amount = Number(draft.max_amount)
   const ready = draft.category && amount > 0
+  const waiting = Object.keys(EMPTY).some(key => draft[key] !== EMPTY[key])
 
   async function save(e) {
     e.preventDefault()
@@ -66,7 +70,8 @@ export default function ReviewPolicies() {
       const created = await api.post('/policies', {
         max_amount: amount, category: draft.category, subcategory: draft.subcategory || null,
       })
-      setPolicies(ps => [...ps, created])
+      if (loaded.current) setPolicies(ps => [...ps, created])
+      else reload()
       setDraft(EMPTY)
       form.saved()
       say(`Added the rule for small payments to people.${sortedMessage(created)}`, created.change_id, { type: created.reevaluation_failed ? 'info' : 'success' })
@@ -130,11 +135,11 @@ export default function ReviewPolicies() {
   return (
     <section aria-labelledby="policies-title">
       <h2 id="policies-title" className="mb-1 text-base font-medium text-ink">Rules for small payments to people</h2>
-      <p className="mb-3 max-w-xl text-sm text-muted">Small payments to people you have not added get this category.</p>
+      <p className="mb-3 max-w-xl text-sm text-muted">Give small payments to people you have not added a category.</p>
 
       {!form.open && (
-        <Button ref={form.buttonRef} icon={Plus} className="mb-4" aria-label="Add rule for small payments" onClick={form.show}>
-          Add rule
+        <Button ref={form.buttonRef} icon={Plus} className="mb-4" aria-label={waiting ? 'Finish your rule for small payments' : undefined} onClick={form.show}>
+          {waiting ? 'Finish your rule' : 'Add small payment rule'}
         </Button>
       )}
       {form.open && (
@@ -151,19 +156,20 @@ export default function ReviewPolicies() {
               min="1"
               inputMode="numeric"
               value={draft.max_amount}
+              readOnly={saving}
               onChange={e => setDraft(d => ({ ...d, max_amount: e.target.value }))}
             />
           </Field>
           <CategoryPicker
             category={draft.category}
             subcategory={draft.subcategory}
-            onChange={({ category, subcategory }) => setDraft(d => ({ ...d, category, subcategory }))}
+            onChange={({ category, subcategory }) => { if (!saving) setDraft(d => ({ ...d, category, subcategory })) }}
           />
         </div>
         <div className="flex flex-wrap justify-end gap-3">
-          <Button variant="ghost" onClick={form.close}>Close</Button>
+          <Button variant="ghost" aria-disabled={saving || undefined} onClick={form.close}>Close</Button>
           <Button type="submit" variant="primary" icon={Plus} disabled={!ready} loading={saving}>
-            {saving ? 'Adding…' : 'Add rule'}
+            {saving ? 'Adding…' : 'Add small payment rule'}
           </Button>
         </div>
       </form>

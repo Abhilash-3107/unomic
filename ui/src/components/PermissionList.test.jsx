@@ -78,4 +78,13 @@ describe('what is always allowed', () => {
     expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Always allowed' })).toBeInTheDocument()
   })
+
+  it('keeps the section and the keyboard when a retry finds nothing', async () => {
+    mockApi.get.mockRejectedValueOnce(Object.assign(new Error('x'), { status: 500 }))
+    list = []
+    show()
+    await userEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Nothing is always allowed now.')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Always allowed' })).toHaveFocus()
+  })
 })

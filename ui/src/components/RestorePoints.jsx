@@ -69,7 +69,7 @@ export default function RestorePoints() {
       ) : points == null ? (
         <Skeleton lines={2} label="Loading your restore points" />
       ) : points.length === 0 ? (
-        <p className="text-sm text-muted">None yet. One is saved before you delete a statement or restore a backup.</p>
+        <p className="text-sm text-muted">None yet.</p>
       ) : (
         <Card padded={false} className="overflow-hidden">
           <ul className="divide-y divide-rule">
