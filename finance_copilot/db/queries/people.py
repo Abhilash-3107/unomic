@@ -7,6 +7,8 @@ import sqlite3
 
 import ulid
 
+from finance_copilot.parsers.description import parse_description
+
 # Relationships that mean "family" - payments to these people are labelled
 # Transfers › Family rather than the generic Transfers › Peer Transfer. Kept as a
 # flat set (not a per-relationship subcategory map) because Family is the only
@@ -23,6 +25,9 @@ _FAMILY_RELATIONSHIPS = frozenset(
 # insights exclude from spending. Only a fact the user states can make a payee
 # "self"; see annotate._gate_fact_categories.
 SELF_RELATIONSHIP = "self"
+
+# The shortest match that is not an address: 'ma' would find MAHESH, MANOJ and MAX Fashion.
+MIN_MATCH_LENGTH = 3
 
 
 def is_self_relationship(relationship: str | None) -> bool:
@@ -87,6 +92,17 @@ def list_people(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def matching_people(conn: sqlite3.Connection) -> list[dict]:
+    """The people with a match, in the order they are asked about a transaction: an
+    address, then the match with the most words, then the longest. The first that fits
+    decides, so "asha rao" is heard before "asha"."""
+    def says_least(person: dict) -> tuple:
+        match = person["upi"].strip()
+        return "@" not in match, -len(match.split()), -len(match)
+
+    return sorted((p for p in list_people(conn) if (p["upi"] or "").strip()), key=says_least)
+
+
 def search_people(conn: sqlite3.Connection, query: str) -> list[dict]:
     rows = conn.execute(
         "SELECT * FROM people WHERE name LIKE ? OR upi LIKE ? ORDER BY name LIMIT 20",
@@ -149,17 +165,25 @@ def person_token_matches(
 
     - VPA tokens (contain '@'): exact VPA equality when the txn has a VPA, else
       substring in the description (legacy rows ingested before VPA extraction).
-    - Name tokens: word-prefix match against the counterparty name segment
-      ('meena' matches 'MEENA VERMA'); word-boundary in the description for
-      non-UPI rows that have no counterparty_key.
+    - Name tokens: each word starts the next word of the counterparty name, in
+      order and from any word of it ('meena' and 'meena ver' match 'MEENA VERMA',
+      'verma meena' does not); the same in the description for non-UPI rows that
+      have no counterparty_key.
     """
     if "@" in token:
         if vpa:
             return vpa == token
         return token in desc
+    words = token.split()
+    if not words:
+        return False
     if counterparty_key:
-        return any(word.startswith(token) for word in counterparty_key.lower().split())
-    return re.search(rf"\b{re.escape(token)}", desc) is not None
+        name = counterparty_key.lower().split()
+        return any(
+            all(printed.startswith(word) for printed, word in zip(name[i:], words, strict=False))
+            for i in range(len(name) - len(words) + 1)
+        )
+    return re.search(r"\b" + r"\w*[\W_]+".join(map(re.escape, words)), desc) is not None
 
 
 def _txn_vpa(upi_meta) -> str | None:
@@ -170,6 +194,90 @@ def _txn_vpa(upi_meta) -> str | None:
         return (meta.get("vpa") or "").lower() or None
     except (json.JSONDecodeError, AttributeError):
         return None
+
+
+# Printed before a name, and no part of it.
+_TITLES = frozenset({"mr", "mrs", "ms", "miss", "dr", "shri", "sri", "smt"})
+# How much of a word the bank cut short has to be left for the name to be recognised.
+_CUT_LETTERS = 3
+
+
+def _name_words(name: str | None) -> list[str]:
+    """The words of a name in small letters, without dots and a title in front."""
+    words = (name or "").casefold().replace(".", " ").split()
+    while words and words[0] in _TITLES:
+        words = words[1:]
+    return words
+
+
+def is_own_name(bank_name: str | None, payee: str | None) -> bool:
+    """Whether a payee is the user's own full name as the bank prints it, or that name cut
+    short at the end: then at least one whole word (an initial is none) and three letters
+    of a later one are left. Never one word, so never a first name or a surname alone, and
+    never a longer name. The caller only guesses from it: a namesake is possible."""
+    own, printed = _name_words(bank_name), _name_words(payee)
+    if len(own) < 2 or len(printed) < 2:
+        return False
+    if printed == own:
+        return True
+    if not " ".join(own).startswith(" ".join(printed)):
+        return False
+    told = [len(word) for word in printed if len(word) > 1]  # initials tell nobody apart
+    return len(told) >= 2 and told[-1] >= _CUT_LETTERS and len(printed[-1]) > 1
+
+
+def _tidy(words: list[str]) -> str:
+    """Words as a name is written. One the bank printed in mixed letters stays as it is."""
+    return " ".join(w.capitalize() if w.isupper() or w.islower() else w for w in words)
+
+
+def _named_in(row: dict) -> tuple[str, str]:
+    """(name, match) of whoever a transaction is with, each empty when it names nobody."""
+    from finance_copilot.db.queries.payee import name_in_line
+
+    printed = parse_description(row["raw_description"]).counterparty if row["counterparty_key"] else None
+    printed = printed or row["counterparty_key"] or name_in_line(row["raw_description"]) or ""
+    vpa = _txn_vpa(row["upi_meta"])
+    if "@" in printed:
+        # Only the letters of an address can be a name.
+        words = re.findall(r"[^\W\d_]{2,}", printed.split("@")[0])
+        return _tidy(words), vpa or printed.lower()
+    words = printed.split()
+    while words and words[0].strip(".").casefold() in _TITLES:
+        words = words[1:]
+    match = " ".join(words).lower()
+    # One word is many people's name, so their address says it better.
+    if vpa and len(words) < 2:
+        match = vpa
+    return _tidy(words), match
+
+
+def suggest_person(conn: sqlite3.Connection, transaction_id: str) -> dict | None:
+    """What to fill in when the user says who a transaction is with: {name, match,
+    existing, matches}. `existing` is the person who matches it already, or None, and
+    `matches` is how many transactions the match finds. None when there is no such
+    transaction; empty texts when its line names nobody."""
+    from finance_copilot.db.queries.payee import with_payee
+
+    found = conn.execute("SELECT * FROM transactions WHERE id = ?", (transaction_id,)).fetchone()
+    if found is None:
+        return None
+    [row] = with_payee(conn, [dict(found)])
+    desc, vpa = (row["raw_description"] or "").lower(), _txn_vpa(row["upi_meta"])
+
+    def fits(match: str) -> bool:
+        return person_token_matches(match.strip().lower(), vpa, row["counterparty_key"], desc)
+
+    name, match = _named_in(row)
+    if len(match) < MIN_MATCH_LENGTH or not fits(match):
+        match = ""
+    existing = next((p for p in matching_people(conn) if fits(p["upi"])), None)
+    return {
+        "name": (row["display_name"] or "").strip() or row["payee_name"] or name,
+        "match": match,
+        "existing": existing and {key: existing[key] for key in ("id", "name", "upi", "relationship")},
+        "matches": len(matched_transaction_ids(conn, match)),
+    }
 
 
 def matched_transaction_ids(conn: sqlite3.Connection, token: str) -> list[str]:

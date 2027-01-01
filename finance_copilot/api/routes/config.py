@@ -12,10 +12,12 @@ from finance_copilot.db.queries.app_settings import (
     get_confidence_threshold,
     get_dev_mode,
     get_llm_config,
+    get_you,
     remove_llm_key,
     set_confidence_threshold,
     set_dev_mode,
     set_llm_config,
+    set_you,
 )
 from finance_copilot.model_config import choice_problem, origin
 
@@ -55,6 +57,27 @@ def update_config(body: ConfigPatch, conn: sqlite3.Connection = Depends(get_db))
         set_confidence_threshold(conn, body.confidence_threshold)
     conn.commit()
     return _flags(conn)
+
+
+class You(BaseModel):
+    """`name` is what Solon calls the user. `bank_name` is their full name as the bank
+    prints it, which their own transfers are recognised by; no model is sent it."""
+    name: str | None = Field(default=None, max_length=80)
+    bank_name: str | None = Field(default=None, max_length=80)
+
+
+@router.get("/you")
+def read_you(conn: sqlite3.Connection = Depends(get_db)):
+    """Who the user is, each field empty until it is given."""
+    return get_you(conn)
+
+
+@router.put("/you")
+def update_you(body: You, conn: sqlite3.Connection = Depends(get_db)):
+    """Keep the user's name. A field that is left out stays; an empty one is cleared."""
+    set_you(conn, name=body.name, bank_name=body.bank_name)
+    conn.commit()
+    return get_you(conn)
 
 
 class LlmConfigPatch(BaseModel):

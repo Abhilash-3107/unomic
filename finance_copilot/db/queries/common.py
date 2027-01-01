@@ -49,11 +49,24 @@ def is_unknown(category: str | None, subcategory: str | None) -> bool:
     return category in (None, "", UNCATEGORIZED) or "Unknown" in (category, subcategory)
 
 
+# A guess that the payee is the user, by name alone (people.is_own_name). Under the half
+# that Check calls fairly sure, so it is never confirmed along with others unread.
+OWN_NAME_CONFIDENCE = 0.45
+
+
+def own_name_guess_sql(alias: str = "a") -> str:
+    """SQL predicate: the label of `alias` is that guess, and nobody has answered it."""
+    return (f"({alias}.category = 'Self Transfers' AND {alias}.source = 'rule' "
+            f"AND {alias}.confidence <= {OWN_NAME_CONFIDENCE})")
+
+
 def waiting_on_pair_sql(alias: str = "a", txn: str = "t") -> str:
     """SQL predicate: payment `txn` (annotations `alias`, LEFT JOINed) carries a guess in
     the Transfers category and could be one side of a transfer between the user's own
     accounts that pairing was not sure enough to make (db/queries/transfers.has_open_candidate_sql),
-    so the guess is held back and the payment waits for the user.
+    so the guess is held back and the payment waits for the user. So does a guess that the
+    payee is the user by their name (own_name_guess_sql): Self Transfers are left out of
+    spending, and a namesake's payment must not go missing from it unseen.
 
     Only that guess. A payment with no label or Uncategorized is unsorted already, and any
     other label (Food & Dining, Investments, ...) is kept even when a payment of the same
@@ -69,8 +82,9 @@ def waiting_on_pair_sql(alias: str = "a", txn: str = "t") -> str:
 
     intent = ",".join(f"'{s}'" for s in sorted(USER_LABEL_SOURCES))
     return (
+        f"({own_name_guess_sql(alias)} OR "
         f"({alias}.category = '{TRANSFERS_CATEGORY}' AND {alias}.source NOT IN ({intent}) "
-        f"AND {has_open_candidate_sql(txn)})"
+        f"AND {has_open_candidate_sql(txn)}))"
     )
 
 

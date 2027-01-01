@@ -24,6 +24,7 @@ def built() -> set[str]:
     for source in ("llm", "rag_direct", "learned_rule", "policy", "user_rule", "imported", "manual"):
         out.add(suggestions._guess_reason({"source": source, "confidence": 0.8}))
     out.add(suggestions._guess_reason({"source": "llm", "confidence": 0.1}))
+    out.add(suggestions._guess_reason({"source": "rule", "category": "Self Transfers", "confidence": 0.45}))
     out |= {suggestions.why_from_trace({"stage": stage}, food) for stage in suggestions._STAGE_WHY}
     donor = {"category": "Food & Dining", "source": sorted(VERIFIED_SOURCES)[0]}
     out.add(suggestions.why_from_trace({"neighbours": [donor]}, food))

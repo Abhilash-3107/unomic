@@ -206,6 +206,13 @@ def _printed_line(raw_description: str | None) -> tuple[bool, str | None]:
     return False, " ".join(words) if _names_someone(words) else None
 
 
+def name_in_line(raw_description: str | None) -> str | None:
+    """Who a line with no payee key names, as printed, without the words about the way of
+    paying; None for cash, a cheque or a line that names nobody."""
+    _, line = _printed_line(raw_description)
+    return " ".join(w for w in (line or "").split() if w.upper().strip(".") not in _WAY_OF_PAYING) or None
+
+
 def _merchant_name(merchant: str | None) -> str | None:
     """A merchant that names somebody, spaces collapsed, else None."""
     words = (merchant or "").split()

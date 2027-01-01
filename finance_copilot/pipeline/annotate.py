@@ -21,9 +21,14 @@ from finance_copilot.db.queries.annotations import (
     insert_annotation,
     replace_machine_annotation,
 )
-from finance_copilot.db.queries.app_settings import get_confidence_threshold
+from finance_copilot.db.queries.app_settings import get_confidence_threshold, get_you
 from finance_copilot.db.queries.categories import get_category_names_flat
-from finance_copilot.db.queries.common import TEACHES_SQL, dump_string_list, parse_string_list
+from finance_copilot.db.queries.common import (
+    OWN_NAME_CONFIDENCE,
+    TEACHES_SQL,
+    dump_string_list,
+    parse_string_list,
+)
 from finance_copilot.db.queries.embeddings import find_similar, stored_embedding
 from finance_copilot.db.queries.learned_rules import (
     LabelStats,
@@ -39,8 +44,12 @@ from finance_copilot.db.queries.months import (
     ids_touching_closed,
 )
 from finance_copilot.db.queries.people import (
+    SELF_RELATIONSHIP,
+    is_own_name,
     is_self_relationship,
     list_people,
+    matched_transaction_ids,
+    matching_people,
     person_token_matches,
     relationship_category,
 )
@@ -210,6 +219,23 @@ def _match_known_person(
     return None
 
 
+def _own_name_guess(conn: sqlite3.Connection, txn: TxnRow, bank_name: str, as_of: str | None) -> AnnotationCreate | None:
+    """Self Transfers when the payee is the user's own name, as a guess that always waits:
+    a namesake is possible, and the money would be left out of spending. Not for a payee
+    the user's answers say is someone else."""
+    if not is_own_name(bank_name, txn["counterparty_key"]):
+        return None
+    category, subcategory = relationship_category(SELF_RELATIONSHIP)
+    answered = label_stats(verified_labels(
+        conn, txn["counterparty_key"], txn["debit_credit"], before_txn_date=as_of, exclude_transaction_id=txn["id"]))
+    if answered is not None and answered.category != category:
+        return None
+    return AnnotationCreate(
+        transaction_id=txn["id"], merchant=None, category=category, subcategory=subcategory,
+        tags=["transfer", "self"], confidence=OWN_NAME_CONFIDENCE, source="rule",
+    )
+
+
 def settled_before_learning(conn: sqlite3.Connection, txn: TxnRow) -> bool:
     """Whether a rule of the user's or a known person decides this transaction, so that
     what was learned about its payee is never asked."""
@@ -226,18 +252,20 @@ def rule_annotation(
     policies: list[dict] | None = None,
     *,
     as_of: str | None,
+    bank_name: str | None = None,
 ) -> tuple[AnnotationCreate | None, ReasoningTrace | None]:
     """Stage 1: the user's own rules, then known-person match or keyword rule,
-    with the person-history gate, then learned merchant memory, then the user's
-    review policies (e.g. small payments to unknown people).
+    with the person-history gate, then learned merchant memory, then a guess by the
+    user's own name, then the user's review policies (e.g. small payments to unknown
+    people).
 
     as_of bounds the user's label history consulted (learned rules, the person
     gate): the transaction's date when the eval replays it, None in the app, where
     everything known now counts.
 
     User-authored rules go first: what the user wrote on purpose beats every
-    built-in heuristic. `user_rules` is loaded once per run by auto_annotate;
-    left as None it is read here.
+    built-in heuristic. `user_rules` and `bank_name` (the user's name as the bank
+    prints it) are loaded once per run by auto_annotate; left as None they are read here.
 
     The person rule labels by *mechanism* (a payment to a known person →
     Transfers) but humans label by *purpose* (the same payment can be
@@ -300,6 +328,17 @@ def rule_annotation(
                 skips=["rule: no person/keyword match" if result is None else "rule: gave way to what you taught"],
             )
             return ann, trace
+
+    # Stage 1.55 - the user's own name. Over a keyword rule, which went by the note.
+    if person_result is None:
+        if bank_name is None:
+            bank_name = get_you(conn)["bank_name"]
+        own = _own_name_guess(conn, txn, bank_name, as_of)
+        if own is not None:
+            return own, ReasoningTrace(
+                stage="own_name", final_confidence=own.confidence, matched_rule="your own name",
+                skips=["rule: no person match", "learned_rule: no established rule"],
+            )
 
     # Stage 1.6 - review policies: the user's standing answer for a class of
     # transactions no rule or history settles. Before any model runs.
@@ -635,7 +674,7 @@ def auto_annotate(
     needs_rag: list[dict] = []
     for txn in unannotated:
         result, trace = rule_annotation(
-            conn, txn, known_people, stage.user_rules, stage.policies, as_of=None
+            conn, txn, known_people, stage.user_rules, stage.policies, as_of=None, bank_name=stage.bank_name,
         )
         if result is not None:
             _persist(result, trace)
@@ -1443,14 +1482,16 @@ class StageContext:
     user_rules: list[dict]
     policies: list[dict]
     category_list: list[str]
+    bank_name: str  # the user's own, or empty
 
 
 def load_stage_context(conn: sqlite3.Connection) -> StageContext:
     return StageContext(
-        known_people=[(p["name"], p["upi"].lower(), p["relationship"]) for p in list_people(conn) if p["upi"]],
+        known_people=[(p["name"], p["upi"].strip().lower(), p["relationship"]) for p in matching_people(conn)],
         user_rules=list_user_rules(conn, enabled_only=True),
         policies=list_policies(conn, enabled_only=True),
         category_list=get_category_names_flat(conn),
+        bank_name=get_you(conn)["bank_name"],
     )
 
 
@@ -1611,7 +1652,7 @@ def reevaluate_machine_labels(
         if txn["annotation_id"] is not None and txn["old_source"] not in may:
             continue
         result, trace = rule_annotation(
-            conn, txn, stage.known_people, stage.user_rules, stage.policies, as_of=None
+            conn, txn, stage.known_people, stage.user_rules, stage.policies, as_of=None, bank_name=stage.bank_name,
         )
         deterministic_old = withdrawn or txn["old_source"] in ("learned_rule", "rag_direct", "policy")
         if result is None and not retrieval:
@@ -1753,3 +1794,93 @@ def reevaluate_after_policy_change(conn: sqlite3.Connection) -> list[dict]:
     label a policy made. Rule stages only, no retrieval."""
     candidates = list(dict.fromkeys(_waiting(conn) + _labeled(conn, frozenset({"policy"}), "1", ())))
     return reevaluate_machine_labels(conn, candidates, reason="policy", retrieval=False)
+
+
+def apply_person(conn: sqlite3.Connection, before: dict | None, person: dict) -> list[str]:
+    """Categorise the transactions already there that are with `person`, just added, or
+    changed from `before`. Returns the ids of those that changed.
+
+    Only what the app decided follows: its guesses, however sure, what an earlier person
+    rule gave, and what has no category. The user's answers and rules, a built-in rule that
+    was sure, a pair and closed months stay, and so does a payee whose own answers from the
+    user say another category. What the person matched wrongly and a new match leaves out
+    is decided again without them, or has no category again.
+
+    Rule stages only, so a request tried out and then approved does the same twice. The
+    caller holds the write transaction: a sorting job's own labels are either seen here, or
+    come later and never replace what is written (insert_annotation)."""
+    token = (person["upi"] or "").strip().lower()
+    if not token:
+        return []  # as when a person is deleted, what they were given stays
+    stage = load_stage_context(conn)
+    threshold = get_confidence_threshold(conn)
+    # What the person rule writes for each person, which tells its labels from a built-in rule's.
+    given = {(p["name"], *relationship_category(p["relationship"]))
+             for p in [*list_people(conn), *([before] if before else [])]}
+    matched = matched_transaction_ids(conn, token)
+    had = (before["upi"] or "").strip().lower() if before else ""
+    let_go = set(matched_transaction_ids(conn, had)) - set(matched) if had != token else set()
+    candidates = [*matched, *sorted(let_go)]
+    frozen = ids_touching_closed(conn, candidates)
+    answers: dict[tuple, LabelStats | None] = {}
+
+    def answered(txn: dict) -> LabelStats | None:
+        key = txn["counterparty_key"], txn["debit_credit"]
+        if key[0] is not None and key not in answers:
+            answers[key] = label_stats(verified_labels(conn, *key, before_txn_date=None))
+        return answers.get(key)
+
+    decided: list[tuple[dict, AnnotationCreate | None, ReasoningTrace | None]] = []
+    for txn_id in candidates:
+        if txn_id in frozen:
+            continue
+        txn = dict(conn.execute(
+            "SELECT t.*, a.id AS annotation_id, a.category AS old_category, a.subcategory AS old_subcategory, "
+            "a.merchant AS old_merchant, a.confidence AS old_confidence, a.source AS old_source "
+            "FROM transactions t LEFT JOIN annotations a ON a.transaction_id = t.id WHERE t.id = ?",
+            (txn_id,),
+        ).fetchone())
+        by_person = txn["old_source"] == "rule" \
+            and (txn["old_merchant"], txn["old_category"], txn["old_subcategory"]) in given
+        guessed = txn["old_source"] == "rule" and txn["old_confidence"] < threshold
+        if not (txn["annotation_id"] is None or by_person or guessed or txn["old_source"] in MACHINE_SOURCES):
+            continue
+        if match_user_rule(stage.user_rules, txn) is not None:
+            continue
+        label = _match_known_person(txn, stage.known_people)
+        if txn_id in let_go:
+            if not by_person or txn["old_merchant"] != before["name"]:
+                continue
+            result, trace = rule_annotation(
+                conn, txn, stage.known_people, stage.user_rules, stage.policies, as_of=None, bank_name=stage.bank_name)
+        elif label is None or label.merchant != person["name"]:
+            continue  # someone with a closer match has it
+        else:
+            said = answered(txn)
+            if said is not None and said.category != label.category:
+                continue
+            result = label
+            trace = ReasoningTrace(stage="rule", final_confidence=label.confidence, matched_rule=label.merchant)
+        new = result and _label_tuple(
+            result.source, result.category, result.subcategory, result.merchant, result.confidence)
+        if txn["annotation_id"] is not None and new == _label_tuple(
+                txn["old_source"], txn["old_category"], txn["old_subcategory"], txn["old_merchant"],
+                txn["old_confidence"]):
+            continue
+        decided.append((txn, result, trace))
+
+    for txn, result, trace in decided:
+        if result is None:
+            conn.execute("DELETE FROM annotations WHERE id = ?", (txn["annotation_id"],))
+            continue
+        trace.trigger = "person"
+        label = {
+            "merchant": result.merchant, "category": result.category, "subcategory": result.subcategory,
+            "tags": dump_string_list(result.tags), "confidence": result.confidence, "source": result.source,
+            "reasoning": trace.model_dump_json(),
+        }
+        if txn["annotation_id"] is None:
+            insert_annotation(conn, Annotation(transaction_id=txn["id"], **label))
+        else:
+            replace_machine_annotation(conn, txn["annotation_id"], **label)
+    return [txn["id"] for txn, _, _ in decided]
