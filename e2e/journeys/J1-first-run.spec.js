@@ -46,7 +46,7 @@ test.describe('J1 first run', () => {
   test('Settings > Categories shows no tidy-up warnings', async ({ page, app }) => {
     await app.loadDemo()
     await openSettingsView(page, 'Categories')
-    await expect(page.getByText('Refine the subcategories')).toBeVisible()
+    await expect(page.getByText('Rename a subcategory, or merge two.')).toBeVisible()
     await expect(page.getByText('Tidy up')).toHaveCount(0)
   })
 
