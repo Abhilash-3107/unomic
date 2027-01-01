@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, AlertTriangle, FileText, FileUp, X } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../lib/api.js'
-import { IN_FLIGHT, addReport, useAddQueue } from '../contexts/AddQueueContext.jsx'
+import { addReport, useAddQueue } from '../contexts/AddQueueContext.jsx'
 import { useAnnotationJob } from '../contexts/AnnotationJobContext.jsx'
 import { useDemoData } from '../contexts/DemoDataContext.jsx'
 import { useLedger } from '../contexts/LedgerContext.jsx'
@@ -306,7 +306,8 @@ export default function AddStatements() {
   const statementIds = added.map(e => e.statement.id)
   const asking = entries.some(e => e.ask)
   const working = resumed ? true : !asking && entries.some(e => ['ready', 'uploading', 'sorting'].includes(e.status))
-  const settled = entries.length > 0 && !entries.some(e => IN_FLIGHT.includes(e.status))
+  // A file that waits for an answer does not hold up the way on for the others.
+  const settled = entries.length > 0 && !entries.some(e => ['ready', 'uploading', 'sorting'].includes(e.status))
   const sortedEntries = entries.filter(e => e.status === 'sorted')
   const needYou = sortedEntries.reduce((t, e) => t + (e.outcome?.needYou ?? 0), 0)
   const noModel = needYou > 0 && sortedEntries.some(e => e.result.ai_active === false)

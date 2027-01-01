@@ -48,7 +48,8 @@ export function addReport(entries, refused = []) {
     months: [...new Set(added.flatMap(e => e.months ?? []))].sort(),
     statements: added.map(e => ({ id: e.statement.id, name: e.file.name })),
     pending: entries.filter(e => e.status === 'ready' || e.status === 'uploading').length,
-    asking: entries.filter(e => e.status === 'needs' || e.status === 'locked').map(e => e.file.name),
+    asking: entries.filter(e => e.status === 'needs').map(e => e.file.name),
+    locked: entries.filter(e => e.status === 'locked').map(e => e.file.name),
     failed: [
       ...entries.filter(e => e.status === 'failed').map(e => `${e.file.name} was not added. ${e.message}`),
       ...refused,
@@ -186,7 +187,8 @@ export function AddQueueProvider({ children }) {
     }
   }
 
-  // Not now: every locked file waits on its row, which can ask again.
+  // Not now: every locked file waits on its row, which can ask again. So does the next
+  // visit to the Add page (`tidy`).
   function setAside() {
     setAsked(null)
     setTrying(null)
@@ -224,6 +226,7 @@ export function AddQueueProvider({ children }) {
     setRefused([])
   }, [])
   const tidy = useCallback(() => {
+    setEntries(list => (list.some(e => e.aside) ? list.map(e => ({ ...e, aside: false })) : list))
     if (latest.current.entries.some(e => IN_FLIGHT.includes(e.status))) return
     // A new batch with it, so a note on a month does not count what is no longer here.
     setBatch(newBatch())
@@ -248,6 +251,7 @@ export function AddQueueProvider({ children }) {
         entry={question}
         others={entries.filter(e => e.status === 'locked' && e.id !== question?.id).length}
         wrong={wrong?.id === question?.id ? wrong?.text : null}
+        byHand={question !== null && question.id === asked}
         busy={question !== null && question.id === trying}
         onOpen={password => unlock(question, password)}
         onLeave={() => removeEntry(question.id)}

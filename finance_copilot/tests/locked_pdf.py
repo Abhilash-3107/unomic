@@ -61,12 +61,23 @@ def lock(pdf: bytes, password: str) -> bytes:
             head = re.sub(rb"/Length \d+", b"/Length %d" % len(found[2]), found[1])
             objects[number] = head + b"stream\n" + _rc4(own, found[2]) + b"\nendstream"
     root = re.search(rb"/Root (\d+) 0 R", pdf)[1]
-    lock_number = max(objects) + 1
-    objects[lock_number] = (
-        b"<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 /O <%s> /U <%s> >>"
-        % (owner.hex().encode(), user.hex().encode())
-    )
+    return _written(objects, root, b"<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 /O <%s> /U <%s> >>"
+                    % (owner.hex().encode(), user.hex().encode()))
 
+
+def locked_with_aes_256() -> bytes:
+    """A PDF that says it is locked the newest way (AES-256, revision 6) and opens with
+    nothing: enough for what the reader does before it tries a password."""
+    hashes, keys = b"00" * 48, b"00" * 32
+    return _written(
+        {1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: b"<< /Type /Pages /Kids [] /Count 0 >>"}, b"1",
+        b"<< /Filter /Standard /V 5 /R 6 /Length 256 /P -4 /O <%s> /U <%s> /OE <%s> /UE <%s> "
+        b"/CF << /StdCF << /CFM /AESV3 /Length 32 >> >> /StmF /StdCF /StrF /StdCF >>" % (hashes, hashes, keys, keys))
+
+
+def _written(objects: dict[int, bytes], root: bytes, encrypt: bytes) -> bytes:
+    lock_number = max(objects) + 1
+    objects[lock_number] = encrypt
     out, places = bytearray(b"%PDF-1.4\n"), {}
     for number, body in sorted(objects.items()):
         places[number] = len(out)

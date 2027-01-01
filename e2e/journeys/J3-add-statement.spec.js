@@ -199,6 +199,53 @@ test.describe('J3 add a statement', () => {
     expect(await app.api.get('/statements')).toHaveLength(2)
   })
 
+  test('a locked file does not take over what is being typed, and set aside it holds nothing up', async ({ page, app, tolerate }) => {
+    await tolerate(/\/api\/statements\/upload/, 422)
+    await addAndLand(page, FIXTURE_PDF)
+    let release
+    const held = new Promise((resolve) => { release = resolve })
+    await page.route('**/api/statements/upload', async (route) => { await held; await route.continue() })
+    await chooseStatements(page, [
+      asUpload('other.pdf', FIXTURE_PDF_OTHER_BANK),
+      { ...asUpload('nov.pdf', FIXTURE_PDF_NOV), buffer: lockedPdf(FIXTURE_PDF_NOV, 'sesame') },
+    ])
+    await goTo(page, 'Transactions')
+    const search = page.getByPlaceholder('Search transactions')
+    await search.pressSequentially('coffee w')
+    const refused = page.waitForResponse(r => r.url().endsWith('/statements/upload') && r.status() === 422)
+    release()
+    // Typing goes on over the moment the file turns out to be locked, and past it.
+    let locked = false
+    refused.then(() => { locked = true })
+    let typed = 'coffee w'
+    for (let after = 0; after < 8; after += locked ? 1 : 0) {
+      await page.keyboard.type('a')
+      typed += 'a'
+      await new Promise(resolve => setTimeout(resolve, 120))
+    }
+    await page.keyboard.press('Enter')
+    await expect(search).toHaveValue(typed)
+    const popup = page.getByRole('dialog', { name: 'This PDF is locked' })
+    await expect(popup).toHaveCount(0)
+    await expect(popup.getByLabel('Password for nov.pdf')).toBeFocused()
+    await expect(popup.getByLabel('Password for nov.pdf')).toHaveValue('')
+
+    // Set aside here, it is asked about again where the card leads, and the way on is there.
+    await page.keyboard.press('Escape')
+    await expect(popup).toHaveCount(0)
+    await page.getByRole('link', { name: /1 file needs you/ }).click()
+    await expect(popup.getByLabel('Password for nov.pdf')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'See the month' }).click()
+    await landedOnMonth(page)
+    await expect(page.getByText(/nov\.pdf is locked and needs its password\./)).toBeVisible()
+    await page.getByRole('link', { name: 'Enter it' }).click()
+    await expect(popup.getByLabel('Password for nov.pdf')).toBeFocused()
+    await page.keyboard.type('sesame')
+    await page.keyboard.press('Enter')
+    await expect.poll(async () => (await app.api.get('/statements')).length).toBe(3)
+  })
+
   test('categorising starts by itself when the statement lands', async ({ page, app }) => {
     await addAndLand(page, FIXTURE_PDF)
     // No click on anything after choosing the file.

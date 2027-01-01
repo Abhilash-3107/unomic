@@ -2,24 +2,45 @@ import { useEffect, useRef, useState } from 'react'
 import { useTopDialog } from '../lib/useDialog.js'
 import { Button, Dialog, Field, Input } from './ui'
 
-// Asks for the password of a locked PDF, on whatever page the person is, and never over
-// another open dialog: it waits until that one is closed.
+// How long without a key before it may come up by itself.
+const QUIET_MS = 1000
+
+// Whether the person is typing anywhere in the app. A dialog that opens then takes the rest
+// of the words, and an Enter meant for something else would send them as a password.
+function useTyping() {
+  const [typing, setTyping] = useState(false)
+  useEffect(() => {
+    let timer
+    const onKey = () => {
+      setTyping(true)
+      clearTimeout(timer)
+      timer = setTimeout(() => setTyping(false), QUIET_MS)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => { window.removeEventListener('keydown', onKey, true); clearTimeout(timer) }
+  }, [])
+  return typing
+}
+
+// Asks for the password of a locked PDF, on whatever page the person is. By itself it never
+// comes over another open dialog or while the person types: it waits until that has ended.
 //
 // The password stays in the field until it is handed to `onOpen`; it is never in React state.
-// The field tells the browser that it is not a login: browsers offer to save any password field,
-// `autocomplete="off"` included, but not a one-time code. The data attributes say the same to
-// 1Password, LastPass and Bitwarden.
+// The field tells the browser that it is not a login. `autocomplete="off"` does not stop an
+// offer to save a password; a one-time code is meant to, in Chrome, and is not proven for
+// Safari and Firefox. The data attributes ask the same of 1Password, LastPass and Bitwarden.
 //
-// Props: entry (the file asked about, or null), others (how many more are locked), wrong (why
+// Props: entry (the file asked about, or null), byHand (asked for from its row: at once), others (how many more are locked), wrong (why
 // the last password was refused), busy (it is being tried), onOpen(password), onLeave, onClose.
-export default function PasswordDialog({ entry, others, wrong, busy, onOpen, onLeave, onClose }) {
+export default function PasswordDialog({ entry, byHand, others, wrong, busy, onOpen, onLeave, onClose }) {
   const input = useRef(null)
   const top = useTopDialog()
+  const typing = useTyping()
   const [shown, setShown] = useState(false)
   useEffect(() => {
     if (!entry) setShown(false)
-    else if (!top) setShown(true)
-  }, [entry, top])
+    else if (!top && (byHand || !typing)) setShown(true)
+  }, [entry, top, byHand, typing])
   const open = shown && entry !== null
 
   // Ready for the next try: after a wrong password, and when it asks about another file.

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from locked_pdf import lock
+from locked_pdf import lock, locked_with_aes_256
 
 from finance_copilot.api.upload_once import uploads
 from finance_copilot.config import settings
@@ -85,6 +85,19 @@ def test_a_password_the_pdf_cannot_even_spell_is_a_wrong_one(client, password):
     asked = send(client, locked(), password=password)
     assert asked.json()["needs"] == ["password"]
     assert "didn't unlock" in asked.json()["detail"]
+
+
+def test_a_password_the_reader_refuses_to_try_is_not_called_wrong(client):
+    """It may be the right one: the reader never tried it."""
+    newest = locked_with_aes_256()
+    assert "didn't unlock" in send(client, newest, password=WRONG).json()["detail"]
+    asked = send(client, newest, password="sesame\U0001f600")
+    assert asked.status_code == 422
+    assert asked.json() == {
+        "detail": "We couldn't try that password, because of a character in it. "
+        "Save a copy of the PDF without a password and add that.",
+        "needs": ["password"],
+    }
 
 
 def test_the_right_password_adds_the_statement(client):

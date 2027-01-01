@@ -6,7 +6,8 @@ import { HashRouter } from '../test/router.jsx'
 const { mockApi } = vi.hoisted(() => ({
   mockApi: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn(), upload: vi.fn() },
 }))
-vi.mock('../lib/api.js', () => ({ api: mockApi, ApiError: class extends Error {}, pollAnnotationJob: () => new Promise(() => {}) }))
+const { pollJob } = vi.hoisted(() => ({ pollJob: vi.fn() }))
+vi.mock('../lib/api.js', () => ({ api: mockApi, ApiError: class extends Error {}, pollAnnotationJob: pollJob }))
 vi.mock('../contexts/ToastContext.jsx', () => ({ useToast: () => () => {} }))
 vi.mock('../contexts/AnnotationJobContext.jsx', () => ({ useAnnotationJob: () => ({ job: null, watchJobs: () => {} }) }))
 vi.mock('../contexts/DemoDataContext.jsx', () => ({ useDemoData: () => ({ refresh: () => {} }) }))
@@ -37,7 +38,8 @@ const pdf = name => new File(['%PDF-1.4'], name, { type: 'application/pdf' })
 const choose = (...names) => fireEvent.change(document.querySelector('input[type=file]'), { target: { files: names.map(pdf) } })
 const popup = () => screen.findByRole('dialog', { name: 'This PDF is locked' })
 const gone = () => waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-const field = name => screen.findByLabelText(`Password for ${name}`)
+// It waits about a second after the last key, so a test that typed waits longer.
+const field = name => screen.findByLabelText(`Password for ${name}`, {}, { timeout: 3000 })
 const passwordsFor = name => sent.filter(s => s.name === name).map(s => s.password)
 
 // Another page: it only says what the queue holds.
@@ -60,6 +62,7 @@ beforeEach(() => {
   asks = {}
   sent = []
   mockApi.get.mockResolvedValue([])
+  pollJob.mockReturnValue(new Promise(() => {})) // still categorising, unless a test says otherwise
   mockApi.upload.mockImplementation(async (path, form) => {
     const name = form.get('file').name
     sent.push({ name, password: form.get('password'), overlap: form.get('confirm_overlap'), id: form.get('upload_id') })
@@ -214,6 +217,57 @@ describe('a locked PDF', () => {
     expect(await screen.findByText('oct.pdf:sorting')).toBeInTheDocument()
   })
 
+  it('does not take over what the person is typing, and comes up once they stop', async () => {
+    locks = { 'oct.pdf': 'sesame' }
+    show(<><Elsewhere /><input aria-label="Search" /></>)
+    const search = screen.getByLabelText('Search')
+    await userEvent.type(search, 'cof')
+    choose('oct.pdf')
+    expect(await screen.findByText('oct.pdf:locked')).toBeInTheDocument()
+    await userEvent.type(search, 'fee with the team{Enter}', { delay: 60 })
+    expect(search).toHaveValue('coffee with the team')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(await field('oct.pdf')).toHaveFocus()
+    expect(passwordsFor('oct.pdf')).toEqual([null])
+  })
+
+  it('comes at once when asked for from the row, whatever was typed just before', async () => {
+    locks = { 'oct.pdf': 'sesame' }
+    show()
+    choose('oct.pdf')
+    await userEvent.type(await field('oct.pdf'), '{Escape}')
+    await gone()
+    screen.getByRole('button', { name: 'Enter the password for oct.pdf' }).focus()
+    await userEvent.keyboard('{Enter}')
+    expect(screen.getByLabelText('Password for oct.pdf')).toHaveFocus()
+  })
+
+  it('asks again when the Add page is opened, and not before', async () => {
+    locks = { 'oct.pdf': 'sesame' }
+    const at = page => <AddQueueProvider><HashRouter>{page}</HashRouter></AddQueueProvider>
+    const { rerender } = render(at(<Elsewhere />))
+    choose('oct.pdf')
+    await userEvent.type(await field('oct.pdf'), '{Escape}')
+    await gone()
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1200)) })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    rerender(at(<AddStatements />))
+    expect(await field('oct.pdf')).toBeInTheDocument()
+  })
+
+  it('leaves the way on open for what went in, with a locked file set aside', async () => {
+    locks = { 'oct.pdf': 'sesame' }
+    pollJob.mockResolvedValue({ ai_active: true, llm_error: null })
+    mockApi.get.mockImplementation(async path => (path === '/statements' ? [{ id: 's-nov.pdf', txn_count: 8, sorted_count: 6 }] : []))
+    show()
+    choose('oct.pdf', 'nov.pdf')
+    await userEvent.type(await field('oct.pdf'), '{Escape}')
+    await gone()
+    expect(await screen.findByRole('button', { name: 'See the month' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Check them' })).toBeInTheDocument()
+    expect(screen.getByText('oct.pdf')).toBeInTheDocument()
+  })
+
   it('waits for an open dialog to close', async () => {
     locks = { 'oct.pdf': 'sesame' }
     const other = open => (
@@ -245,7 +299,7 @@ describe('a locked PDF', () => {
     expect(closing()).toBe(false)
   })
 
-  it('asks again when the file had another question, and keeps the answer to that one', async () => {
+  it('would ask again after another question, which no PDF has today, and keep the answer to it', async () => {
     locks = { 'oct.pdf': 'sesame' }
     asks = { 'oct.pdf': { needs: ['overlap'], detail: 'This file covers days Savings already has.', overlap: {}, account_id: 'a1', accounts: [] } }
     show()

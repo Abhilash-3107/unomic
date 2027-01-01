@@ -13,6 +13,11 @@ describe('AnnotationProgress', () => {
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
 
+  it.each([['needs', 'Open to answer.'], ['locked', 'Open to answer.'], ['failed', 'Open to see why.']])('says what opening is for when a file is %s', (status, words) => {
+    render(<MemoryRouter><AnnotationProgress job={null} files={[{ status }]} /></MemoryRouter>)
+    expect(screen.getByRole('link', { name: /1 file needs you/ })).toHaveTextContent(words)
+  })
+
   it('links the running-job card to the ledger', () => {
     render(
       <MemoryRouter>

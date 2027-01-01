@@ -32,12 +32,13 @@ export default function AnnotationProgress({ job: running, files = [], slim = fa
   const toCome = files.filter(f => f.status === 'ready' || f.status === 'uploading').length
   const needYou = files.filter(f => f.status === 'needs' || f.status === 'locked' || (f.status === 'failed' && !f.seen)).length
   if (!running && !toCome && needYou) {
+    const asks = files.some(f => f.status === 'needs' || f.status === 'locked')
     const words = needYou === 1 ? '1 file needs you' : `${needYou} files need you`
     if (slim) return <Link to="/add" data-progress-line className={cx(LINE, 'text-warning')}>{words}</Link>
     return createPortal(
       <Link to="/add" className="fixed bottom-5 right-4 z-dropdown block w-80 max-w-[calc(100vw-2rem)] rounded-panel border border-warning bg-surface px-4 py-3.5 text-ink shadow-popover">
         {words}
-        <span className="block text-sm text-muted">Open to see why.</span>
+        <span className="block text-sm text-muted">{asks ? 'Open to answer.' : 'Open to see why.'}</span>
       </Link>,
       document.body,
     )
