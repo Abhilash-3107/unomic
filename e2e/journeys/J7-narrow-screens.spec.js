@@ -4,7 +4,7 @@
 // others (the checkbox, the search box, the menu) are where a person expects them.
 // The checks hold at every width, so they run in every project.
 import { test, expect } from '../fixtures.js'
-import { fewWaiting, goTo, open, openEveryTotal, openMore, sectionOf } from '../lib/ui.js'
+import { fewWaiting, goTo, lendToSomeone, open, openEveryTotal, openMore, sectionOf } from '../lib/ui.js'
 import { loadLongLedger } from '../lib/longLedger.js'
 import { readyChat } from '../lib/chat.js'
 
@@ -271,8 +271,13 @@ test.describe('J7 narrow screens', () => {
     await expectAmounts(page.getByRole('main').locator('ul > li').filter({ has: page.getByRole('button', { name: /^Remove .* from group$/ }) }), 'the payments in a group')
   })
 
-  test('People shows the totals, and what each person sent and received', async ({ page }) => {
+  test('People shows the totals once something is owed, and what each person sent and received', async ({ page, app }) => {
     await open(page, '/people')
+    await expect(page.getByRole('list', { name: 'People' }).getByRole('listitem').first()).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'You are owed' })).toHaveCount(0)
+    await expect(page.getByRole('searchbox')).toHaveCount(0)
+    await lendToSomeone(app)
+    await page.reload()
     await expect(page.getByRole('heading', { name: 'You are owed' })).toBeVisible()
     const people = page.getByRole('list', { name: 'People' }).getByRole('listitem')
     await expect(people.first()).toBeVisible()
@@ -449,6 +454,14 @@ test.describe('J7 narrow screens', () => {
     await expect(page).toHaveURL(/#\/people$/)
     await expect(page.getByRole('main')).toBeFocused()
     await expect(more).toHaveAttribute('aria-current', 'true')
+  })
+
+  test('the list of keyboard shortcuts is offered where there is a keyboard, not on a touch screen', async ({ page, hasTouch }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await open(page, '/month')
+    const sheet = await openMore(page)
+    await expect(sheet.getByRole('button', { name: 'Search' })).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Keyboard shortcuts' })).toHaveCount(hasTouch ? 0 : 1)
   })
 
   // Instrument Sans has no rupee or won. The signs come from the app's own font, never the system's.

@@ -948,11 +948,29 @@ test.describe('J4 the keyboard outside Check', () => {
     const trip = await app.api.post('/groups', { name: 'Trip' })
     await open(page, '/people/groups')
 
-    // A new group with a taken name, in any capitals, says so beside the field.
-    await page.getByPlaceholder('New group name…').fill('flat')
+    // The button opens the name field; a new group with a taken name, in any capitals, says so beside it.
+    const newGroup = page.getByRole('button', { name: 'New group' })
+    await newGroup.focus()
     await page.keyboard.press('Enter')
-    await expect(page.getByRole('alert').filter({ hasText: 'You already have a group called "Flat".' })).toBeVisible()
+    const form = page.getByRole('dialog', { name: 'New group' })
+    const name = form.getByRole('textbox', { name: 'Name' })
+    await expect(name).toBeFocused()
+    await page.keyboard.type('flat')
+    await page.keyboard.press('Enter')
+    await expect(form.getByRole('alert').filter({ hasText: 'You already have a group called "Flat".' })).toBeVisible()
     expect((await app.api.get('/groups')).filter((g) => g.name.toLowerCase() === 'flat')).toHaveLength(1)
+
+    // Closed by accident, the name is still there, and focus is back on the button.
+    await page.keyboard.press('Escape')
+    await expect(form).toHaveCount(0)
+    await expect(newGroup).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(name).toHaveValue('flat')
+    await name.fill('Book club')
+    await page.keyboard.press('Enter')
+    await expect(form).toHaveCount(0)
+    await expect(newGroup).toBeFocused()
+    await expect(page.getByRole('button', { name: 'Expand Book club' })).toBeVisible()
 
     // Rename Trip, add a note and a label; Enter saves.
     await page.getByRole('button', { name: 'Edit Trip' }).click()
@@ -972,7 +990,7 @@ test.describe('J4 the keyboard outside Check', () => {
     await page.getByRole('button', { name: 'Edit Hill cabin' }).click()
     await page.getByLabel('Group name', { exact: true }).fill('FLAT')
     await page.keyboard.press('Enter')
-    // Scoped to the edit form: the refusal from the create field above may still be showing.
+    // Scoped to the edit form, so no other message can stand in for this one.
     const editForm = page.locator('div', { has: page.getByLabel('Group name', { exact: true }) }).last()
     await expect(editForm.getByRole('alert').filter({ hasText: 'You already have a group called "Flat".' })).toBeVisible()
     await page.keyboard.press('Escape')

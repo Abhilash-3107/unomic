@@ -338,3 +338,12 @@ export async function answer(page, button) {
   await page.waitForTimeout(600)
   await button.click()
 }
+
+/** Lend a payment to a person, so that People has a balance: the sample data's one trip is settled. */
+export async function lendToSomeone(app) {
+  const [person] = await app.api.get('/people')
+  const debit = (await app.api.get('/transactions?limit=100')).find((t) => t.debit_credit === 'debit' && t.amount >= 100)
+  const group = await app.api.post('/groups', { name: 'Lent' })
+  await app.api.post(`/groups/${group.id}/members`, { transaction_id: debit.id, people: [person.id], txn_type: 'transfer' })
+  return person
+}
