@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from finance_copilot.config import settings
-from finance_copilot.parsers.bank_identity import is_bank_word
+from finance_copilot.parsers.bank_identity import without_banks
 from finance_copilot.parsers.description import (
     SHAPE_UNRECOGNIZED,
     channel_of,
@@ -171,7 +171,7 @@ _WAY_OF_PAYING = frozenset("""
     INWARD MANDATE MASTERCARD MERCHANT MOBILE NA NACH NEFT NETBANKING NONE NULL OF ON ONLINE ORDER OUTWARD OWN
     PAID PAY PAYMENT PERSON POS PURCHASE RECEIVED RECURRING REF REFERENCE RTGS SALE SAVINGS SELF SENT SEPA
     STANDING THE TO TRANSACTION TRANSFER TRF TFR TXN UNKNOWN UPI VIA VISA WIRE WITHDRAWAL XFER
-    INDIVIDUAL N/A
+    INDIVIDUAL N/A P2A P2M P2P
 """.split())
 # Cash and cheques have no payee to group by, wherever the machine or the branch is.
 _CASH_OR_CHEQUE = re.compile(
@@ -215,16 +215,16 @@ def is_way_of_paying(word: str) -> bool:
 
 
 def line_parts(raw_description: str | None) -> list[list[str]]:
-    """The words of each part of a line with no payee key, in order, for the parts that
-    name someone: a bank prints who it is with, the banks and a note between marks. Dates
-    and references are left out, a part about a bank too, and there is none for cash or a
-    cheque."""
+    """The words of each part of a line with no payee key, in order: a bank prints who it is
+    from and with, the banks and a note between marks. Left out are dates, references and
+    the parts that are only a bank, a way of paying or a reference. Any other part may be
+    somebody, however short. There is none for cash or a cheque."""
     raw = raw_description or ""
     if _CASH_OR_CHEQUE.search(raw):
         return []
     parts = ([w for w in part.split() if sum(c.isdigit() for c in w) < 3]
              for part in _BETWEEN_PARTS.split(_DATES.sub(" ", raw)))
-    return [words for words in parts if _names_someone(words) and not any(map(is_bank_word, words))]
+    return [words for words in parts if _names_someone(without_banks(words))]
 
 
 def name_in_line(raw_description: str | None) -> str | None:

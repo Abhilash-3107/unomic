@@ -230,8 +230,6 @@ _TITLES = frozenset({"mr", "mrs", "ms", "miss", "dr", "shri", "smt"})
 _TITLE_OR_NAME = "sri"
 # How much of a word the bank cut short has to be left for the name to be recognised.
 _CUT_LETTERS = 3
-# A part of a line this short may be a bank's or a branch's code: it names nobody for sure.
-_CODE_LETTERS = 5
 
 
 def _without_title(words: list[str]) -> list[str]:
@@ -267,23 +265,41 @@ def is_own_name(bank_name: str | None, payee: str | None) -> bool:
 
 
 def own_name_in_line(bank_name: str | None, raw_description: str | None) -> bool:
-    """is_own_name for a line with no payee key. The user's name has to be the first the
-    line gives: one that follows another name is only who received the money."""
-    from finance_copilot.db.queries.payee import is_way_of_paying, line_parts
+    """is_own_name for a line with no payee key, which may name more than one party."""
+    from finance_copilot.db.queries.payee import is_way_of_paying
 
-    if not bank_name:
-        return False
-    for words in line_parts(raw_description):
+    def is_user(words: list[str]) -> bool:
         # "TO", "TRANSFER" and the like in front are no part of it, unless it begins so.
-        while True:
+        while words:
             if is_own_name(bank_name, " ".join(words)):
                 return True
-            if not is_way_of_paying(words[0]):
-                break
-            words = words[1:]
-        if sum(len(word) for word in words) > _CODE_LETTERS:
-            return False
-    return False
+            words = words[1:] if is_way_of_paying(words[0]) else []
+        return False
+
+    return bool(bank_name) and _with_the_user(raw_description, is_user)
+
+
+def self_person_matches(token: str, vpa: str | None, counterparty_key: str | None, desc: str) -> bool:
+    """person_token_matches for a person who is the user. Self Transfers are left out of
+    spending and income, so in a line with no payee key a name has to be who the money is
+    with: the account holder is printed beside the other party on many a line. A match with
+    a number in it, such as an account's, is looked for in the whole line."""
+    if not person_token_matches(token, vpa, counterparty_key, desc):
+        return False
+    if counterparty_key or "@" in token or re.search(r"\d{3}", token):
+        return True
+    return _with_the_user(desc, lambda words: person_token_matches(token, None, None, " ".join(words)))
+
+
+def _with_the_user(line: str | None, is_user: Callable[[list[str]], bool]) -> bool:
+    """Whether the user is the first party a line names, and no one else is named after: a
+    name that follows another is only who received the money, and one that another follows
+    is only who sent it. One word after may be a note."""
+    from finance_copilot.db.queries.payee import is_way_of_paying, line_parts
+
+    parties = line_parts(line)
+    return bool(parties) and is_user(parties[0]) and all(
+        is_user(words) or sum(not is_way_of_paying(word) for word in words) < 2 for words in parties[1:])
 
 
 def _tidy(words: list[str]) -> str:

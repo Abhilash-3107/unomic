@@ -17,6 +17,7 @@ from finance_copilot.db.queries.people import matched_transaction_ids, person_to
 from finance_copilot.models.annotation import AnnotationCreate, ReasoningTrace
 from finance_copilot.pipeline import annotate
 from finance_copilot.pipeline.annotate import auto_annotate
+from finance_copilot.pipeline.pairing import pair_transfers
 
 
 def _pay(conn, tid, payee, *, day="2026-10-05", direction="debit", vpa=None, amount=250.0, note="UPI", raw=None):
@@ -346,6 +347,94 @@ def test_the_change_says_when_the_month_no_longer_counts_it(app):
         "This transaction will no longer count as spending or income.")
 
 
+LINES = {
+    # The sender, and then the account holder: money in from someone else.
+    "client": ("NEFT CR-HDFC0001234-LUMEN DESIGNS-VIHAAN PRAKASH SATHE-N12345", "credit", "Transfers"),
+    "salary": ("NEFT CR-HDFC0001234-LUMEN DESIGNS-VIHAAN PRAKASH SATHE-SALARY OCT", "credit", "Income"),
+    "pay": ("NEFT CR-VIHAAN PRAKASH SATHE-SALARY OCT", "credit", "Income"),
+    "rent": ("IMPS/P2A/123450001234/VIHAAN PRAKASH SATHE/OMKAR DESHPANDE/RENT", "debit", "Transfers"),
+    "own": ("NEFT-HDFC0001234-VIHAAN PRAKASH SATHE", "debit", "Self Transfers"),
+    "upi": (None, "debit", "Self Transfers"),
+}
+
+
+def _seed_lines(conn):
+    for tid, (raw, direction, _) in LINES.items():
+        _pay(conn, tid, None if raw else "VIHAAN PRAKASH SATHE", raw=raw, direction=direction)
+    conn.commit()
+
+
+@pytest.mark.parametrize("first", ["person", "transactions"])
+def test_the_users_own_entry_hides_no_money_from_someone_else(app, monkeypatch, first):
+    client, conn = app
+    monkeypatch.setattr(settings, "llm_provider", "none")
+    monkeypatch.setattr(settings, "embedding_provider", "none")
+    me = {"name": "Me", "upi": "vihaan prakash", "relationship": "self"}
+    if first == "person":
+        _post(client, **me)
+        _seed_lines(conn)
+        auto_annotate(conn)
+    else:
+        _seed_lines(conn)
+        auto_annotate(conn)
+        assert _post(client, **me)["updated"] == 2
+    assert {tid: label[0] for tid, label in _labels(conn).items()} == {tid: want for tid, (_, _, want) in LINES.items()}
+
+
+def test_someone_who_becomes_the_user_lets_go_of_money_from_others(app):
+    client, conn = app
+    _seed_lines(conn)
+    person = _post(client, name="Me", upi="vihaan prakash", relationship="friend")
+    _patch(client, person, relationship="self")
+    assert {tid: label[0] for tid, label in _labels(conn).items()} == {tid: want for tid, (_, _, want) in LINES.items()}
+
+
+def test_the_users_own_entry_is_no_sign_of_a_pair_on_money_from_someone_else(app):
+    client, conn = app
+    conn.execute("INSERT INTO accounts (id, bank_name) VALUES ('a1', 'kotak'), ('a2', 'sbi')")
+    conn.execute("UPDATE statements SET account_id = 'a1'")
+    conn.execute("INSERT INTO statements (id, bank_name, parser_version, statement_month, account_id) "
+                 "VALUES ('s2', 'sbi', '1', '2026-10', 'a2')")
+    _pay(conn, "in", None, raw=LINES["client"][0], direction="credit")
+    _pay(conn, "out", "OMKAR DESHPANDE")
+    conn.execute("UPDATE transactions SET statement_id = 's2' WHERE id = 'out'")
+    conn.commit()
+    _post(client, name="Me", upi="vihaan prakash", relationship="self")
+    assert pair_transfers(conn) == []
+
+
+def test_a_label_the_user_wrote_on_still_follows_and_keeps_what_they_wrote(app):
+    client, conn = app
+    for tid in ("tagged", "named"):
+        _pay(conn, tid, "TARINI KULKARNI")
+    _pay(conn, "line", None, raw="NEFT-TARINI KULKARNI")
+    conn.commit()
+    auto_annotate(conn)
+    person = _post(client, name="Tarini", upi="tarini kulk", relationship="self")
+    conn.execute("UPDATE annotations SET tags = '[\"transfer\", \"self\", \"goa trip\"]' "
+                 "WHERE transaction_id IN ('tagged', 'line')")
+    conn.execute("UPDATE annotations SET merchant = 'Taru from school' WHERE transaction_id = 'named'")
+    conn.commit()
+    assert _patch(client, person, relationship="sister")["updated"] == 3
+    rows = {r["transaction_id"]: dict(r) for r in conn.execute("SELECT * FROM annotations")}
+    assert {r["subcategory"] for r in rows.values()} == {"Family"}
+    assert json.loads(rows["tagged"]["tags"]) == json.loads(rows["line"]["tags"]) == ["transfer", "family", "goa trip"]
+    assert rows["named"]["merchant"] == "Taru from school" and rows["tagged"]["merchant"] == "Tarini"
+    # Renaming the person changes the name the app wrote, not the one the user did.
+    assert _patch(client, person, name="Tarini K")["updated"] == 2
+
+
+def test_a_cash_withdrawal_is_no_persons_label(app):
+    client, conn = app
+    _pay(conn, "atm", None, raw="ATM WITHDRAWAL TARINI NAGAR")
+    conn.commit()
+    auto_annotate(conn)
+    before = _labels(conn)
+    assert before["atm"] == ("Transfers", "ATM Withdrawal", "rule")
+    assert _post(client, name="Tarini", upi="tarini", relationship="sister")["updated"] == 0
+    assert _labels(conn) == before
+
+
 # --- while a job runs ------------------------------------------------------------------
 
 
@@ -407,7 +496,7 @@ def test_deciding_again_does_not_overwrite_a_person_added_meanwhile(app, monkeyp
     decide = annotate.rule_annotation
 
     def slow(own, txn, *args, **kwargs):
-        if own is conn:  # the person arrives after this one was decided
+        if own is conn and not conn.in_transaction:  # the person arrives after this one was decided
             _elsewhere("add_person", {"name": "Tarini", "upi": "tarini", "relationship": "sister"})
             return (AnnotationCreate(transaction_id=txn["id"], category="Travel", confidence=0.95, source="learned_rule"),
                     ReasoningTrace(stage="learned_rule", final_confidence=0.95))
@@ -416,6 +505,47 @@ def test_deciding_again_does_not_overwrite_a_person_added_meanwhile(app, monkeyp
     monkeypatch.setattr(annotate, "rule_annotation", slow)
     assert annotate.reevaluate_machine_labels(conn, ["p"], reason="rescore") == []
     assert _labels(conn) == {"p": ("Transfers", "Family", "rule")}
+
+
+@pytest.mark.parametrize("change", ["deleted", "changed"])
+@pytest.mark.parametrize("guess", [True, False])
+def test_deciding_again_hears_of_a_person_who_left_meanwhile(app, monkeypatch, change, guess):
+    client, conn = app
+    for tid, payee in (("p", "TARINI KULKARNI"), ("q", "OMKAR DESHPANDE")):
+        _pay(conn, tid, payee)
+        if guess:
+            _label(conn, tid, "Shopping", "llm", 0.5)
+    conn.commit()
+    for pid, upi in (("t", "tarini"), ("o", "omkar")):
+        conn.execute("INSERT INTO people (id, name, upi, relationship) VALUES (?, ?, ?, 'self')", (pid, upi, upi))
+    conn.commit()
+    look, seen = annotate.ids_touching_closed, []
+
+    def slow(own, ids):
+        if own is conn:
+            seen.append(ids)
+        if own is conn and len(seen) == 1:  # the first look is before anything is decided
+            real = annotate.rule_annotation
+
+            def decide(c, txn, *args, **kwargs):
+                out = real(c, txn, *args, **kwargs)
+                if c is conn and txn["id"] == "q" and not conn.in_transaction:
+                    monkeypatch.setattr(annotate, "rule_annotation", real)
+                    if change == "deleted":
+                        _elsewhere("delete_person", {"person_id": "t"})
+                    else:
+                        _elsewhere("update_person", {"person_id": "t", "upi": "tarini desh"})
+                return out
+
+            monkeypatch.setattr(annotate, "rule_annotation", decide)
+        return look(own, ids)
+
+    monkeypatch.setattr(annotate, "ids_touching_closed", slow)
+    changed = annotate.reevaluate_machine_labels(conn, ["p", "q"], reason="rescore")
+    assert [c["transaction_id"] for c in changed] == ["q"]
+    labels = _labels(conn)
+    assert labels["q"][0] == "Self Transfers"
+    assert labels.get("p", ("none",))[0] == ("Shopping" if guess else "none")
 
 
 def test_a_job_hears_of_a_person_deleted_while_it_runs(app, monkeypatch):

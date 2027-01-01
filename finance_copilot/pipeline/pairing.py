@@ -44,7 +44,7 @@ from finance_copilot.db.connection import write_transaction
 from finance_copilot.db.queries.accounts import account_labels, label_for_statement
 from finance_copilot.db.queries.common import own_name_guess_sql
 from finance_copilot.db.queries.months import closed_months
-from finance_copilot.db.queries.people import SELF_RELATIONSHIP, _txn_vpa, person_token_matches
+from finance_copilot.db.queries.people import SELF_RELATIONSHIP, _txn_vpa, self_person_matches
 from finance_copilot.db.queries.transfers import (
     SELF_CATEGORY,
     candidate_pairs,
@@ -195,7 +195,7 @@ class _Signs:
     def _is_self_person(self, p: Payment) -> bool:
         desc = p.description.lower()
         vpa = _txn_vpa(p.upi_meta)
-        return any(person_token_matches(token, vpa, p.counterparty_key, desc) for token in self._self_tokens)
+        return any(self_person_matches(token, vpa, p.counterparty_key, desc) for token in self._self_tokens)
 
     def _side(self, p: Payment, other: Payment) -> bool:
         return (

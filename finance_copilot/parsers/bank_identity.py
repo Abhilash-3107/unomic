@@ -66,10 +66,15 @@ _TABLE_HEADING_RE = re.compile(
 )
 
 
-def is_bank_word(word: str) -> bool:
-    """Whether a word of a transaction's line is a bank and no one's name: BANK itself, a
-    bank known by one word, or the four letters a bank's branch codes begin with."""
-    return word.lower() in _BANK_NAMES or word.upper() in _IFSC_PREFIXES or word.upper() == "BANK"
+# What else a bank's own name is made of ("STATE BANK OF INDIA", "IDFC FIRST BANK LTD").
+_IN_BANK_NAMES = frozenset({"bank", "first", "india", "limited", "ltd", "of"})
+
+
+def without_banks(words: list[str]) -> list[str]:
+    """Words of a transaction's line but for the names of banks and the four letters their
+    branch codes begin with. A company named like one leaves words ("HDFC LIFE INSURANCE")."""
+    rest = _NAME_RE.sub(" ", " ".join(words)).split()
+    return [w for w in rest if w.strip(".").lower() not in _IN_BANK_NAMES and w.upper() not in _IFSC_PREFIXES]
 
 
 def header_above_table(page_text: str) -> str | None:
