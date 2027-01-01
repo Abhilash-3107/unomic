@@ -1,23 +1,24 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check } from 'lucide-react'
+import { Check, Loader2 } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { categoryOptions, labelOf, matchCategories } from '../lib/categoryOptions.js'
+import { couldnt } from '../lib/errors.js'
 import { useLoad } from '../lib/useLoad.js'
 import { useMediaQuery } from '../lib/useMediaQuery.js'
 import CategoryIcon from './CategoryIcon.jsx'
-import { Drawer, InlineError, SearchInput } from './ui'
+import { Button, Drawer, InlineError, SearchInput } from './ui'
 
 const GAP = 4 // between the box and its button
 const MARGIN = 8 // kept clear of the window's edges
-const MIN_HEIGHT = 200
+const ENOUGH = 320 // less room than this on both sides, and it is a sheet
 const loadCategories = () => api.get('/categories')
 const sameLabel = (a, b) => a.category === b?.category && (a.subcategory || null) === (b?.subcategory || null)
 
 // The search and, always open under it, the list: the suggestions, then every category with
 // its subcategories. Typing leaves the best matches. One combobox, so the keyboard stays in
 // the search while the arrows move through the list.
-function Choices({ suggestions, value, onPick, autoFocus, className, listClassName }) {
+function Choices({ suggestions, value, onPick, onAdd, saving, error: refused, onTyped, autoFocus, className, listClassName }) {
   const { data: tree, error, loading, reload } = useLoad(loadCategories)
   const listId = useId()
   const list = useRef(null)
@@ -37,7 +38,11 @@ function Choices({ suggestions, value, onPick, autoFocus, className, listClassNa
     if (active >= 0) list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' })
   }, [active])
 
-  const pick = ({ category, subcategory }) => onPick({ category, subcategory: subcategory || null })
+  function pick({ category, subcategory }, i) {
+    if (saving) return
+    setActive(i)
+    onPick({ category, subcategory: subcategory || null })
+  }
 
   function onKeyDown(e) {
     // Keys of an input-method composition are the composition's.
@@ -48,7 +53,7 @@ function Choices({ suggestions, value, onPick, autoFocus, className, listClassNa
       if (choices.length) setActive((step + choices.length) % choices.length)
     } else if (e.key === 'Enter') {
       e.preventDefault()
-      if (!e.repeat && choices[active]) pick(choices[active])
+      if (!e.repeat && choices[active]) pick(choices[active], active)
     }
   }
 
@@ -66,18 +71,20 @@ function Choices({ suggestions, value, onPick, autoFocus, className, listClassNa
         aria-label={labelOf(option)}
         aria-selected={i === active}
         aria-current={current || undefined}
+        aria-describedby={option.reason ? `${listId}-${i}-why` : undefined}
         // The search keeps the keyboard through the click.
         onMouseDown={e => e.preventDefault()}
-        onClick={() => pick(option)}
+        onClick={() => pick(option, i)}
         className={`flex min-h-10 cursor-pointer items-center gap-3 rounded-control px-3 py-1.5 pointer-coarse:min-h-11 ${i === active ? 'bg-active' : 'hover:bg-hover'}`}
       >
         {/* A subcategory stands under its category's name, where the icon leaves off. */}
         {sub ? <span className="w-[18px] shrink-0" /> : <CategoryIcon category={option.category} size={18} className="text-muted" />}
         <span className="min-w-0 flex-1">
           <span className={`block break-words text-ink ${inTree && !sub ? 'font-medium' : ''}`}>{sub ? option.subcategory : labelOf(option)}</span>
-          {option.reason && <span className="block text-sm text-muted">{option.reason}</span>}
+          {option.reason && <span id={`${listId}-${i}-why`} className="block text-sm text-muted">{option.reason}</span>}
         </span>
-        {current && <Check size={16} aria-hidden="true" className="shrink-0 text-muted" />}
+        {saving && i === active && <Loader2 size={16} aria-hidden="true" className="shrink-0 animate-spin text-muted" />}
+        {current && !(saving && i === active) && <Check size={16} aria-hidden="true" className="shrink-0 text-muted" />}
       </li>
     )
   }
@@ -95,13 +102,20 @@ function Choices({ suggestions, value, onPick, autoFocus, className, listClassNa
         placeholder="Search categories"
         maxLength={60}
         value={query}
+        readOnly={saving}
         data-autofocus={autoFocus || undefined}
-        onChange={e => { setQuery(e.target.value); setActive(e.target.value.trim() ? 0 : -1); if (list.current) list.current.scrollTop = 0 }}
+        onChange={e => {
+          setQuery(e.target.value)
+          setActive(e.target.value.trim() ? 0 : -1)
+          onTyped()
+          if (list.current) list.current.scrollTop = 0
+        }}
         onKeyDown={onKeyDown}
         className="shrink-0"
       />
+      {refused && <p role="alert" className="mt-2 shrink-0 break-words text-sm text-negative">{couldnt('save that', refused)}</p>}
       <div ref={list} className={`-mx-2 mt-2 min-h-0 overflow-y-auto ${listClassName}`}>
-        <ul id={listId} role="listbox" aria-label="Categories">
+        <ul id={listId} role="listbox" aria-label="Categories" aria-busy={saving || undefined}>
           {shown.map(section => (
             <li key={section.name} role="group" aria-label={section.name}>
               {shown.length > 1 && <p aria-hidden="true" className="px-3 pb-1 pt-2 text-sm text-muted">{section.name}</p>}
@@ -111,38 +125,66 @@ function Choices({ suggestions, value, onPick, autoFocus, className, listClassNa
         </ul>
         {error && <InlineError compact what="the categories" error={error} onRetry={reload} className="px-3 py-2" />}
         {typed && !loading && !error && choices.length === 0 && (
-          <p role="status" className="break-words px-3 py-2 text-muted">No category matches &quot;{typed}&quot;.</p>
+          <div className="px-3 py-2">
+            <p role="status" className="break-words text-muted">No category matches &quot;{typed}&quot;.</p>
+            {onAdd && <Button size="sm" className="mt-3" onClick={() => onAdd(typed)}>Add a new category</Button>}
+          </div>
         )}
       </div>
     </div>
   )
 }
 
-// Under the anchor, or above it where there is more room, and always inside the window. An
-// anchor in the right half of the window lines up with the right edge, else with the left.
-function place(el, anchor) {
-  const from = anchor.getBoundingClientRect()
-  const below = window.innerHeight - from.bottom - GAP - MARGIN
-  const above = from.top - GAP - MARGIN
+const roomBy = rect => ({ below: window.innerHeight - rect.bottom - GAP - MARGIN, above: rect.top - GAP - MARGIN })
+
+function cramped(anchor) {
+  const { below, above } = roomBy(anchor.getBoundingClientRect())
+  return Math.max(below, above) < ENOUGH
+}
+
+// Under or above `beside` (the row the anchor is in) where all of the box fits there, so what
+// the row says stays in sight; else under or above the anchor, where there is more room, and
+// always inside the window. An anchor in the right half of the window lines up with the right
+// edge, else with the left.
+function place(el, anchor, beside) {
+  const button = anchor.getBoundingClientRect()
+  const row = beside?.getBoundingClientRect()
   el.style.maxHeight = ''
-  const under = el.offsetHeight <= below || below >= above
-  el.style.maxHeight = `${Math.max(MIN_HEIGHT, under ? below : above)}px`
-  const left = from.left + from.width / 2 > window.innerWidth / 2 ? from.right - el.offsetWidth : from.left
+  const height = el.offsetHeight
+  const from = row && height <= Math.max(...Object.values(roomBy(row))) ? row : button
+  const { below, above } = roomBy(from)
+  const under = height <= below || below >= above
+  el.style.maxHeight = `${under ? below : above}px`
+  const left = button.left + button.width / 2 > window.innerWidth / 2 ? button.right - el.offsetWidth : button.left
   const top = under ? from.bottom + GAP : from.top - GAP - el.offsetHeight
   el.style.left = `${Math.max(MARGIN, Math.min(left, window.innerWidth - el.offsetWidth - MARGIN))}px`
   el.style.top = `${Math.max(MARGIN, Math.min(top, window.innerHeight - el.offsetHeight - MARGIN))}px`
 }
 
+// Whether what scrolls around it still shows any of it: one under a banner is out of sight.
+function inSight(anchor) {
+  if (!anchor.isConnected) return false
+  const { top, bottom } = anchor.getBoundingClientRect()
+  let [from, to] = [0, window.innerHeight]
+  for (let up = anchor.parentElement; up; up = up.parentElement) {
+    if (['', 'visible'].includes(getComputedStyle(up).overflowY)) continue
+    const edges = up.getBoundingClientRect()
+    from = Math.max(from, edges.top)
+    to = Math.min(to, edges.bottom)
+  }
+  return bottom > from && top < to
+}
+
 // Drawn at the end of the page, so nothing around the anchor cuts it off, and it goes with the
 // anchor when the page scrolls.
-function Popover({ anchor, title, onClose, children }) {
+function Popover({ anchor, beside, title, onClose, children }) {
   const titleId = useId()
   const box = useRef(null)
   const close = useRef(onClose)
   close.current = onClose
 
   // Every time, for what is in it may have changed its height.
-  useLayoutEffect(() => { place(box.current, anchor) })
+  useLayoutEffect(() => { place(box.current, anchor, beside) })
 
   useLayoutEffect(() => {
     const el = box.current
@@ -150,9 +192,8 @@ function Popover({ anchor, title, onClose, children }) {
     const outside = event => { if (!el.contains(event.target) && !anchor.contains(event.target)) close.current() }
     const moved = event => {
       if (event.target instanceof Node && el.contains(event.target)) return
-      const from = anchor.getBoundingClientRect()
-      if (!anchor.isConnected || from.bottom < 0 || from.top > window.innerHeight) close.current()
-      else place(el, anchor)
+      if (inSight(anchor)) place(el, anchor, beside)
+      else close.current()
     }
     document.addEventListener('pointerdown', outside)
     document.addEventListener('focusin', outside)
@@ -164,7 +205,7 @@ function Popover({ anchor, title, onClose, children }) {
       window.removeEventListener('resize', moved)
       window.removeEventListener('scroll', moved, true)
     }
-  }, [anchor])
+  }, [anchor, beside])
 
   function onKeyDown(e) {
     // The page's own shortcuts do not act under it. Cmd and Ctrl ones are the app's.
@@ -200,50 +241,89 @@ function Popover({ anchor, title, onClose, children }) {
 
 /**
  * A small box to pick a category or subcategory in, at the thing it is about. One pick
- * answers: there is no Save. On a phone it is a sheet from the bottom.
+ * answers: there is no Save. On a phone, or in a window with no room for it, it is a sheet
+ * from the bottom.
  *
  *   {open && <CategoryBox anchor={button} title="Category for Meadow Bakery" onPick={save} onClose={close} />}
  *
  * - anchor: the element it opens at. It gets the keyboard back when the box goes; the page may
  *   move it on from there. A press on it does not close the box, so its own click can.
+ * - beside: the row the anchor is in, left in sight where there is room.
  * - title: what it asks, and the box's name.
  * - suggestions: [{ category, subcategory, reason? }], listed first.
  * - value: { category, subcategory } it has now, marked in the list.
- * - onPick({ category, subcategory }): subcategory is null for a whole category. The page
- *   takes the box away.
+ * - onPick({ category, subcategory }): saves it, and returns a promise. Subcategory is null for
+ *   a whole category. Until the promise settles the box is busy: it takes no other pick and does
+ *   not close. Rejected, the box says why and takes another. Resolved, the page takes the box
+ *   away, or leaves it up with something else to ask in `children`.
  * - onClose: Escape, a press or the keyboard going elsewhere, Close on the sheet.
+ * - onAdd(words): offered where no category matches what was typed.
  * - children: a slot under the choices, always in sight.
  */
-export default function CategoryBox({ anchor, title, suggestions = [], value = null, onPick, onClose, children }) {
+export default function CategoryBox({
+  anchor, beside = null, title, suggestions = [], value = null, onPick, onClose, onAdd, children,
+}) {
   const phone = useMediaQuery('(max-width: 639px)')
   // The on-screen keyboard would cover the list: there the search waits to be tapped.
   const touch = useMediaQuery('(pointer: coarse)')
+  const [tight, setTight] = useState(() => cramped(anchor))
+  const sheet = phone || tight
+  const [saving, setSaving] = useState(false)
+  const [refused, setRefused] = useState(null)
+  // Two presses can come before the first one is drawn.
+  const busy = useRef(false)
+
+  useEffect(() => {
+    const resized = () => setTight(cramped(anchor))
+    window.addEventListener('resize', resized)
+    return () => window.removeEventListener('resize', resized)
+  }, [anchor])
 
   // The keyboard was in the box, or is nowhere: it goes back to the anchor.
   useEffect(() => () => {
     if (document.activeElement === document.body) anchor.focus({ preventScroll: true })
   }, [anchor])
 
+  async function pick(label) {
+    if (busy.current) return
+    busy.current = true
+    setSaving(true)
+    setRefused(null)
+    try {
+      await onPick(label)
+    } catch (e) {
+      setRefused(e)
+    } finally {
+      busy.current = false
+      setSaving(false)
+    }
+  }
+  const close = () => { if (!busy.current) onClose() }
+
   const choices = (
     <Choices
       suggestions={suggestions}
       value={value}
-      onPick={onPick}
+      onPick={pick}
+      onAdd={onAdd}
+      saving={saving}
+      error={refused}
+      onTyped={() => setRefused(null)}
       autoFocus={!touch}
       // The sheet cuts off what stands out of its body, as the ring round the search does.
-      className={phone ? 'h-full pt-1' : ''}
-      listClassName={phone ? 'flex-1' : 'h-72'}
+      className={sheet ? 'h-full pt-1' : ''}
+      listClassName={sheet ? 'flex-1' : 'h-72'}
     />
   )
-  if (phone) {
+  if (sheet) {
     return (
-      <Drawer open side="bottom" title={title} onClose={onClose} footer={children && <div className="w-full">{children}</div>} className="h-[85dvh]">
+      <Drawer open side="bottom" title={title} onClose={close} footer={children && <div className="w-full">{children}</div>} className="h-[85dvh]">
         {choices}
       </Drawer>
     )
   }
   return (
-    <Popover anchor={anchor} title={title} onClose={onClose}>
+    <Popover anchor={anchor} beside={beside} title={title} onClose={close}>
       {choices}
       {children && <div className="-mx-4 shrink-0 border-t border-rule px-4 pt-2">{children}</div>}
     </Popover>

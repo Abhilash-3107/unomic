@@ -226,7 +226,7 @@ export async function skipToPayment(page, pattern) {
     const at = names.findIndex((name) => pattern.test(`Payment to ${name}`))
     expect(at, `a row for ${pattern} among ${names.join(', ')}`).toBeGreaterThanOrEqual(0)
     await rows.nth(at).getByRole('button', { name: /^(Change|Choose)$/ }).click()
-    await page.getByRole('dialog', { name: /^Category for / }).getByRole('button', { name: /^Open( to pair it)?$/ }).click()
+    await page.getByRole('dialog', { name: /^Category for / }).getByRole('button', { name: /^(More options|Pair with another transaction)$/ }).click()
   } else {
     for (let i = 0; i < 12; i++) {
       const label = await anyCard.getAttribute('aria-label')

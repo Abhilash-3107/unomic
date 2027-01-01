@@ -109,7 +109,7 @@ class TestRegistry:
             "confirm_guess": ("write", ["guesses_only", "items"]),
             "forget_payee": ("write", ["counterparty_key", "direction"]),
             "pair_movements": ("write", ["transaction_id", "with_transaction_id"]),
-            "set_category": ("write", ["how", "source", "transaction_ids", "values"]),
+            "set_category": ("write", ["how", "shown", "source", "transaction_ids", "values"]),
             "set_tags": ("write", ["tags", "transaction_id"]),
             "skip_item": ("write", ["transaction_id"]),
             "unpair_movements": ("write", ["transaction_id"]),

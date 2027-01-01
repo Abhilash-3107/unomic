@@ -157,6 +157,102 @@ describe('CategoryBox', () => {
     expect(names(box)).toHaveLength(6)
   })
 
+  describe('while the pick is being saved', () => {
+    const later = () => { let settle; const promise = new Promise((resolve, reject) => { settle = { resolve, reject } }); return { promise, ...settle } }
+    // A page that leaves the box up until it takes it away itself.
+    const Page = ({ save, onClose }) => {
+      const anchor = useRef(null)
+      const [ready, setReady] = useState(false)
+      return (
+        <>
+          <button ref={anchor} type="button" onClick={() => setReady(true)}>Change</button>
+          {ready && <CategoryBox anchor={anchor.current} title="Category for KIOSK" suggestions={SUGGESTIONS} onPick={save} onClose={onClose} />}
+        </>
+      )
+    }
+    async function open(save) {
+      const onClose = vi.fn()
+      const user = userEvent.setup()
+      render(<Page save={save} onClose={onClose} />)
+      await user.click(screen.getByRole('button', { name: 'Change' }))
+      await act(async () => {})
+      return { user, onClose, box: screen.getByRole('dialog') }
+    }
+
+    it('stays, takes no second pick and does not close', async () => {
+      const save = vi.fn(() => new Promise(() => {}))
+      const { user, onClose, box } = await open(save)
+      await user.dblClick(within(box).getAllByRole('option')[0])
+      await user.keyboard('{ArrowDown}{Enter}{Escape}')
+      await user.click(screen.getByRole('button', { name: 'Change' }))
+      await user.click(document.body)
+      expect(save).toHaveBeenCalledTimes(1)
+      expect(onClose).not.toHaveBeenCalled()
+      expect(within(box).getByRole('listbox')).toHaveAttribute('aria-busy', 'true')
+    })
+
+    it('says in the box why it was not saved, and takes another pick', async () => {
+      const first = later()
+      const save = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue()
+      const { user, box } = await open(save)
+      await user.keyboard('fuel{Enter}')
+      await act(async () => { first.reject(Object.assign(new Error('That month is closed.'), { status: 409 })) })
+      expect(within(box).getByRole('alert')).toHaveTextContent("Couldn't save that. That month is closed.")
+      expect(within(box).getByRole('combobox')).toHaveValue('fuel')
+      expect(within(box).getByRole('combobox')).toHaveFocus()
+      await user.keyboard('{Enter}')
+      expect(save).toHaveBeenCalledTimes(2)
+      expect(within(box).queryByRole('alert')).toBeNull()
+    })
+  })
+
+  it('offers to add what nothing matches, with the words typed', async () => {
+    const onAdd = vi.fn()
+    const { user, box } = await setup({ onAdd })
+    expect(within(box).queryByRole('button', { name: 'Add a new category' })).toBeNull()
+    await user.keyboard(' zzz ')
+    await user.click(within(box).getByRole('button', { name: 'Add a new category' }))
+    expect(onAdd.mock.calls).toEqual([['zzz']])
+  })
+
+  it('reads the reason with its suggestion', async () => {
+    const { box } = await setup({ suggestions: SUGGESTIONS })
+    expect(within(box).getAllByRole('option')[0]).toHaveAccessibleDescription('You chose this 2 times for KIOSK')
+  })
+
+  describe('in the window', () => {
+    const real = Element.prototype.getBoundingClientRect
+    const height = window.innerHeight
+    afterEach(() => { Element.prototype.getBoundingClientRect = real; window.innerHeight = height })
+    const put = rects => {
+      Element.prototype.getBoundingClientRect = function rect() {
+        const found = this.textContent === 'Change' ? rects.button : this.id === 'scroller' ? rects.scroller : null
+        return found ? { left: 0, right: 90, width: 90, ...found } : real.call(this)
+      }
+    }
+
+    it('is a sheet where neither side of its button has room for it', async () => {
+      window.innerHeight = 450
+      put({ button: { top: 200, bottom: 244 } })
+      const { box } = await setup()
+      expect(box).toHaveAttribute('data-side', 'bottom')
+    })
+
+    it('goes once its button is scrolled out of what the page shows, under a banner', async () => {
+      const rects = { button: { top: 200, bottom: 244 }, scroller: { top: 52, bottom: 768 } }
+      put(rects)
+      const onClose = vi.fn()
+      render(<div id="scroller" style={{ overflowY: 'auto' }}><Host onPick={vi.fn()} onClose={onClose} /></div>)
+      await userEvent.click(screen.getByRole('button', { name: 'Change' }))
+      await act(async () => {})
+      await act(async () => { window.dispatchEvent(new Event('scroll')) })
+      expect(onClose).not.toHaveBeenCalled()
+      rects.button = { top: 2, bottom: 46 }
+      await act(async () => { window.dispatchEvent(new Event('scroll')) })
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+  })
+
   it('is a sheet on a phone, which leaves the on-screen keyboard down', async () => {
     window.matchMedia = query => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} })
     const { user, box, onPick } = await setup({ suggestions: SUGGESTIONS, children: <button type="button">Open</button> })
