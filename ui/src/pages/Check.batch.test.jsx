@@ -48,7 +48,9 @@ beforeEach(() => {
       return Promise.resolve({ unsorted: 0, guesses: listed.length, set_aside: 0, months })
     }
     if (path === '/transactions?limit=1') return Promise.resolve([{ id: 't' }])
-    if (path === '/categories') return Promise.resolve([{ id: 1, name: 'Food', parent_id: null }])
+    if (path === '/categories') return Promise.resolve([
+      { id: 1, name: 'Food', parent_id: null }, { id: 2, name: 'Transport', parent_id: null }, { id: 3, name: 'Fuel', parent_id: 2 },
+    ])
     if (path === '/config') return Promise.resolve({ ai_active: false })
     return Promise.resolve([])
   })
@@ -175,12 +177,89 @@ describe('Check with more than five waiting', () => {
     expect(toast.mock.calls.at(-1)[0]).toMatch(/Nothing was confirmed/)
   })
 
-  it('opens one payee as a card with Change, and comes back', async () => {
+  const openBox = async (name, button = 'Change') => {
+    await act(async () => { fireEvent.click(within(row(name)).getByRole('button', { name: button })) })
+    return screen.getByRole('dialog')
+  }
+
+  it('changes the category in two clicks: one request for the payee, and the keyboard goes to the next row', async () => {
     await renderCheck()
-    fireEvent.click(within(row('KIOSK')).getByRole('button', { name: 'Change' }))
+    const box = await openBox('BAKERY')
+    expect(box).toHaveAccessibleName('Category for all 2 from BAKERY')
+    await act(async () => { fireEvent.click(within(box).getByRole('option', { name: 'Transport > Fuel' })) })
+    expect(mockApi.post.mock.calls).toEqual([['/annotations/bulk-label', {
+      transaction_ids: ['t1', 't2'], label: { category: 'Transport', subcategory: 'Fuel', tags: [] },
+    }]])
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('listitem', { name: 'BAKERY' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: /Payment to/ })).not.toBeInTheDocument()
+    expect(toast.mock.calls.at(-1)[0]).toBe('Categorised as Transport > Fuel, and 1 more from BAKERY')
+    expect(toast.mock.calls.at(-1)[2].action.label).toBe('Undo')
+    expect(mockApi.get.mock.calls.filter(([path]) => path.endsWith('/similar'))).toEqual([])
+    await waitFor(() => expect(within(row('FERRY')).getByRole('button', { name: 'Yes' })).toHaveFocus())
+  })
+
+  it('offers the other suggestions first, and not the one the row shows', async () => {
+    queue = [card('DINER', { suggestions: [
+      { category: 'Food', subcategory: null, reason: 'Our best guess' },
+      { category: 'Transport', subcategory: 'Fuel', reason: 'You chose this 2 times for DINER' },
+      { category: 'Transport', subcategory: null, reason: 'Best match for this kind of transaction' },
+    ] }), ...sixAndMore()]
+    await renderCheck()
+    const box = await openBox('DINER')
+    const offered = within(within(box).getByRole('group', { name: 'Suggestions' })).getAllByRole('option')
+    expect(offered.map(o => o.textContent)).toEqual([
+      'Transport > FuelYou chose this 2 times for DINER', 'Transport',
+    ])
+  })
+
+  it('answers a row with no category the same way, from Choose', async () => {
+    await renderCheck()
+    const box = await openBox('MYSTERY', 'Choose')
+    expect(box).toHaveAccessibleName('Category for MYSTERY')
+    await act(async () => { fireEvent.click(within(box).getByRole('option', { name: 'Food' })) })
+    expect(mockApi.post.mock.calls[0][1]).toEqual({ transaction_ids: ['t6'], label: { category: 'Food', subcategory: null, tags: [] } })
+  })
+
+  it('keeps the row, with the keyboard on it, when the answer could not be saved', async () => {
+    mockApi.post.mockRejectedValue(Object.assign(new Error('That month is closed.'), { status: 409 }))
+    await renderCheck()
+    const box = await openBox('KIOSK')
+    await act(async () => { fireEvent.click(within(box).getByRole('option', { name: 'Transport' })) })
+    expect(toast.mock.calls.at(-1)[1]).toBe('error')
+    await waitFor(() => expect(within(row('KIOSK')).getByRole('button', { name: 'Yes' })).toHaveFocus())
+  })
+
+  it('closes the box when its button is pressed again', async () => {
+    await renderCheck()
+    await openBox('KIOSK')
+    const button = within(row('KIOSK')).getByRole('button', { name: 'Change' })
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    await act(async () => { fireEvent.click(button) })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('opens the full card from the box, and comes back', async () => {
+    await renderCheck()
+    const box = await openBox('KIOSK')
+    fireEvent.click(within(box).getByRole('button', { name: 'Open' }))
     expect(screen.getByRole('group', { name: 'Payment to KIOSK' })).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Back to the list' }))
     expect(row('KIOSK')).toBeInTheDocument()
+  })
+
+  it('leads from the box to the card for a possible transfer, and never offers it as a category', async () => {
+    queue = [card('MOVED', { suggestions: [
+      { category: 'Self Transfers', subcategory: null, reason: 'Same amount', pair_with: 't9', title: 'Moved to savings' },
+      { category: 'Food', subcategory: null, reason: 'x' },
+    ] }), ...sixAndMore()]
+    await renderCheck()
+    const box = await openBox('MOVED')
+    expect(within(box).queryByRole('group', { name: 'Suggestions' })).not.toBeInTheDocument()
+    fireEvent.click(within(box).getByRole('button', { name: 'Open to pair it' }))
+    expect(screen.getByRole('button', { name: /Moved to savings/ })).toBeInTheDocument()
   })
 
   it('offers Choose, not Yes, where there is no guess to agree with', async () => {

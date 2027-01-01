@@ -506,9 +506,10 @@ function Check({ month, picked }) {
   }, [outcomes])
   const handled = Object.keys(outcomes).length
 
-  // 'edited' corrected a guess; 'sorted' answered a payment that had no real guess;
+  // 'confirmed' agreed with the guess; 'edited' corrected it; 'sorted' answered a payment that had no real guess;
   // 'paired' is a transfer between the user's own accounts (pairAnswer).
-  function answeredAs(item) {
+  function answeredAs(item, label) {
+    if (isRealCategory(item.category) && sameLabel(label.category, label.subcategory, item)) return 'confirmed'
     return isRealCategory(item.category) ? 'edited' : 'sorted'
   }
 
@@ -868,21 +869,37 @@ function Check({ month, picked }) {
   async function saveEdit(picked = null) {
     if (!picked && needsPick) { toast('Choose a category first', 'error'); return }
     if (!picked && form.pairWith) { await pairAnswer(); return }
+    await answer(applyToGroup ? groupFromHere() : [current], {
+      category: picked?.category ?? form.category,
+      subcategory: (picked ? picked.subcategory : form.subcategory) || null,
+      tags: form.tags,
+    }, current.annotation_id)
+  }
+
+  // The category picked in the box of a list row: for every transaction of that row. Tags go
+  // with a guess, so another category leaves them behind, as on the card. Like Yes, it asks
+  // nothing more: the card is where similar transactions are offered.
+  async function answerRow(group, { category, subcategory }) {
+    if (savingRef.current) return
+    noteRow(group.key)
+    setBatchKey(group.key)
+    const kept = sameLabel(category, subcategory, group.items[0])
+    await answer(group.items, { category, subcategory, ...(!kept && { tags: [] }) })
+    setBatchKey(null)
+  }
+
+  // One label for these transactions. With `similarTo` (an annotation) the same label is then
+  // offered for the ones like it.
+  async function answer(group, label, similarTo) {
     if (!beginSave()) return
     try {
       await writesRef.current
-      const label = {
-        category: picked?.category ?? form.category,
-        subcategory: (picked ? picked.subcategory : form.subcategory) || null,
-        tags: form.tags,
-      }
-      const group = applyToGroup ? groupFromHere() : [current]
       // The server decides how each payment is labelled: a plain manual label
       // where nothing has labelled it, a correction where a sorting run got
       // there first. So a bare card never trips over an annotation that
       // appeared since the list loaded.
       const res = await api.post('/annotations/bulk-label', { transaction_ids: group.map(it => it.transaction_id), label })
-      record(group, answeredAs, label)
+      record(group, it => answeredAs(it, label), label)
       moveOnFrom(new Set(group.map(it => it.transaction_id)))
       if (res.change_id) pushUndo({ changes: [res.change_id], ids: group.map(it => it.transaction_id) })
       const alsoSorted = settle(group, res.reevaluated)
@@ -893,14 +910,14 @@ function Check({ month, picked }) {
       // machine-annotated transactions (best-effort; never blocks the save).
       // A payment with no annotation has no neighbours to compare with; its
       // payee group already covers that need.
-      if (!current.annotation_id) return
+      if (!similarTo) return
       try {
-        const similar = await api.get(`/annotations/${current.annotation_id}/similar`)
+        const similar = await api.get(`/annotations/${similarTo}/similar`)
         const fixable = similar.filter(s => s.differs)
         if (fixable.length > 0) {
           setPropagate({
             answerChange: res.change_id ?? null,
-            annotationId: current.annotation_id,
+            annotationId: similarTo,
             label: labelOf({ category: label.category, subcategory: label.subcategory }),
             items: fixable,
           })
@@ -1301,7 +1318,7 @@ function Check({ month, picked }) {
         <div className="grid items-start gap-4 @min-[56rem]:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
           {listView ? (
             <>
-              <BatchList groups={groups} reveal={revealed} saving={batchKey} onConfirm={confirmMany} onOpen={g => { noteRow(g.key); setViewId(g.items[0].transaction_id) }} />
+              <BatchList groups={groups} reveal={revealed} saving={batchKey} onConfirm={confirmMany} onAnswer={answerRow} onOpen={g => { noteRow(g.key); setViewId(g.items[0].transaction_id) }} />
               <Card as="aside" aria-label="How far along">
                 <p className="text-muted">Checked</p>
                 <p className="text-[2rem] font-medium leading-tight tracking-[-0.02em] text-ink">{checkedSoFar.done} of {checkedSoFar.of}</p>

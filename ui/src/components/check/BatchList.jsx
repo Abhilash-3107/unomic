@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import dayjs from 'dayjs'
 import Amount from '../Amount.jsx'
+import CategoryBox from '../CategoryBox.jsx'
 import CategoryIcon from '../CategoryIcon.jsx'
 import { Button, Card } from '../ui'
 import { count } from '../../lib/plural.js'
@@ -26,7 +27,7 @@ function RowCategory({ category, subcategory }) {
 // list and not of the window, which the menu and Ask Solon share. Two lines where there is room;
 // on a phone the name has the width, and the guess stands with the answer under it (above it
 // on the narrowest, where the two do not fit side by side).
-function Row({ group, busy, disabled, onAgree, onOpen }) {
+function Row({ group, busy, disabled, choosing, onAgree, onChoose }) {
   const [first] = group.items
   return (
     <li
@@ -52,16 +53,37 @@ function Row({ group, busy, disabled, onAgree, onOpen }) {
       </p>
       <div className="flex shrink-0 items-center gap-1">
         {group.canAgree && <Button onClick={() => onAgree(group)} loading={busy} disabled={disabled}>Yes</Button>}
-        <Button variant="ghost" onClick={() => onOpen(group)} disabled={disabled}>{group.category ? 'Change' : 'Choose'}</Button>
+        <Button
+          variant="ghost"
+          onClick={event => onChoose(group, event)}
+          loading={busy && !group.canAgree}
+          disabled={disabled}
+          aria-haspopup="dialog"
+          aria-expanded={choosing}
+        >
+          {group.category ? 'Change' : 'Choose'}
+        </Button>
       </div>
     </li>
   )
 }
 
 // What is waiting, by payee. The fairly sure ones come first, every one of them, as one button
-// confirms them together; the rest are read one by one, a few at first.
-export default function BatchList({ groups, saving, reveal, onConfirm, onOpen }) {
+// confirms them together; the rest are read one by one, a few at first. Change and Choose open
+// a small box at the row, where one pick answers for the payee (`onAnswer`); from it `onOpen`
+// leads to the full card.
+export default function BatchList({ groups, saving, reveal, onConfirm, onAnswer, onOpen }) {
   const [all, setAll] = useState(false)
+  // The row whose box is open, and the button that opened it.
+  const [choosing, setChoosing] = useState(null)
+  const anchor = useRef(null)
+  const asked = groups.find(g => g.key === choosing)
+  function toggle(group, event) {
+    // The second press of a double click does not close what the first one opened.
+    if (event.detail > 1) return
+    anchor.current = event.currentTarget
+    setChoosing(choosing === group.key ? null : group.key)
+  }
   const sure = groups.filter(g => g.sure)
   const rest = groups.filter(g => !g.sure)
   const sureCount = sure.reduce((t, g) => t + g.items.length, 0)
@@ -77,7 +99,8 @@ export default function BatchList({ groups, saving, reveal, onConfirm, onOpen })
           busy={saving === g.key}
           disabled={saving !== null && saving !== g.key}
           onAgree={() => onConfirm(g.items, g.key)}
-          onOpen={onOpen}
+          choosing={choosing === g.key}
+          onChoose={toggle}
         />
       ))}
     </ul>
@@ -115,6 +138,21 @@ export default function BatchList({ groups, saving, reveal, onConfirm, onOpen })
         <Button variant="ghost" className="-ml-4 mt-1" onClick={() => setAll(true)}>
           Show {rest.length - shownRest.length} more
         </Button>
+      )}
+      {asked && (
+        <CategoryBox
+          key={asked.key}
+          anchor={anchor.current}
+          title={asked.items.length > 1 ? `Category for all ${asked.items.length} from ${asked.name}` : `Category for ${asked.name}`}
+          suggestions={asked.others}
+          value={{ category: asked.category, subcategory: asked.items[0].subcategory }}
+          onPick={label => { setChoosing(null); onAnswer(asked, label) }}
+          onClose={() => setChoosing(null)}
+        >
+          <Button variant="ghost" size="sm" className="-ml-3" onClick={() => onOpen(asked)}>
+            {asked.pair ? 'Open to pair it' : 'Open'}
+          </Button>
+        </CategoryBox>
       )}
     </Card>
   )
