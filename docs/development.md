@@ -32,7 +32,7 @@ A checkout keeps its ledger in its own `data/` folder, apart from an installed c
 - [uv](https://docs.astral.sh/uv/)
 - Python 3.10+
 - Node.js 20+
-- [Ollama](https://ollama.com) (optional, for the default AI setup)
+- [Ollama](https://ollama.com) (optional, to run a model with it)
 
 To use Ollama, pull the default models:
 

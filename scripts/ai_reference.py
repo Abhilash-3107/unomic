@@ -72,8 +72,8 @@ PROMPTS = (
             ("chat_changes_allowed", "In that note, once it is switched back."),
             (
                 "chat_hidden_amounts",
-                "Added when the model is an online one and \"Hide amounts from an online model\" is on, in a conversation "
-                "and in the model check (`chat/amounts.py`).",
+                "Added when the model is cloud hosted and \"Hide amounts from a cloud hosted model\" is on, in a "
+                "conversation and in the model check (`chat/amounts.py`).",
             ),
         ),
     ),
