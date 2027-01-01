@@ -135,7 +135,7 @@ export default function ReviewPolicies() {
   return (
     <section aria-labelledby="policies-title">
       <h2 id="policies-title" className="mb-1 text-base font-medium text-ink">Rules for small payments to people</h2>
-      <p className="mb-3 max-w-xl text-sm text-muted">Give small payments to people you have not added a category.</p>
+      <p className="mb-3 max-w-xl text-sm text-muted">Choose a category for small payments to people you have not added.</p>
 
       {!form.open && (
         <Button ref={form.buttonRef} icon={Plus} className="mb-4" aria-label={waiting ? 'Finish your rule for small payments' : undefined} onClick={form.show}>

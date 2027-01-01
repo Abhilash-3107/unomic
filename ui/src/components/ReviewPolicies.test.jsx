@@ -79,7 +79,7 @@ describe('policy wording', () => {
   it('names no country\'s payment system', async () => {
     const { container } = render(<PrivacyProvider><ToastProvider><ReviewPolicies /></ToastProvider></PrivacyProvider>)
     await screen.findByRole('switch', { name: 'Use the rule for small payments to people: Transport' })
-    expect(container).toHaveTextContent('Give small payments to people')
+    expect(container).toHaveTextContent('Choose a category for small payments to people')
     expect(container).not.toHaveTextContent(/UPI|autos/)
   })
 })
