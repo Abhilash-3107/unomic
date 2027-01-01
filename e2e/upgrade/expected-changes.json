@@ -1274,6 +1274,16 @@
       ],
       "to": "chat_messages.trace_json",
       "reason": "The column of a message that holds what an answer used, filled only in developer mode. It comes with migration 054."
+    },
+    {
+      "id": "stored-model-chosen",
+      "scope": "stored",
+      "path": "settings.config.model_chosen",
+      "kinds": [
+        "added"
+      ],
+      "to": true,
+      "reason": "The app now knows whether the user has chosen which AI to use, and asks a new one. Everyone who used it before counts as having chosen."
     }
   ]
 }

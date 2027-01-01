@@ -120,7 +120,7 @@ describe('Settings', () => {
     await screen.findByRole('heading', { name: 'Which AI does the categorising' })
     exact()
     for (const save of screen.getAllByRole('button', { name: 'Save' })) expect(save.className).not.toMatch(/bg-accent/)
-    fireEvent.click(screen.getByRole('radio', { name: /^None/ }))
+    fireEvent.click(screen.getByRole('radio', { name: /^No AI model/ }))
     expect(screen.getAllByRole('button', { name: 'Save' }).filter(b => /bg-accent/.test(b.className))).toHaveLength(1)
   })
 

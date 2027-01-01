@@ -8,6 +8,7 @@ import CommandPalette from './CommandPalette.jsx'
 import ShortcutSheet from './ShortcutSheet.jsx'
 import ErrorBoundary from './ErrorBoundary.jsx'
 import DemoBanner from './DemoBanner.jsx'
+import WaitingForChoice from './WaitingForChoice.jsx'
 import ChatPanel from './chat/ChatPanel.jsx'
 import InlineError from './ui/InlineError.jsx'
 import { useAddQueue } from '../contexts/AddQueueContext.jsx'
@@ -46,6 +47,7 @@ export default function Layout() {
       {sideMenu && <Sidebar />}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <DemoBanner />
+        <WaitingForChoice />
         {/* With the card in the corner, the page's last controls can be scrolled clear of it.
             On Solon's full screen the card says when it needs none (--approval-room). */}
         <main id="main" ref={mainRef} tabIndex={-1} style={sideMenu ? { paddingBottom: 'var(--approval-room, var(--approval-space, 0px))' } : undefined} className="relative flex-1 overflow-y-auto bg-ground [container-type:size] focus:outline-none">

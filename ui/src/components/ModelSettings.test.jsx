@@ -18,6 +18,9 @@ vi.mock('../contexts/AnnotationJobContext.jsx', () => ({
   useAnnotationJob: () => ({ job: jobState.job }),
 }))
 
+const aiChoice = vi.hoisted(() => ({ now: null }))
+vi.mock('../contexts/ModelChosenContext.jsx', () => ({ useModelChosen: () => aiChoice.now }))
+
 import ModelSettings from './ModelSettings.jsx'
 
 const CONFIG = {
@@ -42,6 +45,7 @@ describe('ModelSettings', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     jobState.job = null
+    aiChoice.now = { chosen: true, setChosen: () => {} }
     serve()
   })
 
@@ -130,7 +134,7 @@ describe('ModelSettings', () => {
 
     it('offers three plain choices, with no add-on or address in them', async () => {
       await open({ llm_provider: 'none' })
-      expect(labels(main())).toEqual(['Use your own API key', 'On this computer', 'None'])
+      expect(labels(main())).toEqual(['Use your own API key', 'On this computer', 'No AI model'])
       expect(main()).not.toHaveTextContent(/add-on|URL|Ollama/)
       expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
     })
@@ -182,6 +186,26 @@ describe('ModelSettings', () => {
     const model = () => screen.getByRole('combobox', { name: 'Model' })
     const pickModel = value => fireEvent.change(model(), { target: { value } })
     const sent = body => waitFor(() => expect(mockApi.put).toHaveBeenCalledWith('/config/llm', expect.objectContaining(body)))
+
+    it('says that a new choice is for statements added from now on', async () => {
+      await open()
+      expect(screen.getByText(/A new choice is used for statements you add from now on\./)).toBeInTheDocument()
+    })
+
+    it('ticks none where none was ever chosen, and cannot save without one', async () => {
+      const setChosen = vi.fn()
+      aiChoice.now = { chosen: false, setChosen }
+      const choices = () => within(screen.getByRole('group', { name: 'Which AI does the categorising' }))
+      await open({ llm_provider: 'none' })
+      choices().getAllByRole('radio').forEach(r => expect(r).not.toBeChecked())
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      expect(screen.getByText('Choose one to go on.')).toBeInTheDocument()
+      expect(mockApi.put).not.toHaveBeenCalled()
+      fireEvent.click(choices().getByRole('radio', { name: /^No AI model/ }))
+      mockApi.put.mockResolvedValue({ ...CONFIG, llm_provider: 'none' })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(setChosen).toHaveBeenCalledWith(true))
+    })
 
     it('asks a new user whose key they have, and picks none for them', async () => {
       await open(CONFIG)
@@ -248,7 +272,7 @@ describe('ModelSettings', () => {
       expect(screen.getByLabelText('API key')).toHaveValue('')
       pick('Other')
       expect(screen.getByLabelText('Endpoint')).toHaveValue('https://openrouter.ai/api/v1')
-      pick(/^None/)
+      pick(/^No AI model/)
       pick(/^Use your own API key/)
       expect(screen.getByRole('radio', { name: 'Other' })).toBeChecked()
       expect(screen.getByLabelText('Model name')).toHaveValue('some/model')
@@ -257,7 +281,7 @@ describe('ModelSettings', () => {
     it('leaves the saved service alone when turning AI off by way of another one', async () => {
       await open(LUNA)
       pick('Claude')
-      pick(/^None/)
+      pick(/^No AI model/)
       save()
       await sent({ llm_provider: 'none', llm_base_url: LUNA.llm_base_url, llm_model: 'gpt-6-luna' })
     })

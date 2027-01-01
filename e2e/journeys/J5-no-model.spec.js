@@ -64,3 +64,23 @@ test.describe('J5 no model connected', () => {
     })
   })
 })
+
+test.describe('J5 no AI chosen on the first run', () => {
+  test.use({ firstRun: true })
+
+  test('the rules still categorise, matching is off too, and the Add page says so', async ({ page, app }) => {
+    await page.route('**/api/config/you', (route) => route.fulfill({ json: { name: '', bank_name: '' } }))
+    await open(page, '/welcome')
+    await page.getByRole('button', { name: 'Skip' }).click()
+    await page.getByRole('radio', { name: /^No AI model/ }).click()
+    await page.getByRole('button', { name: 'Continue' }).click()
+    await expect(page).toHaveURL(/#\/add$/)
+    await expect(page.getByText('No AI model is used, only rules and remembered payees.')).toBeVisible()
+    expect(await app.api.get('/config/llm')).toMatchObject({ llm_provider: 'none', embedding_provider: 'none' })
+
+    const statement = await uploadFixture(app.api)
+    const result = await sortedByServer(app.api, statement.id)
+    expect(result.ai_active).toBe(false)
+    expect(result.rule_matched, 'rows the built-in rules sorted').toBeGreaterThan(0)
+  })
+})

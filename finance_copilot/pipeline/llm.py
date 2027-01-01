@@ -931,6 +931,47 @@ def test_connection(timeout: float = 10.0) -> dict:
         return {"ok": False, "detail": _unreachable_detail(provider, e)}
 
 
+def reach(timeout: float = 4.0) -> dict:
+    """Whether the configured model is there to be asked, as {ok, detail}, without asking it
+    anything: no transaction, no cost. `detail` says what to do when it is not. Never raises."""
+    provider = settings.llm_provider
+    if provider == "none":
+        return {"ok": True, "detail": ""}
+    if provider == "local":
+        from finance_copilot import local_llm
+
+        if not local_llm.extra_installed():
+            return {"ok": False, "detail": "The add-on that runs it is not installed."}
+        if not local_llm.model_path().exists():
+            return {"ok": False, "detail": "It has not been downloaded yet."}
+        return {"ok": True, "detail": ""}
+    try:
+        if provider == "openai":
+            base = settings.llm_base_url.rstrip("/")
+            if not base:
+                return {"ok": False, "detail": "It has no address."}
+            if insecure_key_transport():
+                return {"ok": False, "detail": "Its address is not secure enough to send your API key to. Use https."}
+            resp = httpx.get(f"{base}/models", headers=_service_headers(), timeout=timeout)
+            # A service need not list its models: only these say that it cannot be used.
+            if resp.status_code in (401, 403) or resp.status_code >= 500:
+                resp.raise_for_status()
+            return {"ok": True, "detail": ""}
+        resp = httpx.get(f"{settings.ollama_url}/api/tags", timeout=timeout)
+        resp.raise_for_status()
+        pulled = [m.get("name", "") for m in resp.json().get("models", [])]
+        name = settings.ollama_model
+        if not any(m == name or m.startswith(f"{name}:") for m in pulled):
+            return {"ok": False, "detail": f"Ollama does not have it yet. Get it with: ollama pull {name}"}
+        return {"ok": True, "detail": ""}
+    except httpx.ConnectError as e:
+        if provider == "ollama":
+            return {"ok": False, "detail": "Ollama isn't running. Open it, then try again."}
+        return {"ok": False, "detail": _unreachable_detail(provider, e)}
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, AttributeError, LLMUnavailableError) as e:
+        return {"ok": False, "detail": _unreachable_detail(provider, e)}
+
+
 def annotate_transaction_llm(
     txn: TxnRow,
     category_list: list[str],

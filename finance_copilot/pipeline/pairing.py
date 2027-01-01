@@ -42,6 +42,7 @@ from datetime import date
 
 from finance_copilot.db.connection import write_transaction
 from finance_copilot.db.queries.accounts import account_labels, label_for_statement
+from finance_copilot.db.queries.app_settings import model_chosen
 from finance_copilot.db.queries.months import closed_months
 from finance_copilot.db.queries.people import SELF_RELATIONSHIP, _txn_vpa, person_token_matches
 from finance_copilot.db.queries.transfers import (
@@ -210,10 +211,11 @@ def _has_two_accounts(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] >= 2
 
 
-def pair_transfers_locked(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+def pair_transfers_locked(conn: sqlite3.Connection, *, sample: bool = False) -> list[tuple[str, str]]:
     """pair_transfers for a caller that already holds the write lock. Returns the
-    (debit id, credit id) pairs made. The caller commits."""
-    if not _has_two_accounts(conn):
+    (debit id, credit id) pairs made. The caller commits. A pair is a category too, so it
+    waits like the rest until a model, or none, is chosen; the `sample` data does not."""
+    if not _has_two_accounts(conn) or not (sample or model_chosen(conn)):
         return []
     candidates = _candidates(conn)
     by_debit: dict[str, list[Candidate]] = {}

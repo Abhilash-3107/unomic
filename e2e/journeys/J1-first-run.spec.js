@@ -2,12 +2,110 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { test, expect } from '../fixtures.js'
+import { sortedByServer, uploadFixture } from '../lib/statement.js'
 import { figureNear, open, openSettingsView, pressShellButton } from '../lib/ui.js'
 
 // The words no screen may use: the list the UI and the server guards read too.
 const WORDS = JSON.parse(readFileSync(fileURLToPath(new URL('../../ui/src/lib/bannedWords.json', import.meta.url)), 'utf8'))
 const BANNED = WORDS.banned.map((w) => [new RegExp(w.pattern, w.flags), w.use])
 const machineWords = (line) => (WORDS.wholeStringsAllowed.includes(line.trim()) ? [] : BANNED.filter(([re]) => re.test(line)).map(([re]) => line.match(re)[0]))
+
+// Until the server keeps the names itself, this stands in for it. Returns what was sent.
+async function keepNames(page) {
+  const sent = []
+  await page.route('**/api/config/you', async (route) => {
+    if (route.request().method() === 'PUT') sent.push(route.request().postDataJSON())
+    await route.fulfill({ json: sent.at(-1) ?? { name: '', bank_name: '' } })
+  })
+  return sent
+}
+const asked = (stub) => stub.requests.filter((r) => r.path !== '/api/tags' && r.path !== '/api/ps').map((r) => r.path)
+
+test.describe('J1 a new ledger asks who you are and which AI to use', () => {
+  test.use({ firstRun: true })
+
+  test('by keyboard: the name, then a model, then a statement is categorised by it', async ({ page, app }) => {
+    const sent = await keepNames(page)
+    await page.goto('/')
+    await expect(page).toHaveURL(/#\/welcome$/)
+    await expect(page.getByRole('textbox', { name: 'What should we call you?' })).toBeFocused()
+    await page.keyboard.type('Tara')
+    await page.keyboard.press('Tab')
+    await expect(page.getByRole('textbox', { name: 'Your name as your bank prints it' })).toHaveValue('Tara')
+    await page.keyboard.press('End')
+    await page.keyboard.type(' Example Name')
+    await page.keyboard.press('Enter')
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Which AI should categorise your transactions?' })).toBeFocused()
+    expect(sent).toEqual([{ name: 'Tara', bank_name: 'Tara Example Name' }])
+    await expect(page.getByRole('radio')).toHaveCount(3)
+    await expect(page.getByRole('radio', { checked: true })).toHaveCount(0)
+    await page.keyboard.press('Enter')
+    await page.getByRole('radio', { name: /^On this computer/ }).focus()
+    await page.keyboard.press('Space')
+    await page.getByRole('button', { name: 'Continue' }).focus()
+    await page.keyboard.press('Enter')
+
+    await expect(page).toHaveURL(/#\/add$/)
+    await expect(page.getByText('Categorised by Qwen 3.5 4B, on this computer.')).toBeVisible()
+    expect(asked(app.stub), 'what the model was asked before a statement').toEqual([])
+    const statement = await uploadFixture(app.api)
+    expect((await sortedByServer(app.api, statement.id)).llm_annotated).toBeGreaterThan(0)
+    // Asked once: the app opens on the month from now on.
+    await page.goto('/#/month')
+    await page.reload()
+    await expect(page).toHaveURL(/#\/month/)
+  })
+
+  test('a model that cannot be used is said there, with the way on', async ({ page, app }) => {
+    await keepNames(page)
+    await app.api.put('/config/llm', { ollama_model: 'not-downloaded' })
+    await open(page, '/welcome')
+    await page.getByRole('button', { name: 'Skip' }).click()
+    await page.getByRole('radio', { name: /^On this computer/ }).click()
+    await page.getByRole('button', { name: 'Continue' }).click()
+    await expect(page.getByRole('alert').filter({ hasText: "This can't be used yet. Ollama does not have it yet." })).toBeVisible()
+    await page.getByRole('button', { name: 'Go on anyway' }).click()
+    await expect(page.getByText(/^not-downloaded can't be used right now\./)).toBeVisible()
+    await page.getByRole('link', { name: 'Change the AI model' }).click()
+    await expect(page.getByRole('heading', { name: 'Which AI does the categorising' })).toBeVisible()
+  })
+
+  test('the sample data needs no answer, and adding a statement afterwards asks', async ({ page, app }) => {
+    await keepNames(page)
+    await page.goto('/#/add')
+    await page.getByRole('button', { name: 'Try it with sample data' }).click()
+    await expect(page).toHaveURL(/#\/month$/)
+    await expect(page.getByRole('region', { name: 'In and out' })).toBeVisible()
+    await expect(page.getByText(/waiting to be categorised/)).toHaveCount(0)
+    expect((await app.api.get('/config')).model_chosen).toBe(false)
+    await page.goto('/#/add')
+    await expect(page).toHaveURL(/#\/welcome$/)
+    expect(asked(app.stub)).toEqual([])
+  })
+
+  test('a backup can be restored from it', async ({ page }) => {
+    await keepNames(page)
+    await open(page, '/welcome')
+    await page.getByRole('link', { name: 'Restore a backup' }).click()
+    await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
+  })
+
+  test('a statement an assistant added waits for the choice, and starts once it is made', async ({ page, app }) => {
+    await keepNames(page)
+    const statement = await uploadFixture(app.api)
+    await open(page, '/month')
+    await expect(page.getByText('Your statement is waiting to be categorised until you choose which AI to use.')).toBeVisible()
+    expect(await app.api.get(`/transactions?statement_id=${statement.id}&unannotated=true&limit=1000`)).toHaveLength(statement.transaction_count)
+    expect(asked(app.stub)).toEqual([])
+
+    await page.getByRole('link', { name: 'Choose' }).click()
+    await page.getByRole('radio', { name: /^On this computer/ }).click()
+    await page.getByRole('button', { name: 'Continue' }).click()
+    expect((await sortedByServer(app.api, statement.id)).ai_active).toBe(true)
+    await expect(page.getByText(/waiting to be categorised/)).toHaveCount(0)
+  })
+})
 
 test.describe('J1 first run', () => {
   test('a fresh app is the drop area for a statement, with demo data as a quiet way to look around', async ({ page }) => {

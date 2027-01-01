@@ -12,6 +12,7 @@ from finance_copilot.db.queries.app_settings import (
     get_confidence_threshold,
     get_dev_mode,
     get_llm_config,
+    model_chosen,
     remove_llm_key,
     set_confidence_threshold,
     set_dev_mode,
@@ -33,6 +34,7 @@ def _flags(conn: sqlite3.Connection) -> dict:
         # A model is configured, so a sorting run can ask it; with provider
         # "none" a run only applies rules and history.
         "ai_active": settings.llm_provider != "none",
+        "model_chosen": model_chosen(conn),
     }
 
 
@@ -41,7 +43,9 @@ def get_config(conn: sqlite3.Connection = Depends(get_db)):
     """Flags the frontend reads on startup. dev_mode gates the review-queue trace
     panel; confidence_threshold is the review bar the queue explains and the
     Settings page tunes (a runtime override of the config default); ai_active
-    says whether a model is configured."""
+    says whether a model is configured; model_chosen whether anyone has decided,
+    "no model" included. Until then nothing is categorised and the app opens on its
+    first-run page."""
     return _flags(conn)
 
 
@@ -86,7 +90,9 @@ def update_llm(body: LlmConfigPatch, conn: sqlite3.Connection = Depends(get_db))
         raise HTTPException(status_code=422, detail=problem)
     # Surface whether this save moved the vector space, so the UI can offer the
     # re-embed job (provider switch = full re-embed; single vector space).
+    from finance_copilot.api.routes.annotations import runner
     from finance_copilot.config import current_embedding_model
+    from finance_copilot.db.queries.embeddings import ensure_vec_dimension, has_embeddings
 
     model_before = current_embedding_model()
     address = values.get("llm_base_url")
@@ -95,7 +101,11 @@ def update_llm(body: LlmConfigPatch, conn: sqlite3.Connection = Depends(get_db))
     set_llm_config(conn, values)
     conn.commit()
     out = get_llm_config(conn)
-    out["embedding_model_changed"] = current_embedding_model() != model_before
+    off = settings.embedding_provider == "none"
+    out["embedding_model_changed"] = not off and current_embedding_model() != model_before
+    if not off and not has_embeddings(conn):
+        ensure_vec_dimension(conn)  # nothing to lose, so the next transaction can be matched
+    runner.wake()  # what waited for the choice
     return out
 
 
@@ -109,3 +119,12 @@ def test_llm(conn: sqlite3.Connection = Depends(get_db)):
 
     apply_llm_config(conn)  # ensure the singleton reflects what's stored
     return test_connection()
+
+
+@router.get("/llm/reach")
+def reach_llm():
+    """Whether the model in use answers, for the Add page to say so before a file goes in.
+    Asks it nothing about a transaction, so it costs nothing."""
+    from finance_copilot.pipeline.llm import reach
+
+    return reach()

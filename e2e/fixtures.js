@@ -29,19 +29,24 @@ export const test = base.extend({
   // Choose per file or describe block with test.use({ modelMode: 'none' }).
   modelMode: ['stub', { option: true }],
 
+  // false: the environment names the model (or none), which counts as the choice, so the app
+  // opens as it does for someone who has been through the first run. true: a new ledger, and
+  // nobody has chosen. The stub is then Ollama running on the computer, still to be picked.
+  firstRun: [false, { option: true }],
+
   // Whether the stub's model has passed Solon's check before the test starts, so that
   // Ask Solon is on every screen. FC_E2E_CHAT=ready runs the journeys that way; by default
   // there is none of it.
   chatReady: [process.env.FC_E2E_CHAT === 'ready', { option: true }],
 
   app: [
-    async ({ modelMode, chatReady }, use, testInfo) => {
+    async ({ modelMode, firstRun, chatReady }, use, testInfo) => {
       const stub = modelMode === 'stub' ? await startStubModel() : null
       const dataDir = mkdtempSync(path.join(os.tmpdir(), TEMP_PREFIX))
       let server
       try {
         const started = Date.now()
-        server = await startServer(dataDir, stub?.url, { today: TODAY })
+        server = await startServer(dataDir, stub?.url, { today: TODAY, env: firstRun ? { LLM_PROVIDER: '' } : {} })
         testInfo.annotations.push({ type: 'server-start-ms', description: String(Date.now() - started) })
         const api = makeApi(server.url)
         if (stub && chatReady) {

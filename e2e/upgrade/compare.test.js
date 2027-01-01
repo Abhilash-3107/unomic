@@ -1292,6 +1292,7 @@ function ledgerWithABin() {
   // Payees answered fewer than three times are remembered now, and Check counts by month.
   after.facts.learnedRules.push(structuredClone(ONCE))
   after.facts.reviewCounts.months = {}
+  after.facts.settings.config.model_chosen = true
   after.facts.changeSets = [{
     id: 'bin_s_gone', action: 'delete_statement', input_json: '{"statement_id":"s_gone"}', summary: listed.summary, actor: 'ui', status: 'applied',
     transactions: 2, created_at: DELETED_AT, decided_at: DELETED_AT, reverted_at: null, expires_at: null, remember_json: null, forgotten: 0,

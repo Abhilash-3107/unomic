@@ -42,11 +42,14 @@ from finance_copilot.db.queries.app_settings import (
     get_confidence_threshold,
     get_dev_mode,
     get_llm_config,
+    matching_after,
+    model_chosen,
     set_confidence_threshold,
     set_dev_mode,
     set_llm_config,
 )
 from finance_copilot.db.queries.embeddings import has_embeddings
+from finance_copilot.db.queries.jobs import CHOOSE_FIRST, in_flight_sql
 from finance_copilot.db.queries.months import MonthConflict, closed_months, month_label
 from finance_copilot.db.queries.transactions import list_transactions
 from finance_copilot.db.restore_points import (
@@ -102,7 +105,7 @@ class _Busy(ActionError):
 def _refuse_busy(conn: sqlite3.Connection) -> None:
     """While a job runs, without touching the jobs: describing writes nothing."""
     found = conn.execute(
-        "SELECT id FROM annotation_jobs WHERE status IN ('queued','running') ORDER BY created_at LIMIT 1"
+        f"SELECT id FROM annotation_jobs WHERE {in_flight_sql(conn)} ORDER BY created_at LIMIT 1"
     ).fetchone()
     if found:
         raise _Busy(
@@ -147,6 +150,8 @@ class StartSorting:
 
     @staticmethod
     def describe(conn, inp, change) -> None:
+        if not model_chosen(conn):
+            raise ActionError("conflict", CHOOSE_FIRST)
         _refuse_busy(conn)
         ids, name = _to_sort(conn, inp)
         if not ids:
@@ -313,9 +318,11 @@ class AddStatement:
         when = datetime.fromtimestamp(inp.modified_ns / 1e9, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         link = "" if inp.asked_as == inp.path else (
             f" It was asked for through a link, {quoted(inp.asked_as)}, which leads to the file named last.")
+        then = f"and categorised. {current_where_text_goes(conn)}" if model_chosen(conn) else \
+            "and wait there: they are categorised once you choose which AI to use, or none."
         change.consequence = (
             f"Unomic opens and reads one file ({_size_words(inp.size)}, changed {when}). Its "
-            f"transactions are added to your records and categorised. {current_where_text_goes(conn)}{link} "
+            f"transactions are added to your records {then}{link} "
             f"The file: {quoted(inp.path)}")
 
     @staticmethod
@@ -659,7 +666,9 @@ def _model_changes(conn, inp) -> tuple[dict, dict]:
     if problem := choice_problem(given):
         raise ActionError("invalid_input", problem)
     cfg = get_llm_config(conn, include_secret=True)
-    values = {k: v for k, v in given.items() if v != cfg[k]}
+    # The first choice counts as a change whatever it is: "none" too.
+    first = not model_chosen(conn)
+    values = {k: v for k, v in given.items() if v != cfg[k] or (first and k == "llm_provider")}
     if not values:
         raise ActionError("conflict", "The model is already set like that.")
     new = {**cfg, **values}
@@ -726,6 +735,10 @@ class SetModel:
         if "embedding_provider" in values:
             said.append(f"matching by {values['embedding_provider']}")
             means.append("Past transactions stop helping to categorise until matching memory is rebuilt.")
+        elif after := matching_after(conn, values):
+            new |= after
+            on = after["embedding_provider"] != "none"
+            means.append(f"Matching with past transactions is turned {'on' if on else 'off'} with it.")
         means.append(where_text_goes(new))
         if _drops_key(cfg, values) and key:
             means.append("The saved API key is removed, because a key is only sent to the address it was saved "
@@ -755,7 +768,7 @@ class SetModel:
                 for key in reversed(KEY_FIRST):
                     setattr(settings, key, before[key])
                 raise
-        new = {**cfg, **values}
+            new = get_llm_config(conn)
         return SetModel.Output(
             provider=new["llm_provider"], matching_provider=new["embedding_provider"],
             key_removed=bool(drops and cfg["llm_api_key"]))

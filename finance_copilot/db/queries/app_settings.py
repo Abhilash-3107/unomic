@@ -8,10 +8,14 @@ from __future__ import annotations
 
 import sqlite3
 
-from finance_copilot.config import settings
+from finance_copilot.config import Settings, settings
 
 _DEV_MODE_KEY = "dev_mode"
 _CONFIDENCE_THRESHOLD_KEY = "confidence_threshold"
+# On a ledger that was new when the app first opened it and has to be asked for its model.
+_WAITING_KEY = "model_choice_waiting"
+# The matching the person set themselves, which a change of model does not undo.
+_MATCHING_BY_HAND_KEY = "matching_by_hand"
 
 # BYOM: LLM provider config the user edits at runtime (Settings › Model),
 # stored here and applied onto the process-static `settings` so the pipeline reads
@@ -103,7 +107,12 @@ def set_llm_config(conn: sqlite3.Connection, values: dict) -> None:
 
     Only keys present in `values` are changed. An empty api_key value is ignored
     (the UI sends it blank to mean 'leave the stored key untouched'); pass the
-    sentinel '' via a dedicated clear action if you need to wipe it."""
+    sentinel '' via a dedicated clear action if you need to wipe it. Matching follows a
+    change of provider (matching_after)."""
+    by_hand = values.get("embedding_provider")
+    if by_hand is not None and by_hand != get_llm_config(conn)["embedding_provider"]:
+        _set(conn, _MATCHING_BY_HAND_KEY, by_hand)
+    values = {**values, **matching_after(conn, values)}
     for key in _LLM_KEYS:
         if key not in values or values[key] is None:
             continue
@@ -114,41 +123,103 @@ def set_llm_config(conn: sqlite3.Connection, values: dict) -> None:
     apply_llm_config(conn)
 
 
-def ensure_llm_provider_default(conn: sqlite3.Connection, probe_timeout: float = 1.5) -> None:
-    """First-run provider choice: detect Ollama once, then never probe again.
+def model_chosen(conn: sqlite3.Connection) -> bool:
+    """Whether someone decided which model categorises, "none" included: in the app, or in
+    the environment. Until then nothing is categorised, whoever adds a statement, and the
+    app opens on the first-run page. The shared demo is never asked."""
+    return settings.demo_mode or _get(conn, "llm_provider") is not None or bool(_from_env("llm_provider"))
 
-    A fresh install has no stored llm_provider. If the config default is still
-    "ollama" (i.e. the user didn't explicitly choose a provider via env), probe
-    the default Ollama URL one time: reachable keeps today's behavior, absent
-    stores "none" so the app presents rules + history as the normal tier instead
-    of timing out against a server that isn't there. The stored value makes the
-    choice stable; Settings > Model changes it any time. Caller commits.
-    """
-    if _get(conn, "llm_provider") is not None:
-        return  # already decided (by this probe or by the user)
-    if settings.llm_provider != "ollama":
-        return  # explicit env choice ("openai"/"none"); respect it, store nothing
+
+def choice_waited_for(conn: sqlite3.Connection) -> bool:
+    """Whether this ledger was new to the app and what waited for the choice has not been
+    let through yet (api/routes/annotations.py, _run_next_queued_job)."""
+    return _get(conn, _WAITING_KEY) is not None
+
+
+def clear_choice_waited_for(conn: sqlite3.Connection) -> None:
+    """Caller commits."""
+    conn.execute("DELETE FROM app_settings WHERE key = ?", (_WAITING_KEY,))
+
+
+def _from_env(key: str) -> str:
+    """The setting as the environment (or a checkout's .env) gives it, "" when it does not.
+    Read afresh: the live `settings` also carry what the ledger stored."""
+    given = Settings()
+    return getattr(given, key) if key in given.model_fields_set else ""
+
+
+def _ollama_models(timeout: float = 1.5) -> list[str] | None:
+    """What Ollama has, None when it does not answer."""
     import httpx
 
     try:
-        httpx.get(f"{settings.ollama_url}/api/tags", timeout=probe_timeout).raise_for_status()
-        detected = "ollama"
+        answer = httpx.get(f"{settings.ollama_url}/api/tags", timeout=timeout)
+        answer.raise_for_status()
+        return [str(m.get("name", "")) for m in answer.json().get("models", [])]
     except Exception:
-        detected = "none"
-    _set(conn, "llm_provider", detected)
-    # Same one-shot choice for embeddings: Ollama when present, otherwise the
-    # in-process fastembed model so RAG works out of the box with zero setup.
-    # Off ("none") on a Python where fastembed could not be installed.
-    if _get(conn, "embedding_provider") is None and settings.embedding_provider == "ollama":
-        from finance_copilot.pipeline.embed import local_embeddings_installed
+        return None
 
-        if detected == "ollama":
-            fallback = "ollama"
-        elif local_embeddings_installed():
-            fallback = "local"
-        else:
-            fallback = "none"
-        _set(conn, "embedding_provider", fallback)
+
+def _built_in_matching() -> str:
+    """Matching nobody has to set up: the built-in one. Where it cannot be installed, Ollama's,
+    if its model for it is really there."""
+    from finance_copilot.pipeline.embed import local_embeddings_installed
+
+    if local_embeddings_installed():
+        return "local"
+    return "ollama" if _has_matching_model(_ollama_models()) else "none"
+
+
+def _has_matching_model(models: list[str] | None) -> bool:
+    name = settings.ollama_embedding_model
+    return any(m == name or m.startswith(f"{name}:") for m in models or [])
+
+
+def matching_after(conn: sqlite3.Connection, values: dict) -> dict:
+    """What saving `values` does to matching, {} when nothing. No AI means no model at all,
+    so matching goes off with it. Choosing a model turns it on, unless it is on already or
+    the person has set it by hand. From one model to another it stays as it is."""
+    now = get_llm_config(conn)
+    provider, given = values.get("llm_provider"), values.get("embedding_provider")
+    if provider is None or given not in (None, now["embedding_provider"]):
+        return {}
+    before = now["llm_provider"] if model_chosen(conn) else None
+    if provider == before:
+        return {}
+    if provider == "none":
+        return {"embedding_provider": "none"}
+    if before not in (None, "none") or (before == "none" and now["embedding_provider"] != "none"):
+        return {}
+    chosen = _get(conn, _MATCHING_BY_HAND_KEY) or _from_env("embedding_provider") or _built_in_matching()
+    return {"embedding_provider": chosen}
+
+
+def ensure_model_defaults(conn: sqlite3.Connection) -> None:
+    """What a ledger with no stored provider starts with. Caller commits.
+
+    A new one waits for the person's choice, and is marked as waiting: it can gain
+    transactions before the choice (the sample data, an assistant) and must then not pass
+    for an old one.
+
+    An old one, with transactions and no mark, had a model without storing which. It is
+    settled once, as it always was: Ollama when it answers, else none.
+    """
+    if _get(conn, "llm_provider") is not None:
+        return
+    from_env = _from_env("llm_provider")
+    matching_set = _get(conn, "embedding_provider") is not None or bool(_from_env("embedding_provider"))
+    if choice_waited_for(conn) or conn.execute("SELECT 1 FROM transactions LIMIT 1").fetchone() is None:
+        if not from_env:
+            _set(conn, _WAITING_KEY, "true")
+        elif not matching_set:
+            _set(conn, "embedding_provider", "none" if from_env == "none" else _built_in_matching())
+        return
+    if from_env:
+        return  # the environment stays in charge; store nothing
+    models = _ollama_models()
+    _set(conn, "llm_provider", "none" if models is None else "ollama")
+    if not matching_set:
+        _set(conn, "embedding_provider", "ollama" if _has_matching_model(models) else _built_in_matching())
 
 
 # The order for taking model settings away: the key before the address it belongs to.
@@ -158,10 +229,14 @@ KEY_FIRST = ("llm_api_key", *(key for key in _LLM_KEYS if key != "llm_api_key"))
 def apply_llm_config(conn: sqlite3.Connection) -> None:
     """Copy stored LLM overrides onto the process-static `settings` so the pipeline
     (which reads the singleton) uses the user's runtime choices. Called on write and
-    at app startup."""
+    at app startup. With no choice made, no model is used."""
     # A key that was removed goes before the address changes under a request.
     keys = KEY_FIRST if _get(conn, "llm_api_key") == "" else _LLM_KEYS
     for key in keys:
         stored = _get(conn, key)
         if stored is not None:
             setattr(settings, key, stored)
+    if not model_chosen(conn):
+        settings.llm_provider = "none"
+        if _get(conn, "embedding_provider") is None and not _from_env("embedding_provider"):
+            settings.embedding_provider = "none"
