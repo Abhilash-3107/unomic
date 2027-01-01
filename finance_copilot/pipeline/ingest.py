@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pdfplumber
 from pdfminer.pdfdocument import PDFPasswordIncorrect
+from pdfminer.pdfexceptions import PDFValueError
 
 from finance_copilot.db.connection import get_migrated_db, write_transaction
 from finance_copilot.db.queries.accounts import account_labels, label_for_statement, resolve_account
@@ -342,8 +343,14 @@ def _check_unlocks(pdf_path: str, password: str | None) -> None:
     except Exception as exc:
         # pdfplumber wraps pdfminer's error as the first arg of PdfminerException.
         # Any other open failure is left to parser detection to report.
-        if any(isinstance(arg, PDFPasswordIncorrect) for arg in exc.args):
-            raise PasswordRequiredError(password_given=bool(password)) from exc
+        refused = PDFPasswordIncorrect
+        if password:
+            # One with a letter the PDF's own alphabet lacks cannot even be tried: it is
+            # wrong too, and not a sign of a damaged file.
+            refused = (PDFPasswordIncorrect, UnicodeError, PDFValueError)
+        if any(isinstance(arg, refused) for arg in exc.args):
+            # `from None`: such an error carries the password it could not spell.
+            raise PasswordRequiredError(password_given=bool(password)) from None
 
 
 # A statement can start a little before its first payment and end a little after

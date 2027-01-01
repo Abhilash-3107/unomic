@@ -30,7 +30,7 @@ function gigabytesOrMegabytes(n) {
 export default function AnnotationProgress({ job: running, files = [], slim = false }) {
   // Files of a drop still to be sent, and ones that are waiting on the person.
   const toCome = files.filter(f => f.status === 'ready' || f.status === 'uploading').length
-  const needYou = files.filter(f => f.status === 'needs' || (f.status === 'failed' && !f.seen)).length
+  const needYou = files.filter(f => f.status === 'needs' || f.status === 'locked' || (f.status === 'failed' && !f.seen)).length
   if (!running && !toCome && needYou) {
     const words = needYou === 1 ? '1 file needs you' : `${needYou} files need you`
     if (slim) return <Link to="/add" data-progress-line className={cx(LINE, 'text-warning')}>{words}</Link>

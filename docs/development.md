@@ -81,7 +81,8 @@ CONFIDENCE_THRESHOLD=0.85
 LLM_TIMEOUT_S=60
 ```
 
-For password-protected statement PDFs, enter the password in the upload form: it is sent with the upload request, not stored.
+When a statement PDF is locked, the app asks for its password in a pop-up.
+The password is sent with the upload request and never stored.
 
 All values have sensible defaults in `finance_copilot/config.py`, so the `.env` file is optional unless you need to override them.
 Only a source checkout reads this file, from the repo root.

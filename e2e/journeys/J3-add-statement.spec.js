@@ -1,11 +1,13 @@
 // J3 - Add statements. Drop the fixture statements, see them categorised by themselves,
 // land on their month, and follow the way on to Check. A run with something to say
 // (a refused file, no model) stays on the adding screen with a line per file.
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
 import { test, expect } from '../fixtures.js'
 import { chooseStatements, figureNear, goTo, landedOnMonth, open, skipToPayment, withFilters } from '../lib/ui.js'
 import {
   FIXTURE_PDF, FIXTURE_PDF_NOV, FIXTURE_PDF_OTHER_BANK, FIXTURE_PDF_OVERLAP, FIXTURE_PDF_TRANSFER_IN, FIXTURE_PDF_TRANSFER_OUT,
+  lockedPdf,
 } from '../lib/statement.js'
 
 const asUpload = (name, path) => ({ name, mimeType: 'application/pdf', buffer: readFileSync(path) })
@@ -107,6 +109,94 @@ test.describe('J3 add a statement', () => {
     await expect(page.getByText(/again\.pdf was not added\./)).toBeVisible()
     await expect.poll(async () => (await app.api.get('/statements')).length).toBe(2)
     await expect(page.getByRole('status').filter({ hasText: /^\d+ transactions added, across October and November/ })).toBeVisible()
+  })
+
+  test('a locked PDF asks for its password in a pop-up, and the password is kept nowhere', async ({ page, app, tolerate }) => {
+    await tolerate(/\/api\/statements\/upload/, 422)
+    const printed = []
+    page.on('console', message => printed.push(message.text()))
+    await chooseStatements(page, [
+      { ...asUpload('oct.pdf', FIXTURE_PDF), buffer: lockedPdf(FIXTURE_PDF, 'MARKED-right-7193') },
+      asUpload('nov.pdf', FIXTURE_PDF_NOV),
+    ])
+    const popup = page.getByRole('dialog', { name: 'This PDF is locked' })
+    const password = popup.getByLabel('Password for oct.pdf')
+    await expect(password).toBeFocused()
+    // It is a question: the other file is in, and nothing says that something failed.
+    expect(await app.api.get('/statements')).toHaveLength(1)
+    await expect(fileRow(page, 'oct.pdf')).toContainText('Locked. It needs its password.')
+    await expect(page.getByText(/Couldn't read/)).toHaveCount(0)
+
+    await password.fill('MARKED-wrong-4402')
+    await popup.getByRole('button', { name: 'Open' }).click()
+    await expect(popup.getByRole('alert').filter({ hasText: "That password didn't unlock this PDF. Check it and try again." })).toBeVisible()
+    await expect(password).toBeFocused()
+    await password.pressSequentially('MARKED-right-7193')
+    await password.press('Enter')
+    await expect(popup).toHaveCount(0)
+    await landedOnMonth(page)
+    await expect(note(page, '16 transactions added')).toBeVisible()
+    expect(await app.api.get('/statements')).toHaveLength(2)
+
+    // The data folder (the ledger, its restore points, anything left behind), what the
+    // server printed, and all the browser keeps.
+    const files = readdirSync(app.dataDir, { recursive: true, withFileTypes: true })
+      .filter(f => f.isFile()).map(f => path.join(f.parentPath, f.name))
+    expect(files.some(f => f.endsWith('finance.db'))).toBe(true)
+    expect(files.filter(f => f.endsWith('.pdf'))).toEqual([])
+    expect(files.filter(f => readFileSync(f).includes('MARKED-'))).toEqual([])
+    expect(app.serverLog()).toContain('/api/statements/upload')
+    expect(app.serverLog()).not.toContain('MARKED-')
+    expect(printed.join()).not.toContain('MARKED-')
+    const kept = await page.context().storageState({ indexedDB: true })
+    const onPage = await page.evaluate(async () => [
+      { ...sessionStorage }, history.state, location.href, document.documentElement.outerHTML, await caches.keys(),
+    ])
+    expect(JSON.stringify([kept, onPage])).not.toContain('MARKED-')
+  })
+
+  test('locked files found on another page are opened from there by keyboard, after an open dialog', async ({ page, app, tolerate }) => {
+    await tolerate(/\/api\/statements\/upload/, 422)
+    let release
+    const held = new Promise((resolve) => { release = resolve })
+    await page.route('**/api/statements/upload', async (route) => { await held; await route.continue() })
+    await chooseStatements(page, [
+      { ...asUpload('oct.pdf', FIXTURE_PDF), buffer: lockedPdf(FIXTURE_PDF, 'sesame') },
+      { ...asUpload('nov.pdf', FIXTURE_PDF_NOV), buffer: lockedPdf(FIXTURE_PDF_NOV, 'sesame') },
+      { ...asUpload('other.pdf', FIXTURE_PDF_OTHER_BANK), buffer: lockedPdf(FIXTURE_PDF_OTHER_BANK, 'barley') },
+    ])
+    await goTo(page, 'Transactions')
+    await page.keyboard.press('ControlOrMeta+k')
+    const palette = page.getByRole('dialog')
+    await expect(palette).toHaveCount(1)
+    const answered = page.waitForResponse(r => r.url().endsWith('/statements/upload') && r.request().postData()?.includes('other.pdf'))
+    release()
+    await answered
+    const popup = page.getByRole('dialog', { name: 'This PDF is locked' })
+    await expect(page.getByText('3 files need you')).toBeAttached()
+    await expect(popup).toHaveCount(0)
+    await page.keyboard.press('Escape')
+
+    // One password for the two that share it; the third asks for its own.
+    await expect(popup.getByLabel('Password for oct.pdf')).toBeFocused()
+    await expect(popup).toContainText('We also try it on your 2 other locked files.')
+    await page.keyboard.type('sesame')
+    await page.keyboard.press('Enter')
+    await expect(popup.getByLabel('Password for other.pdf')).toBeFocused()
+    await expect(popup).toContainText("The password you gave didn't open this one.")
+    await expect(popup.getByText(/didn't unlock/)).toHaveCount(0)
+    expect(await app.api.get('/statements')).toHaveLength(2)
+
+    // Tab stays in the pop-up, and leaving the file out ends the matter.
+    for (const name of ['Leave it out', 'Open', 'Close']) {
+      await page.keyboard.press('Tab')
+      await expect(popup.getByRole('button', { name })).toBeFocused()
+    }
+    await popup.getByRole('button', { name: 'Leave it out' }).press('Enter')
+    await expect(popup).toHaveCount(0)
+    await expect(page).toHaveURL(/#\/transactions/)
+    await expect(page.getByText(/files? needs? you/)).toHaveCount(0)
+    expect(await app.api.get('/statements')).toHaveLength(2)
   })
 
   test('categorising starts by itself when the statement lands', async ({ page, app }) => {

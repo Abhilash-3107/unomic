@@ -504,23 +504,21 @@ describe('AddStatements', () => {
     it('keeps going when one file fails, says why, and lets that file be retried', async () => {
       ledger.statements = ledgerRows(['s1', 8, 7], ['s2', 8, 7])
       mockApi.upload
-        .mockRejectedValueOnce(Object.assign(new Error('This PDF is password-protected. Enter its password and add it again.'), { status: 422 }))
+        .mockRejectedValueOnce(new Error('Failed to fetch'))
         .mockResolvedValueOnce(uploaded('s2'))
       const { container } = renderUpload()
-      fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [named('locked.pdf'), named('open.pdf')] } })
+      fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [named('dropped.pdf'), named('fine.pdf')] } })
 
-      expect(await screen.findByText(/Couldn't read this file\. This PDF is password-protected/)).toBeInTheDocument()
+      expect(await screen.findByText(/Couldn't read this file/)).toBeInTheDocument()
       expect(await screen.findByText('7 categorised, 1 needs you')).toBeInTheDocument()
       expect(mockApi.upload).toHaveBeenCalledTimes(2)
 
-      // Enter the password and try again: only the failed file goes up.
+      // Try again: only the failed file goes up.
       mockApi.upload.mockResolvedValueOnce(uploaded('s1'))
-      fireEvent.change(screen.getByPlaceholderText(/Password/), { target: { value: 'hunter2' } })
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
       await waitFor(() => expect(mockApi.upload).toHaveBeenCalledTimes(3))
       const retry = mockApi.upload.mock.calls[2][1]
-      expect(retry.get('file').name).toBe('locked.pdf')
-      expect(retry.get('password')).toBe('hunter2')
+      expect(retry.get('file').name).toBe('dropped.pdf')
       // Still the same upload to the server; the other file is one of its own.
       const ids = mockApi.upload.mock.calls.map(([, form]) => form.get('upload_id'))
       expect(ids[2]).toBeTruthy()
