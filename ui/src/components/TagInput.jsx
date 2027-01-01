@@ -3,8 +3,13 @@ import { X } from 'lucide-react'
 
 // Free-text tags: type and press Enter (or a comma) to add, Backspace on an empty
 // field to take the last one back. Each tag has its own Remove button.
-export default function TagInput({ tags = [], onChange, placeholder = 'type and press Enter', 'aria-label': ariaLabel = 'Add a tag' }) {
-  const [input, setInput] = useState('')
+export default function TagInput({ tags = [], onChange, placeholder = 'type and press Enter', 'aria-label': ariaLabel = 'Add a tag', commitOnBlur = false, onPending }) {
+  const [input, setText] = useState('')
+
+  function setInput(text) {
+    setText(text)
+    onPending?.(text)
+  }
 
   function addTag(raw) {
     const tag = raw.trim().replace(/,/g, '')
@@ -37,6 +42,7 @@ export default function TagInput({ tags = [], onChange, placeholder = 'type and 
       <input
         value={input}
         onChange={e => setInput(e.target.value)}
+        onBlur={() => { if (commitOnBlur && input.trim()) addTag(input) }}
         onKeyDown={e => {
           if ((e.key === 'Enter' || e.key === ',') && input.trim()) {
             e.preventDefault()

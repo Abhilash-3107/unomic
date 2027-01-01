@@ -882,9 +882,21 @@ test.describe('J4 the keyboard outside Check', () => {
       await page.keyboard.press('Tab')
       expect(await page.evaluate(() => document.activeElement?.closest('[hidden]') === null), 'focus in the closed section').toBe(true)
     }
-    await more.focus()
-    await page.keyboard.press('Enter')
+    // Escape does not throw the note away: it shows it, and the next one cancels it.
+    await page.keyboard.press('Escape')
+    await expect(note).toBeFocused()
     await expect(note).toHaveValue('Half a thought')
+
+    // Update saves the note too, and one Undo takes it back.
+    await panel.getByRole('combobox', { name: 'Category', exact: true }).selectOption('Shopping')
+    await more.click()
+    await panel.getByRole('button', { name: /^(Update|Save)$/ }).click()
+    await expect(panel).toHaveCount(0)
+    const toast = page.getByRole('status').filter({ hasText: 'and saved your note' })
+    await expect(toast).toBeVisible()
+    await expect(page.getByRole('row').filter({ hasText: 'Half a thought' })).toHaveCount(1)
+    await toast.getByRole('button', { name: 'Undo' }).click()
+    await expect(page.getByRole('row').filter({ hasText: 'Half a thought' })).toHaveCount(0)
   })
 
   test('the search opens with the cursor in its field, so typing works at once', async ({ page }) => {
@@ -1002,7 +1014,8 @@ test.describe('J4 the keyboard outside Check', () => {
     await page.keyboard.type('weekend')
     await page.keyboard.press('Escape')
     await expect(page.getByText('As printed on the statement')).toBeVisible()
-    await expect(tags).toHaveValue('weekend')
+    // Leaving the field makes the typed text a tag, so nothing is thrown away.
+    await expect(page.getByRole('button', { name: 'Remove tag weekend' })).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(page.getByText('As printed on the statement')).toHaveCount(0)
   })

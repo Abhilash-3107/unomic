@@ -590,9 +590,24 @@ describe('AnnotationPanel payment waiting on a pair', () => {
   it('shows it with no category, with no source or confidence of the guess', async () => {
     renderPanel({ txn: { ...TXN, waiting_on_pair: true }, annotation: ANN })
     await settled()
-    expect(screen.getByText('no category')).toBeInTheDocument()
+    expect(screen.queryByText('no category')).not.toBeInTheDocument()
     expect(screen.queryByText('llm')).not.toBeInTheDocument()
     expect(screen.queryByText('97%')).not.toBeInTheDocument()
+  })
+
+  it('says the server\'s reason for the wait, and that Check takes a yes', async () => {
+    renderPanel({ txn: { ...TXN, waiting_on_pair: true, waiting_reason: 'This looks like your own name' }, annotation: ANN })
+    await settled()
+    const notice = screen.getByText('This looks like your own name.').closest('p')
+    expect(notice).toHaveTextContent('It is in Check, where you can say yes, or pick a category here.')
+    expect(notice).not.toHaveTextContent(/pair/i)
+  })
+
+  it('speaks of a pair when no reason is given', async () => {
+    renderPanel({ txn: { ...TXN, waiting_on_pair: true, waiting_reason: null }, annotation: ANN })
+    await settled()
+    expect(screen.getByText(/No category - maybe a move between your accounts\./).closest('p'))
+      .toHaveTextContent('It is in Check, where you can pair it with the other transaction, or pick a category here.')
   })
 
   it('says nothing on a payment that is not waiting', async () => {
@@ -637,7 +652,8 @@ describe('AnnotationPanel paired transfer', () => {
     await settled()
     await user.click(screen.getByRole('button', { name: 'Unpair' }))
     expect(onUnpair).toHaveBeenCalledWith(PAIRED)
-    expect(document.body).not.toHaveFocus()
+    // The line goes with the pair, so focus goes to something that stays in sight.
+    await waitFor(() => expect(screen.getByRole('button', { name: /^More/ })).toHaveFocus())
   })
 
   it('is off while the unpair is in flight', async () => {
@@ -758,7 +774,7 @@ describe('AnnotationPanel for a best guess', () => {
     expect(screen.getByText('Best guess, not confirmed yet')).toBeInTheDocument()
     expect(await screen.findByText('You categorised Swiggy as Food before')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: "Yes, that's right" }))
-    expect(onConfirm).toHaveBeenCalledWith(guessTxn, guessed)
+    expect(onConfirm).toHaveBeenCalledWith(guessTxn, guessed, undefined)
     expect(mockApi.patch).not.toHaveBeenCalled()
     await act(async () => {})
   })
@@ -883,7 +899,7 @@ describe('AnnotationPanel More section', () => {
     await user.type(screen.getByLabelText('Tags'), 'trip{Enter}half')
     await user.type(screen.getByLabelText('Add to group'), 'Goa')
     await user.click(more())
-    expect(more()).toHaveAccessibleName('More Unsaved note, 1 tag')
+    expect(more()).toHaveAccessibleName('More Unsaved note, 2 tags')
     // Renaming from above must not throw away the note waiting underneath, nor
     // may Escape in the name field.
     await user.click(screen.getByRole('button', { name: 'Rename' }))
@@ -891,13 +907,28 @@ describe('AnnotationPanel More section', () => {
     expect(screen.getByRole('button', { name: 'Rename' })).toHaveFocus()
     await user.click(more())
     expect(screen.getByRole('textbox', { name: 'Your note' })).toHaveValue('dinner with friends')
-    expect(screen.getByLabelText('Tags')).toHaveValue('half')
     expect(screen.getByText('trip')).toBeVisible()
+    expect(screen.getByText('half')).toBeVisible()
     expect(screen.getByLabelText('Add to group')).toHaveValue('Goa')
     expect(mockApi.put).not.toHaveBeenCalled()
   })
 
-  it('keeps a closed month and a load error in sight', async () => {
+  it('keeps a closed month in sight', async () => {
+    mockApi.get.mockImplementation(path => {
+      if (path === '/categories') return Promise.resolve(CATEGORIES)
+      if (path === '/months') return Promise.resolve({ current: '2026-02', months: [{ month: '2026-01', state: 'closed' }] })
+      return Promise.resolve([])
+    })
+    render(
+      <PrivacyProvider><MonthStatesProvider><ToastProvider>
+        <AnnotationPanel txn={TXN} annotation={ANN} onClose={() => {}} />
+      </ToastProvider></MonthStatesProvider></PrivacyProvider>,
+    )
+    expect(await screen.findByText('January is closed. Reopen it to change this.')).toBeVisible()
+    expect(more()).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('keeps a load error in sight', async () => {
     renderPanel({ annotation: undefined, loadError: new Error('boom'), onRetryLoad: () => {} })
     await settle()
     expect(screen.getByRole('alert')).toBeVisible()
@@ -914,5 +945,160 @@ describe('AnnotationPanel More section', () => {
     view.rerender(wrap({ ...TXN, id: 200 }))
     await settle()
     expect(more()).toHaveAttribute('aria-expanded', 'false')
+  })
+})
+
+describe('AnnotationPanel pressing Update with words still unsaved', () => {
+  const ANN = { id: 5, category: 'Food', subcategory: null, tags: [], source: 'manual' }
+  const more = () => screen.getByRole('button', { name: /^More/ })
+  const NOTED = { ...TXN, note: 'dinner out', note_is_yours: true, change_id: 'n1' }
+  const note = () => screen.getByRole('textbox', { name: 'Your note' })
+  const toasted = () => toastSpy.mock.calls.map(c => [c[0], c[1], c[2]?.action?.changes])
+
+  async function typeNote(user, props = {}) {
+    const spies = { onClose: vi.fn(), onSaved: vi.fn(), onNoted: vi.fn() }
+    renderPanel({ annotation: ANN, devMode: false, ...spies, ...props })
+    await act(async () => {})
+    await user.click(more())
+    await user.click(screen.getByRole('button', { name: 'Edit note' }))
+    await user.type(note(), ' out')
+    await user.click(more())
+    return spies
+  }
+
+  beforeEach(() => {
+    mockApi.put = vi.fn().mockResolvedValue(NOTED)
+    mockApi.patch.mockResolvedValue({ id: 5, change_id: 'c1' })
+  })
+
+  it('saves the note with the category, and one Undo covers both', async () => {
+    const user = userEvent.setup()
+    const { onClose, onNoted } = await typeNote(user)
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+    expect(mockApi.put).toHaveBeenCalledWith('/transactions/100/note', { note: 'dinner out' })
+    expect(onNoted).toHaveBeenCalledWith(NOTED)
+    expect(toasted()).toEqual([['Categorised Swiggy as Food and saved your note', 'success', ['n1', 'c1']]])
+  })
+
+  it('saves nothing else and stays open when the note is not saved', async () => {
+    const user = userEvent.setup()
+    mockApi.put = vi.fn().mockRejectedValue(new Error('boom'))
+    const { onClose, onSaved } = await typeNote(user)
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    expect(mockApi.patch).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onSaved).not.toHaveBeenCalled()
+    expect(note()).toBeVisible()
+    expect(note()).toHaveValue('dinner out')
+    expect(toasted()).toEqual([["Couldn't save the note. Unomic isn't answering.", 'error', undefined]])
+  })
+
+  it('reports only the note when the category is not saved, and stays open', async () => {
+    const user = userEvent.setup()
+    mockApi.patch.mockRejectedValue(new Error('boom'))
+    const { onClose, onSaved } = await typeNote(user)
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await waitFor(() => expect(toasted()).toHaveLength(2))
+    expect(toasted()).toEqual([
+      ['Note saved for Swiggy', 'success', ['n1']],
+      ["Couldn't save. Unomic isn't answering.", 'error', undefined],
+    ])
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onSaved).not.toHaveBeenCalled()
+  })
+
+  const guessed = { id: 7, category: 'Food', subcategory: null, tags: [], confidence: 0.4, source: 'llm' }
+
+  it('saves the note before confirming a guess, and hands its change to the message', async () => {
+    const user = userEvent.setup()
+    const onConfirm = vi.fn().mockResolvedValue(true)
+    await typeNote(user, { txn: { ...TXN, guess: true }, annotation: guessed, onConfirm })
+    await user.click(screen.getByRole('button', { name: "Yes, that's right" }))
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledWith(expect.anything(), guessed, { changeId: 'n1', done: 'saved' }))
+    expect(mockApi.put).toHaveBeenCalled()
+    expect(toasted()).toEqual([])
+  })
+
+  it('does not confirm when the note is not saved', async () => {
+    const user = userEvent.setup()
+    mockApi.put = vi.fn().mockRejectedValue(new Error('boom'))
+    const onConfirm = vi.fn()
+    await typeNote(user, { txn: { ...TXN, guess: true }, annotation: guessed, onConfirm })
+    await user.click(screen.getByRole('button', { name: "Yes, that's right" }))
+    expect(onConfirm).not.toHaveBeenCalled()
+    expect(note()).toHaveValue('dinner out')
+  })
+
+  it('reports the note when the confirm after it fails', async () => {
+    const user = userEvent.setup()
+    await typeNote(user, { txn: { ...TXN, guess: true }, annotation: guessed, onConfirm: vi.fn().mockResolvedValue(false) })
+    await user.click(screen.getByRole('button', { name: "Yes, that's right" }))
+    await waitFor(() => expect(toasted()).toEqual([['Note saved for Swiggy', 'success', ['n1']]]))
+  })
+
+  it('makes a tag of half typed text when the field is left', async () => {
+    const user = userEvent.setup()
+    renderPanel({ annotation: ANN })
+    await act(async () => {})
+    await user.click(more())
+    await user.type(screen.getByLabelText('Tags'), 'trip')
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'Remove tag trip' })).toBeVisible()
+    expect(screen.getByLabelText('Tags')).toHaveValue('')
+  })
+
+  it('saves half typed text as a tag on Update, even from an unchanged guess', async () => {
+    const user = userEvent.setup()
+    const onConfirm = vi.fn()
+    renderPanel({ txn: { ...TXN, guess: true }, annotation: guessed, onConfirm })
+    await act(async () => {})
+    await user.click(more())
+    await user.type(screen.getByLabelText('Tags'), 'trip')
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await waitFor(() => expect(mockApi.patch).toHaveBeenCalledWith('/annotations/7', expect.objectContaining({ tags: ['trip'] })))
+    expect(onConfirm).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['Escape', user => user.keyboard('{Escape}')],
+    ['the Close button', user => user.click(screen.getByRole('button', { name: 'Close' }))],
+    ['the backdrop', user => user.click(screen.getByRole('dialog'))],
+  ])('opens More on the unsaved note instead of closing with %s', async (_, close) => {
+    const user = userEvent.setup()
+    const { onClose } = await typeNote(user)
+    await close(user)
+    expect(onClose).not.toHaveBeenCalled()
+    expect(more()).toHaveAttribute('aria-expanded', 'true')
+    expect(note()).toHaveFocus()
+    expect(note()).toHaveValue('dinner out')
+    // The next Escape is the form's own: it cancels the note.
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('textbox', { name: 'Your note' })).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens More on unsaved tags instead of closing', async () => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    renderPanel({ annotation: ANN, onClose })
+    await act(async () => {})
+    await user.click(more())
+    await user.type(screen.getByLabelText('Tags'), 'trip{Enter}')
+    await user.click(more())
+    await user.keyboard('{Escape}')
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Tags')).toHaveFocus()
+    await user.keyboard('{Escape}{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('discards with Cancel, which says so', async () => {
+    const user = userEvent.setup()
+    const { onClose } = await typeNote(user)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(onClose).toHaveBeenCalled()
+    expect(mockApi.put).not.toHaveBeenCalled()
   })
 })

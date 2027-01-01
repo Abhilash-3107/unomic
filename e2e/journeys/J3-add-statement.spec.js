@@ -572,6 +572,8 @@ test.describe('J3 a transfer between your own accounts', () => {
     await expect(panel.getByText('Paired with the transaction on 15 Oct in Axis ··1234. Not counted as spending or income.')).toBeVisible()
     await panel.getByRole('button', { name: 'Unpair' }).click()
     await expect(panel.getByRole('button', { name: 'Unpair' })).toHaveCount(0)
+    // The button went with the pair: the keyboard stays in the panel, on something in sight.
+    await expect(panel.getByRole('button', { name: /^More/ })).toBeFocused()
     await expect(panel).toContainText('Categorise this transaction')
     const toast = page.getByRole('status').filter({ hasText: 'Unpaired. Both transactions are waiting in Check.' })
     await expect(toast).toBeVisible()
