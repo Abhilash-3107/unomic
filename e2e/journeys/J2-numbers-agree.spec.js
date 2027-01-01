@@ -5,7 +5,7 @@ import { test, expect } from '../fixtures.js'
 import { uploadNeftFixtures, uploadTransferFixtures } from '../lib/statement.js'
 import { loadLongLedger } from '../lib/longLedger.js'
 import {
-  PERIOD_WORDS, figureNear, firstRupees, open, openEveryTotal, rupeeFigures, sectionOf, skipToPayment, visibleSpend, waitForRows,
+  PERIOD_WORDS, figureNear, firstRupees, open, openEveryTotal, rupeeFigures, sectionOf, skipToPayment, visibleSpend, waitForRows, lendToSomeone,
 } from '../lib/ui.js'
 
 // A figure that stands alone on its line, as an amount does in a list row.
@@ -334,7 +334,9 @@ test.describe('J2 numbers agree', () => {
     await app.loadDemo()
   })
 
-  test('People says what each per-person figure counts and over what period', async ({ page }) => {
+  test('People says what each per-person figure counts and over what period', async ({ page, app }) => {
+    // Totals and their sentence are shown once something is owed.
+    await lendToSomeone(app)
     await open(page, '/people')
     await expect(page.getByRole('list', { name: 'People' }).getByRole('listitem').first()).toBeVisible()
     await expect(page.getByRole('main')).toContainText(PERIOD_WORDS, { useInnerText: true })

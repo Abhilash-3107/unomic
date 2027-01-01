@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import { Routes, Route } from 'react-router-dom'
 import { MemoryRouter } from '../test/router.jsx'
 
@@ -15,6 +15,7 @@ vi.mock('../contexts/ToastContext.jsx', () => ({
 
 import { PrivacyProvider } from '../contexts/PrivacyContext.jsx'
 import People from './People.jsx'
+import { announceUndone } from '../lib/undone.js'
 
 // The panel beside the list is drawn from 1024px; jsdom has no width, so a test says which.
 function setWide(wide) {
@@ -42,6 +43,10 @@ const PEOPLE = [
   { id: 'p1', name: 'Meena', upi: 'meena', relationship: 'sister', balance: 440, balance_by_group: [{ group_id: 'g1', group_name: 'Coorg stay', net: 440 }], stats: { matched: 3, sent: 500, received: 200 } },
   { id: 'p2', name: 'NoMatch', upi: null, relationship: null, balance: 0, balance_by_group: [], stats: { matched: 0, sent: 0, received: 0 } },
 ]
+
+// Seven more, all settled, so that the list is long enough for a search box.
+const filler = n => Array.from({ length: n }, (_, i) => ({ ...PEOPLE[1], id: `f${i}`, name: `Filler ${i}` }))
+const MANY = [...PEOPLE, ...filler(6)]
 
 describe('People', () => {
   beforeEach(() => {
@@ -72,6 +77,7 @@ describe('People', () => {
   })
 
   it('keeps the totals whatever the search shows, and finds a person by name or match', async () => {
+    mockApi.get.mockResolvedValue(MANY)
     renderPeople()
     await screen.findByText('Meena')
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search people' }), { target: { value: 'nomat' } })
@@ -147,7 +153,7 @@ describe('People', () => {
     expect(within(nav).getByRole('link', { name: 'People' })).toHaveAttribute('aria-current', 'page')
     expect(within(nav).getByRole('link', { name: 'Groups' })).toHaveAttribute('href', '/people/groups')
     fireEvent.click(within(nav).getByRole('link', { name: 'Groups' }))
-    expect(await screen.findByRole('searchbox', { name: 'Search groups' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'New group' })).toBeInTheDocument()
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
     expect(document.title).toBe('Groups - Unomic')
     expect(screen.getByRole('link', { name: 'Groups' })).toHaveAttribute('aria-current', 'page')
@@ -204,6 +210,35 @@ describe('People', () => {
     openMatching()
     fireEvent.change(screen.getByRole('combobox', { name: 'Relationship for Meena' }), { target: { value: 'friend' } })
     await waitFor(() => expect(mockApi.patch).toHaveBeenCalledWith('/people/p1', { relationship: 'friend' }))
+  })
+
+  it('shows a search box from eight entries up, not below', async () => {
+    mockApi.get.mockResolvedValue(MANY.slice(0, 7))
+    const { unmount } = renderPeople()
+    await screen.findByText('Meena')
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
+    unmount()
+    mockApi.get.mockResolvedValue(MANY)
+    renderPeople()
+    expect(await screen.findByRole('searchbox', { name: 'Search people' })).toBeInTheDocument()
+  })
+
+  it('says nothing about totals while everyone is settled, and follows a balance that changes', async () => {
+    mockApi.get.mockResolvedValue([PEOPLE[1]])
+    renderPeople()
+    await screen.findByText('NoMatch')
+    expect(screen.queryByRole('heading', { name: 'You are owed' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'You owe' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Balances count/)).not.toBeInTheDocument()
+    // An undo changes the ledger under the page, which reads it again.
+    mockApi.get.mockResolvedValue([{ ...PEOPLE[1], balance: -300 }])
+    act(() => announceUndone({ ids: ['c1'], transactions: [] }))
+    expect(await screen.findByRole('heading', { name: 'You owe' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'You are owed' })).toBeInTheDocument()
+    expect(screen.getByText(/Balances count/)).toBeInTheDocument()
+    mockApi.get.mockResolvedValue([PEOPLE[1]])
+    act(() => announceUndone({ ids: ['c2'], transactions: [] }))
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'You owe' })).not.toBeInTheDocument())
   })
 
   it('states what the figures count and over what period', async () => {
@@ -273,16 +308,42 @@ describe('People', () => {
     expect(screen.getByRole('region', { name: next })).toBeInTheDocument()
   })
 
-  it('puts focus on the search box when the last person is deleted from a narrow window', async () => {
-    let left = [PEOPLE[0], { ...PEOPLE[1], id: 'tag:x', name: 'Tag', tag_only: true }]
+  it('puts focus on Add person when the last person is deleted', async () => {
+    let left = [PEOPLE[0]]
     mockApi.get.mockImplementation(() => Promise.resolve(left))
-    mockApi.delete.mockImplementation(() => { left = [left[1]]; return Promise.resolve(null) })
+    mockApi.delete.mockImplementation(() => { left = []; return Promise.resolve(null) })
+    renderPeople()
+    await open('Meena')
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Meena' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete person?' })).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Add person' })).toHaveFocus())
+    expect(screen.getByText('No people yet')).toBeInTheDocument()
+  })
+
+  it('puts focus on the search box when the one person found is deleted and the list stays long', async () => {
+    let left = [...MANY, ...filler(1).map(p => ({ ...p, id: 'x', name: 'Extra' }))]
+    mockApi.get.mockImplementation(() => Promise.resolve(left))
+    mockApi.delete.mockImplementation(() => { left = left.filter(p => p.id !== 'p1'); return Promise.resolve(null) })
     renderPeople()
     fireEvent.change(await screen.findByRole('searchbox', { name: 'Search people' }), { target: { value: 'meena' } })
     await open('Meena')
     fireEvent.click(screen.getByRole('button', { name: 'Delete Meena' }))
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete person?' })).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(screen.getByRole('searchbox', { name: 'Search people' })).toHaveFocus())
+  })
+
+  it('drops the search with its box when a delete leaves fewer than eight', async () => {
+    let left = MANY
+    mockApi.get.mockImplementation(() => Promise.resolve(left))
+    mockApi.delete.mockImplementation(() => { left = MANY.filter(p => p.id !== 'p1'); return Promise.resolve(null) })
+    renderPeople()
+    fireEvent.change(await screen.findByRole('searchbox', { name: 'Search people' }), { target: { value: 'meena' } })
+    await open('Meena')
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Meena' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete person?' })).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.queryByRole('searchbox')).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Open NoMatch' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add person' })).toHaveFocus()
   })
 
   it('keeps the person open when Escape is pressed in the statement match, below 1024px', async () => {

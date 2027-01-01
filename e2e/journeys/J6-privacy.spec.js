@@ -37,7 +37,8 @@ async function addPolicy(app) {
 // What proves each screen has its content, so it is read after it has loaded and not before.
 const CONTENT = {
   '/transactions': (page) => figuresLoaded(page),
-  '/people': (page) => figuresLoaded(page),
+  // With everyone settled a narrow window shows no figure here, so the list is what has arrived.
+  '/people': (page) => expect(page.getByRole('list', { name: 'People' }).getByRole('listitem').first()).toBeVisible(),
   '/people/groups': (page) => figuresLoaded(page),
   '/check': (page) => expect(page.getByRole('region', { name: 'Waiting, by payee' })).toBeVisible(),
   // A statement of the month on screen.

@@ -16,6 +16,7 @@ import {
 import { useMediaQuery } from '../lib/useMediaQuery.js'
 import { useLoad } from '../lib/useLoad.js'
 import { couldnt } from '../lib/errors.js'
+import { SEARCH_FROM } from '../lib/listSearch.js'
 import { shortName } from '../lib/text.js'
 
 // Curated relationship choices. Family ones (dad/mom/…) make this person's
@@ -43,20 +44,28 @@ function ViewSwitch() {
 // pressed; only the body below it changes. A view reports the subtitle it knows (a count).
 export default function People({ view = 'people' }) {
   const [subtitle, setSubtitle] = useState(null)
-  const [adding, setAdding] = useState(false)
+  // The view whose form is open, so one view's form never opens on the other.
+  const [adding, setAdding] = useState(null)
+  useEffect(() => setAdding(null), [view])
+  const addButton = useRef(null)
   const groups = view === 'groups'
+  const form = { addOpen: adding === view, onCloseAdd: () => setAdding(null), addButton }
   return (
     <Page>
       <PageHeader
         title="People"
         documentTitle={groups ? 'Groups' : 'People'}
         subtitle={subtitle}
-        actions={groups ? null : <Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>Add person</Button>}
+        actions={(
+          <Button ref={addButton} variant="primary" icon={Plus} onClick={() => setAdding(view)}>
+            {groups ? 'New group' : 'Add person'}
+          </Button>
+        )}
       />
       <ViewSwitch />
       {groups
-        ? <Groups onSubtitle={setSubtitle} />
-        : <PeopleList onSubtitle={setSubtitle} addOpen={adding} onCloseAdd={() => setAdding(false)} />}
+        ? <Groups onSubtitle={setSubtitle} onAdd={() => setAdding(view)} {...form} />
+        : <PeopleList onSubtitle={setSubtitle} {...form} />}
     </Page>
   )
 }
@@ -183,7 +192,7 @@ function Total({ label, value }) {
   )
 }
 
-function PeopleList({ onSubtitle, addOpen, onCloseAdd }) {
+function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
   const toast = useToast()
   const say = useChangeMessage()
   const navigate = useNavigate()
@@ -201,13 +210,17 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd }) {
   // Every person is asked for once, so the totals do not follow the search box.
   const { data, error, reload, setData } = useLoad(useCallback(() => api.get('/people'), []))
   const people = data ?? []
-  const wanted = search.trim().toLowerCase()
+  const searchable = people.length >= SEARCH_FROM
+  const wanted = searchable ? search.trim().toLowerCase() : ''
+  // A search goes with its box, so a list that grows again is not found still filtered.
+  useEffect(() => { if (!searchable) setSearch('') }, [searchable])
   const shown = wanted
     ? people.filter(p => [p.name, p.upi].some(v => v?.toLowerCase().includes(wanted)))
     : people
   const person = shown.find(p => p.id === chosenId) ?? (wide ? shown[0] : null) ?? null
   const owed = people.filter(p => !isSettled(p.balance) && p.balance > 0).reduce((sum, p) => sum + p.balance, 0)
   const owing = people.filter(p => !isSettled(p.balance) && p.balance < 0).reduce((sum, p) => sum - p.balance, 0)
+  const somethingOwed = owed > 0 || owing > 0
   const total = data?.length
   useEffect(() => {
     onSubtitle?.(total == null ? null : count(total, 'person', 'people'))
@@ -245,7 +258,7 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd }) {
     if (!target || people.some(p => p.id === target.gone)) return
     focusAfterDelete.current = null
     const next = [...document.querySelectorAll('[data-person]')].find(el => el.dataset.person === target.next)
-    ;(next ?? searchRef.current)?.focus()
+    ;(next ?? searchRef.current ?? addButton.current)?.focus()
   })
 
   // Escape in a field of the person's dialog leaves the field, putting back what was typed
@@ -331,21 +344,28 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd }) {
     body = (
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,min(24rem,50%))]">
         <Card>
-          <div className="mb-4 flex flex-wrap gap-x-10 gap-y-3">
-            <Total label="You are owed" value={owed} />
-            <Total label="You owe" value={owing} />
-          </div>
-          <p className="mb-3 text-sm text-muted">Balances count the transactions you put in groups, all time.</p>
-          <SearchInput
-            ref={searchRef}
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            onClear={() => setSearch('')}
-            aria-label="Search people"
-            placeholder="Search people…"
-          />
+          {somethingOwed && (
+            <>
+              <div className="mb-4 flex flex-wrap gap-x-10 gap-y-3">
+                <Total label="You are owed" value={owed} />
+                <Total label="You owe" value={owing} />
+              </div>
+              <p className="mb-3 text-sm text-muted">Balances count the transactions you put in groups, all time.</p>
+            </>
+          )}
+          {searchable && (
+            <SearchInput
+              ref={searchRef}
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              onClear={() => setSearch('')}
+              aria-label="Search people"
+              placeholder="Search people…"
+              className="mb-2"
+            />
+          )}
           {shown.length === 0 && <p className="py-4 text-base text-muted">No one matches.</p>}
-          <ul aria-label="People" className="mt-2">
+          <ul aria-label="People">
             {shown.map(p => (
               <li key={p.id} className="border-b border-rule">
                 <button
