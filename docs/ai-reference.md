@@ -79,7 +79,7 @@ Changes can be asked for again: the person has switched "Only answers" off.
 
 #### chat_hidden_amounts
 
-`prompts/chat_hidden_amounts.md`. Added when the model is an online one and "Hide amounts from an online model" is on, in a conversation and in the model check (`chat/amounts.py`).
+`prompts/chat_hidden_amounts.md`. Added when the model is cloud hosted and "Hide amounts from a cloud hosted model" is on, in a conversation and in the model check (`chat/amounts.py`).
 
 ```text
 Amounts, and longer numbers in some texts, are hidden from you: each is written as a name such as AMOUNT_1. Write that name, exactly, where it belongs, and the app shows the person the real one. Any number you can see, such as a count, is real: write it as it is, and never make up a name.
