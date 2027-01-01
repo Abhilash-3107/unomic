@@ -183,9 +183,7 @@ export async function runAnnotationJob(body, onProgress, pollMs = 1000) {
   return pollAnnotationJob(started.job_id, onProgress, pollMs)
 }
 
-// Return the currently in-flight annotation job, or null. Used to re-attach the
-// progress card after a page reload (the server keeps working; React state was lost).
-export async function getActiveAnnotationJob() {
-  const jobs = await api.get('/annotations/jobs?active=1')
-  return jobs[0] ?? null
-}
+// The jobs at work or in line, the one at work first. Used to re-attach the progress after a
+// page reload (the server keeps working; React state was lost). A statement in line says how
+// many transactions it will categorise as its total.
+export const getActiveAnnotationJobs = () => api.get('/annotations/jobs?active=1')

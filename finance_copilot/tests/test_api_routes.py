@@ -2076,6 +2076,21 @@ class TestUploadStartsSorting:
             ids = [j["id"] for j in client.get("/api/annotations/jobs?active=1").json()]
         assert ids == ["first", "queued_early", "later"]
 
+    def test_a_statement_in_line_says_how_many_it_will_categorise(self, file_db_client):
+        from finance_copilot.api.routes.annotations import runner
+
+        client, conn = file_db_client
+        # Another job holds the line, so the statement waits behind it.
+        conn.execute("INSERT INTO annotation_jobs (id, status, kind) VALUES ('busy','running','reembed')")
+        conn.commit()
+        with patch("finance_copilot.api.live_jobs._live", {"busy"}), \
+                patch.object(type(runner), "alive", new=True):
+            sid = self._upload(client, self._parser([(5, "zqx vendor a"), (6, "zqx vendor b"), (7, "zqx vendor c")])).json()["id"]
+            first = conn.execute("SELECT id FROM transactions WHERE statement_id = ? LIMIT 1", (sid,)).fetchone()[0]
+            client.post("/api/annotations", json={"transaction_id": first, "category": "Shopping", "source": "manual"})
+            listed = client.get("/api/annotations/jobs?active=1").json()
+        assert [(j["kind"], j["status"], j["total"]) for j in listed] == [("reembed", "running", 0), ("annotate", "queued", 2)]
+
 
 class TestJobRunner:
     """Sorting jobs wait in the table; one runner thread takes them in turn."""

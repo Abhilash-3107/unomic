@@ -13,6 +13,7 @@ export default function AddedNote({ added, onRemoved }) {
     ? 'Adding your files'
     : `${count(transactions, 'transaction')} added${months.length > 1 ? `, across ${joinWords(months.map(monthName))}` : ''}`
   const lines = [
+    added.categorised && 'Categorising is done.',
     added.already > 0 && `${added.already} ${added.already === 1 ? 'was' : 'were'} already in your ledger.`,
     added.unchecked && 'No running balance in a file, so it could not be checked.',
     added.transfers > 0 && `${count(added.transfers, 'transfer')} paired with your other accounts.`,

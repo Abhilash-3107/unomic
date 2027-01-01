@@ -4,7 +4,7 @@
 // others (the checkbox, the search box, the menu) are where a person expects them.
 // The checks hold at every width, so they run in every project.
 import { test, expect } from '../fixtures.js'
-import { fewWaiting, goTo, open, openEveryTotal, openMore, sectionOf } from '../lib/ui.js'
+import { fewWaiting, goTo, open, openEveryTotal, openMore, openSettingsView, sectionOf } from '../lib/ui.js'
 import { loadLongLedger } from '../lib/longLedger.js'
 import { readyChat } from '../lib/chat.js'
 
@@ -522,7 +522,8 @@ test.describe('J7 narrow screens, while categorising runs', () => {
       await page.route('**/api/annotations/jobs?active=1', (route) => route.fulfill({ json: [job] }))
       await page.route('**/api/annotations/jobs/job-1', (route) => route.fulfill({ json: job }))
       await page.setViewportSize({ width, height: 780 })
-      await open(page, '/check')
+      // This month and Check say it in their own large line; every other page has this one.
+      await openSettingsView(page, 'Categorising')
 
       const line = page.getByRole('link', { name: /Categorising your transactions/ })
       const box = async (locator) => {
@@ -535,7 +536,8 @@ test.describe('J7 narrow screens, while categorising runs', () => {
       expect(Math.abs(at.bottom - bar.top), 'directly above the bar').toBeLessThanOrEqual(1)
       expect(main.bottom, 'the page ends where the line begins').toBeLessThanOrEqual(at.top + 1)
 
-      await page.getByRole('button', { name: 'Yes', exact: true }).first().click()
+      await page.getByRole('button', { name: 'Advanced' }).click()
+      await page.getByRole('switch', { name: 'Developer mode' }).click()
       const toast = page.getByRole('button', { name: 'Dismiss notification' }).first().locator('..')
       await expect(toast).toBeVisible()
       await expect.poll(async () => (await box(toast)).bottom, 'a toast sits above the line').toBeLessThanOrEqual(at.top)

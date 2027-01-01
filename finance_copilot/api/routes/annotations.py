@@ -32,6 +32,7 @@ from finance_copilot.db.queries.embeddings import find_similar
 from finance_copilot.db.queries.feedback_stats import category_accuracy
 from finance_copilot.db.queries.months import MONTH_PATTERN, ids_touching_closed
 from finance_copilot.db.queries.payee import name_groups, payee_groups, payee_labels, with_payee
+from finance_copilot.db.queries.transactions import summarize_transactions
 from finance_copilot.models.annotation import (
     Annotation,
     AnnotationCreate,
@@ -373,6 +374,12 @@ def list_active_annotation_jobs(active: int = 0, conn: sqlite3.Connection = Depe
         job = dict(row)
         if job.get("result"):
             job["result"] = json.loads(job["result"])
+        # A statement in line has not been counted by its run yet: say what it holds, so the
+        # progress covers everything that is still to come.
+        if active and job["status"] == "queued" and job["kind"] == "annotate" and not job["transaction_ids"]:
+            job["total"] = summarize_transactions(
+                conn, statement_id=job["statement_id"], unannotated=True,
+            )["count"]
         jobs.append(job)
     return jobs
 

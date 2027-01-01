@@ -1,6 +1,9 @@
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { Sparkles, ArrowRight } from 'lucide-react'
+import { shortLeft } from '../lib/categorising.js'
+import { useCategorising } from '../lib/useCategorising.js'
+import ProgressBar from './ProgressBar.jsx'
 import { cx } from './ui/cx.js'
 
 // What each background job kind is doing, in the user's words, and where the
@@ -27,7 +30,12 @@ function gigabytesOrMegabytes(n) {
 // `slim` is for a phone: one line where the caller puts it (above the bottom bar), so the
 // page ends where the line begins and nothing on it is ever covered. Otherwise a card floats
 // in the corner.
-export default function AnnotationProgress({ job: running, files = [], slim = false }) {
+//
+// Categorising is counted over every statement in line, in the numbers the large line shows
+// (lib/useCategorising.js), and only once it is known to take more than a moment.
+export default function AnnotationProgress({ job, files = [], slim = false }) {
+  const run = useCategorising()
+  const running = job?.kind !== 'annotate' ? job : run && { kind: 'annotate', status: run.behind ? 'queued' : 'running', processed: run.done, total: run.total, left: shortLeft(run) }
   // Files of a drop still to be sent, and ones that are waiting on the person.
   const toCome = files.filter(f => f.status === 'ready' || f.status === 'uploading').length
   const needYou = files.filter(f => f.status === 'needs' || (f.status === 'failed' && !f.seen)).length
@@ -42,16 +50,16 @@ export default function AnnotationProgress({ job: running, files = [], slim = fa
       document.body,
     )
   }
-  const job = running ?? (toCome ? { kind: 'annotate', status: 'queued' } : null)
-  if (!job) return null
-  const kind = KINDS[job.kind] ?? UNKNOWN_KIND
+  const shown = running || (toCome ? { kind: 'annotate', status: 'queued' } : null)
+  if (!shown) return null
+  const kind = KINDS[shown.kind] ?? UNKNOWN_KIND
   const { title, bytes } = kind
   const to = toCome || needYou ? '/add' : kind.to
 
-  const total = job.total ?? 0
-  const processed = job.processed ?? 0
+  const total = shown.total ?? 0
+  const processed = shown.processed ?? 0
   // total is 0 until the pipeline counts the batch - show an indeterminate bar.
-  const indeterminate = total === 0 || job.status === 'queued'
+  const indeterminate = total === 0 || shown.status === 'queued'
   const pct = indeterminate ? 0 : Math.min(100, Math.round((processed / total) * 100))
 
   const amount = indeterminate
@@ -62,26 +70,7 @@ export default function AnnotationProgress({ job: running, files = [], slim = fa
   const more = toCome > 0 ? (toCome === 1 ? '1 more file to come' : `${toCome} more files to come`) : null
   const needs = needYou > 0 ? (needYou === 1 ? '1 file needs you' : `${needYou} files need you`) : null
 
-  // The bar is a progress bar to a screen reader; with the batch not yet counted it has no value to read.
-  const bar = height => (
-    <div
-      role="progressbar"
-      aria-label={title}
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={indeterminate ? undefined : pct}
-      className={cx(height, 'overflow-hidden rounded-full bg-active')}
-    >
-      {indeterminate ? (
-        <div className="h-full w-1/3 animate-progress-indeterminate rounded-full bg-accent" />
-      ) : (
-        <div
-          className="h-full rounded-full bg-accent transition-[width] duration-slow ease-out"
-          style={{ width: `${pct}%` }}
-        />
-      )}
-    </div>
-  )
+  const bar = height => <ProgressBar label={title} done={processed} total={indeterminate ? 0 : total} className={height} />
 
   if (slim) {
     return (
@@ -112,7 +101,7 @@ export default function AnnotationProgress({ job: running, files = [], slim = fa
 
       <div className="num mt-2 flex justify-between text-sm text-muted">
         <span>{amount}</span>
-        {!indeterminate && <span>{pct}%</span>}
+        {!indeterminate && <span>{shown.kind === 'annotate' ? shown.left : `${pct}%`}</span>}
       </div>
       {more && <p className="mt-1 text-sm text-muted">{more}</p>}
       {needs && <p className="mt-1 text-sm text-warning">{needs}</p>}
