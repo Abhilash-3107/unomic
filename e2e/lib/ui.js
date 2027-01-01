@@ -271,6 +271,16 @@ export async function openMore(page) {
 }
 
 /**
+ * Open "More" in the open payment, and return the panel. The note, tags, groups,
+ * pairing and statement line wait there; payee, amount and category are above it.
+ */
+export async function openDetails(page) {
+  const panel = page.getByRole('dialog', { name: /this transaction$/ })
+  await panel.getByRole('button', { name: /^More/ }).click()
+  return panel
+}
+
+/**
  * Follow a link to a screen. From 800px the menu at the side lists them all; below that the
  * bar along the bottom has three of them, and the rest are in its More sheet.
  */

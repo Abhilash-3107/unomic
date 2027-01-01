@@ -3,7 +3,7 @@
 // (a refused file, no model) stays on the adding screen with a line per file.
 import { readFileSync } from 'node:fs'
 import { test, expect } from '../fixtures.js'
-import { chooseStatements, figureNear, goTo, landedOnMonth, open, skipToPayment, withFilters } from '../lib/ui.js'
+import { chooseStatements, figureNear, goTo, landedOnMonth, open, skipToPayment, withFilters, openDetails } from '../lib/ui.js'
 import {
   FIXTURE_PDF, FIXTURE_PDF_NOV, FIXTURE_PDF_OTHER_BANK, FIXTURE_PDF_OVERLAP, FIXTURE_PDF_TRANSFER_IN, FIXTURE_PDF_TRANSFER_OUT,
 } from '../lib/statement.js'
@@ -568,9 +568,15 @@ test.describe('J3 a transfer between your own accounts', () => {
     await page.getByRole('row').filter({ hasText: 'Moved to Axis ··1234' }).click()
 
     const panel = page.getByRole('dialog').filter({ hasText: 'As printed on the statement' })
-    await expect(panel).toContainText('Paired with the transaction on 15 Oct in Axis ··1234. Not counted as spending or income.')
+    await openDetails(page)
+    await expect(panel.getByText('Paired with the transaction on 15 Oct in Axis ··1234. Not counted as spending or income.')).toBeVisible()
+    // Half a tag, long enough to wrap if it became a chip: leaving the field must move nothing,
+    // or the first click below lands beside what it was aimed at.
+    await panel.getByRole('textbox', { name: 'Tags' }).fill('a longer tag text that wraps onto another line of the box')
     await panel.getByRole('button', { name: 'Unpair' }).click()
     await expect(panel.getByRole('button', { name: 'Unpair' })).toHaveCount(0)
+    // The button went with the pair: the keyboard stays in the panel, on something in sight.
+    await expect(panel.getByRole('button', { name: /^More/ })).toBeFocused()
     await expect(panel).toContainText('Categorise this transaction')
     const toast = page.getByRole('status').filter({ hasText: 'Unpaired. Both transactions are waiting in Check.' })
     await expect(toast).toBeVisible()
@@ -750,6 +756,7 @@ test.describe('J3 the months', () => {
       await expect(listed.filter({ hasText: account }).first(), `a row names ${account}`).toBeVisible()
     }
     await page.getByRole('table', { name: 'Transactions' }).locator('tbody tr').first().click()
+    await openDetails(page)
     await expect(page.getByRole('dialog').getByText('Balance after this')).toBeVisible()
   })
 })

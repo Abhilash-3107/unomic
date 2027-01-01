@@ -686,18 +686,22 @@ export default function Transactions() {
   })
 
   // "Yes, that's right" from a guess's own panel: the single confirm, which can be taken back.
-  async function confirmGuess(txn, annotation) {
+  // `noted` is a note the panel saved on the same press: one Undo takes back both.
+  async function confirmGuess(txn, annotation, noted) {
     try {
       const res = await api.post(`/annotations/${annotation.id}/confirm`, { category: annotation.category })
       // The answer can settle others that waited on it: they are read again with it.
       const ids = [txn.id, ...(res.reevaluated ?? []).map(r => r.transaction_id)]
       closePanel()
       await refreshPayments(ids)
-      say(`Confirmed ${shortName(txn.payee || txn.raw_description)} as ${annotation.category}`, res.change_id, { done: 'Back to a best guess' })
+      const also = noted ? ` and ${noted.done} your note` : ''
+      say(`Confirmed ${shortName(txn.payee || txn.raw_description)} as ${annotation.category}${also}`, [noted?.changeId, res.change_id], { done: 'Back to a best guess' })
+      return true
     } catch (e) {
       // 409: the category changed under the panel. Show what it is now.
       if (e.status === 409) await refreshPayments([txn.id])
       toast(couldnt('confirm it', e, monthOf(txn.txn_date)), 'error')
+      return false
     }
   }
 

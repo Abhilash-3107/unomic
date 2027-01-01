@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { test, expect } from '../fixtures.js'
-import { figureNear, open, openSettingsView, pressShellButton } from '../lib/ui.js'
+import { figureNear, open, openSettingsView, pressShellButton, openDetails } from '../lib/ui.js'
 
 // The words no screen may use: the list the UI and the server guards read too.
 const WORDS = JSON.parse(readFileSync(fileURLToPath(new URL('../../ui/src/lib/bannedWords.json', import.meta.url)), 'utf8'))
@@ -113,8 +113,9 @@ test.describe('J1 first run', () => {
     await page.getByRole('combobox', { name: 'Search' }).fill('September rent')
     await page.getByRole('option', { name: /01 Sep/ }).click()
 
-    await expect(page.getByText('As printed on the statement')).toBeVisible()
-    await expect(page.getByText(payment.raw_description)).toBeVisible()
+    const panel = await openDetails(page)
+    await expect(panel.getByText('As printed on the statement')).toBeVisible()
+    await expect(panel.getByText(payment.raw_description)).toBeVisible()
     // The period followed the payment, and its row is on the page behind the panel.
     await expect(page.getByRole('combobox', { name: 'Period' })).toHaveValue('2026-09')
     // The words of the row, not their order: a phone puts the date after the payee.
@@ -176,6 +177,7 @@ test.describe('J1 first run', () => {
     // A payment open in its panel.
     await open(page, '/transactions')
     await page.getByRole('row').nth(1).click()
+    await openDetails(page)
     await expect(page.getByText('As printed on the statement')).toBeVisible()
     await check('a payment panel')
     for (const tab of ['Categorising', 'Categories', 'Payees and rules', 'Assistant', 'Your data']) {
