@@ -51,8 +51,7 @@ function Spark({ values }) {
 }
 
 function Change({ kind, amount }) {
-  // Only what changed is there to read on the screen. A screen reader is still told.
-  if (kind === 'same') return <span className="sr-only">About the same</span>
+  if (kind === 'same') return 'About the same'
   if (kind === 'varies') return 'Varies'
   return <><Money value={Math.abs(amount)} /> {amount > 0 ? 'more' : 'less'}</>
 }
@@ -110,7 +109,7 @@ export function Categories({ categories, months, compared, average, only, chosen
                 type="button"
                 aria-pressed={chosen === c.key}
                 onClick={() => onChoose(chosen === c.key ? null : c.key)}
-                className={cx(pair ? PAIR : GRID, 'min-h-14 w-full cursor-pointer border-t border-rule py-2 text-left transition-colors duration-base hover:bg-hover', chosen === c.key ? 'font-semibold text-accent' : 'text-ink')}
+                className={cx(pair ? PAIR : GRID, 'relative min-h-14 w-full cursor-pointer border-t border-rule py-2 text-left transition-colors duration-base hover:bg-hover', chosen === c.key ? 'font-semibold text-accent' : 'text-ink')}
               >
                 {/* The row for transfers and cash is no category: it takes the Transfers icon, as on This month. */}
                 <CategoryIcon category={c.kind === 'extra' && c.key === 'transfers' ? 'Transfers' : c.key} size={18} />
@@ -131,9 +130,11 @@ export function Categories({ categories, months, compared, average, only, chosen
                     <span className="text-right">{(only || c.average != null) && <Money value={only ? monthValue(only, c.key) : c.average} />}</span>
                   </>
                 )}{' '}
-                <span className={cx('text-sm', kind === 'changed' ? 'text-ink' : 'text-muted', UNDER, pair
+                {/* Only a change is there to read. A screen reader is still told of none, and
+                    the words take no place, so the name stays in the middle of its row. */}
+                <span className={kind === 'changed' || kind === 'varies' ? cx('text-sm', kind === 'changed' ? 'text-ink' : 'text-muted', UNDER, pair
                   ? '@min-[34rem]:col-span-1 @min-[34rem]:col-start-auto @min-[34rem]:row-start-auto @min-[34rem]:text-right'
-                  : '@min-[28rem]:col-span-1 @min-[28rem]:col-start-auto @min-[28rem]:row-start-auto @min-[28rem]:text-right')}
+                  : '@min-[28rem]:col-span-1 @min-[28rem]:col-start-auto @min-[28rem]:row-start-auto @min-[28rem]:text-right') : 'sr-only'}
                 >
                   {kind && <Change kind={kind} amount={difference} />}
                 </span>
