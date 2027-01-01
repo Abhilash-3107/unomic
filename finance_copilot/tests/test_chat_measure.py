@@ -406,7 +406,7 @@ def test_what_was_sent_is_what_went_over_the_wire(model, client, monkeypatch, pa
             {"lines": ndjson({"message": calls}, _OLLAMA_END)}, {"lines": ndjson({"message": text}, _OLLAMA_END)}]
     else:
         monkeypatch.setattr(settings, "llm_provider", "local")
-        monkeypatch.setattr(routes.check, "status", lambda conn: {"state": "ready", "hosted": False, "reason": None})
+        monkeypatch.setattr(routes.check, "status", lambda conn: {"can_answer": True, "hosted": False, "reason": None})
 
         def stream(messages, schema, *, max_tokens, deadline, usage):
             seen.append(messages)

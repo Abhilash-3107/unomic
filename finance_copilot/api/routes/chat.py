@@ -170,19 +170,20 @@ class Question(BaseModel):
 def ask(conversation_id: str, body: Question, request: Request, conn: sqlite3.Connection = Depends(get_db)):
     _found(conn, conversation_id)
     now = check.status(conn)
-    if now["state"] != "ready":
+    if not now["can_answer"]:
         raise HTTPException(status_code=409, detail=now["reason"])
     provider = current_provider()
-    # Asked of the provider itself: a local Ollama can run a model elsewhere.
-    hosted = provider.hosted
+    if provider is None:  # taken away a moment ago
+        raise HTTPException(status_code=409, detail=check.NO_MODEL)
     try:
-        if hosted and not now["hosted"]:
-            raise HTTPException(status_code=409, detail=check.out_of_date(conn))
+        hosted = check.sends_away(conn, provider)
         if hosted and (host := check.host_of(provider)) not in check.agreed(conn):
             raise HTTPException(status_code=409, detail=f"Agree to send your questions to {host} first.")
         started = turn.begin(
             conn, conversation_id, body.text, provider, save=check.save(conn),
             hide=hosted and check.hide_amounts(conn), after=body.after, mode=body.mode)
+    except check.Unreachable:
+        raise HTTPException(status_code=409, detail=turn.STOPPED["unreachable"]) from None
     except turn.Busy as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
     except store.Replaced:

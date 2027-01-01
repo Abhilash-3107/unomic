@@ -186,31 +186,19 @@ def test_no_model_no_check(client, monkeypatch):
     assert rows() == []
 
 
-def test_an_older_result_stays_out_of_date_until_the_model_passes_again(client, monkeypatch):
-    """The screens keep Solon and past conversations in view for as long as it says so."""
-    use(monkeypatch, Fake())
-    monkeypatch.setattr(check, "run_suite", suite_of(24))
-    client.post("/api/chat/check")
-    assert finished(client)["outdated"] is False
-    conn = get_connection()
-    conn.execute("UPDATE chat_checks SET suite_version = ?", (SUITE_VERSION - 1,))
-    conn.commit()
-    conn.close()
-    assert status(client)["outdated"] is True
-
-    def held(provider, on_progress=None, **kwargs):
-        kwargs["stop"].event.wait(30)
-        return SuiteResult(SUITE_VERSION, "openai", "m", False, False, "scored", 60, 180)
-
-    monkeypatch.setattr(check, "run_suite", held)
+def test_a_model_answers_and_keeps_its_warning_while_it_is_checked(client, monkeypatch):
+    """Only the built-in model cannot do both (test_chat_review.py)."""
+    use(monkeypatch, Fake(wait=30))
+    not_checked = status(client)["warning"]
+    assert not_checked
     running = client.post("/api/chat/check").json()
-    assert (running["state"], running["outdated"]) == ("checking", True)
+    assert (running["state"], running["can_answer"], running["warning"]) == ("checking", True, not_checked)
     stopped = client.delete("/api/chat/check").json()
-    assert (stopped["state"], stopped["outdated"]) == ("not_checked", True)
+    assert (stopped["state"], stopped["warning"]) == ("not_checked", not_checked)
 
     for run, state in ((suite_of(24, error="LLMUnavailableError: gone"), "not_checked"), (suite_of(3), "not_passed"),
                        (suite_of(24), "ready")):
         monkeypatch.setattr(check, "run_suite", run)
         client.post("/api/chat/check")
         found = finished(client)
-        assert (found["state"], found["outdated"]) == (state, state != "ready")
+        assert (found["state"], found["can_answer"], found["warning"] is None) == (state, True, state == "ready")

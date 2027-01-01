@@ -3,7 +3,7 @@ import { render, screen, within, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Link, Route, Routes } from 'react-router-dom'
 import { MemoryRouter } from '../test/router.jsx'
-import { chatServer, READY } from '../test/chatServer.js'
+import { chatServer, NO_MODEL, READY } from '../test/chatServer.js'
 import { PrivacyProvider } from '../contexts/PrivacyContext.jsx'
 import { ToastProvider } from '../contexts/ToastContext.jsx'
 import { ApprovalsProvider } from '../contexts/ApprovalsContext.jsx'
@@ -1080,8 +1080,8 @@ describe('words of the card', () => {
 })
 
 describe('where the box is not there', () => {
-  it('starts folded above the check, and opens on Review', async () => {
-    const server = chatServer({ status: { ...READY, state: 'not_checked', outdated: true } })
+  it('starts folded above what stands there, and opens on Review', async () => {
+    const server = chatServer({ status: NO_MODEL })
     server.changes.ch1 = change('ch1')
     server.stored.c1 = kept(server)
     await app('/ask/c1')

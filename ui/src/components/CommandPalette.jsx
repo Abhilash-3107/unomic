@@ -10,7 +10,6 @@ import { api } from '../lib/api.js'
 import Amount from './Amount.jsx'
 import { txnFilterPath } from '../lib/txnLink.js'
 import { useLedger } from '../contexts/LedgerContext.jsx'
-import { useChat } from '../contexts/ChatContext.jsx'
 import { useOpenAsk } from '../lib/useOpenAsk.js'
 import { topDialog, useDialog } from '../lib/useDialog.js'
 import { ALL_TIME } from '../contexts/PeriodContext.jsx'
@@ -98,7 +97,7 @@ function Palette({ onClose }) {
   // Taken once, before this palette registers itself as the top dialog.
   const [host] = useState(topDialog)
   // Not over a dialog: the panel would open behind it.
-  const canAsk = useChat().offered && !host
+  const canAsk = !host
   const openAsk = useOpenAsk()
 
   // Debounced fetch across payments, people and groups.

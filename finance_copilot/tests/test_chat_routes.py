@@ -113,24 +113,30 @@ MARCH = {"filter": {"categories": ["Food & Dining"], "period": {"month": "2026-0
 # --- status ------------------------------------------------------------------------------
 
 
-def test_status_walks_from_no_model_to_ready_without_asking_the_model(model, client, monkeypatch):
+NOT_CHECKED = "We haven't checked this model. Its answers may be wrong."
+DID_NOT_PASS = "This model did not pass our check. Its answers may be wrong."
+NO_MODEL = "No AI model is connected, so Solon can't answer yet."
+
+
+def test_status_says_who_may_answer_and_what_to_warn_of_without_asking_the_model(model, client, monkeypatch):
     def state():
         return client.get("/api/chat/status").json()
 
     monkeypatch.setattr(settings, "llm_provider", "none")
-    assert state()["state"] == "no_model" and state()["reason"]
+    none = state()
+    assert (none["state"], none["can_answer"], none["reason"], none["warning"]) == ("no_model", False, NO_MODEL, None)
     monkeypatch.setattr(settings, "llm_provider", "openai")
     assert state() == {
-        "state": "not_checked", "reason": "This model has not been checked yet.", "model": "m", "hosted": False,
-        "host": None, "hide_amounts": False, "save": True, "only_answers": False, "consent_needed": False,
-        "progress": None, "check": None, "outdated": False}
-    passed(right=20)
-    assert state()["state"] == "not_passed"
-    passed(right=24, serious=1)
-    assert state()["state"] == "not_passed"
+        "state": "not_checked", "can_answer": True, "reason": None, "warning": NOT_CHECKED, "model": "m",
+        "hosted": False, "host": None, "hide_amounts": False, "save": True, "only_answers": False,
+        "consent_needed": False, "progress": None, "check": None}
+    for right, serious in ((20, 0), (24, 1)):
+        passed(right, serious)
+        failed = state()
+        assert (failed["state"], failed["can_answer"], failed["warning"]) == ("not_passed", True, DID_NOT_PASS)
     passed(right=21)
     ready = state()
-    assert ready["state"] == "ready" and ready["reason"] is None
+    assert (ready["state"], ready["can_answer"], ready["reason"], ready["warning"]) == ("ready", True, None, None)
     assert ready["check"] == {"right": 21, "total": 24, "needed": 21, "serious": 0, "passed": True,
                               "checked_at": "2026-05-05T10:00:00Z", "missed": []}
     monkeypatch.setattr(settings, "llm_model", "another")
@@ -156,15 +162,47 @@ def test_consent_is_asked_once_for_each_host(model, client, monkeypatch):
     assert client.get("/api/chat/status").json()["consent_needed"]
 
 
-def test_no_question_is_taken_unless_ready(model, client):
+def test_no_question_is_taken_without_a_model(model, client, monkeypatch):
     conversation = new(client)
+    monkeypatch.setattr(settings, "llm_provider", "none")  # taken away since the page was opened
     refused = client.post(f"/api/chat/conversations/{conversation}/messages", json={"text": "hi"})
-    assert (refused.status_code, refused.json()["detail"]) == (409, "This model has not been checked yet.")
+    assert (refused.status_code, refused.json()["detail"]) == (409, NO_MODEL)
     for text in ("", "   ", "x" * 4001):
         assert client.post(f"/api/chat/conversations/{conversation}/messages",
                            json={"text": text}).status_code == 422
     assert client.post("/api/chat/conversations/nope/messages", json={"text": "hi"}).status_code == 404
     assert saved("SELECT * FROM chat_messages") == []
+
+
+@pytest.mark.parametrize("checked", ["never", "failed", "serious", "by an older check"])
+def test_any_connected_model_answers(model, client, checked):
+    if checked == "failed":
+        passed(right=3)
+    elif checked == "serious":
+        passed(serious=1)
+    elif checked == "by an older check":
+        older()
+    model.responses.append(answer("Hello."))
+    assert ask(client, new(client), "Say hello to me")[-1][0] == "done"
+
+
+@pytest.mark.parametrize("address, name, known", [
+    ("https://api.openai.com/v1", "gpt-6-luna", True),
+    ("https://api.openai.com/v1/", "gpt-6-luna", True),
+    ("https://api.example.com/v1", "gpt-6-luna", False),
+    ("http://api.openai.com/v1", "gpt-6-luna", False),
+    ("https://api.openai.com.example.com/v1", "gpt-6-luna", False),
+    ("https://api.openai.com/v1", "gpt-6-luna-mini", False),
+])
+def test_a_model_known_to_pass_has_no_warning_until_it_fails_here(model, client, monkeypatch, address, name, known):
+    monkeypatch.setattr(settings, "llm_base_url", address)
+    monkeypatch.setattr(settings, "llm_model", name)
+    found = client.get("/api/chat/status").json()
+    assert (found["state"], found["warning"]) == (("ready", None) if known else ("not_checked", NOT_CHECKED))
+    assert found["consent_needed"], "known to pass is not agreed to"
+    passed(serious=1)
+    found = client.get("/api/chat/status").json()
+    assert (found["state"], found["warning"]) == ("not_passed", DID_NOT_PASS)
 
 
 # --- a turn ------------------------------------------------------------------------------
@@ -437,24 +475,10 @@ def older(right: int = 24) -> None:
 
 
 @pytest.mark.parametrize("right", [24, 3])
-def test_a_result_of_an_older_check_says_the_check_has_changed(model, client, right):
+def test_a_result_of_an_older_check_is_as_none(model, client, right):
     older(right)
-    changed = "The check has changed with this update. Check this model again to use Solon."
     status = client.get("/api/chat/status").json()
-    # Only a model that passed had Solon, so only then is there something to keep open.
-    assert (status["state"], status["reason"], status["outdated"]) == ("not_checked", changed, right == 24)
-    assert status["check"] is None
-    refused = client.post(f"/api/chat/conversations/{new(client)}/messages", json={"text": "Hi"})
-    assert (refused.status_code, refused.json()["detail"]) == (409, changed)
-
-
-def test_nothing_is_out_of_date_without_an_older_result(model, client, monkeypatch):
-    status = client.get("/api/chat/status").json()
-    assert (status["reason"], status["outdated"]) == ("This model has not been checked yet.", False)
-    older()
-    monkeypatch.setattr(settings, "llm_model", "another")  # its result is not this model's
-    assert client.get("/api/chat/status").json()["outdated"] is False
-    monkeypatch.setattr(settings, "llm_model", "m")
+    assert (status["state"], status["can_answer"], status["warning"], status["check"]) == (
+        "not_checked", True, NOT_CHECKED, None)
     passed()  # checked again
-    status = client.get("/api/chat/status").json()
-    assert (status["state"], status["outdated"]) == ("ready", False)
+    assert client.get("/api/chat/status").json()["state"] == "ready"

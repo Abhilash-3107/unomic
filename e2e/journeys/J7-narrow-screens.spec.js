@@ -503,7 +503,7 @@ test.describe('J7 narrow screens', () => {
 
   test('the menu leads to every screen, and This month stays current on Check', async ({ page }) => {
     await open(page, '/month')
-    for (const [name, url] of [['Transactions', 'transactions'], ['Statements', 'statements'], ['Money Map', 'money-map'], ['People', 'people'], ['Settings', 'settings'], ['This month', 'month']]) {
+    for (const [name, url] of [['Transactions', 'transactions'], ['Ask Solon', 'ask'], ['Statements', 'statements'], ['Money Map', 'money-map'], ['People', 'people'], ['Settings', 'settings'], ['This month', 'month']]) {
       await goTo(page, name)
       await expect(page).toHaveURL(new RegExp(`#/${url}`))
     }

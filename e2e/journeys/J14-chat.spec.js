@@ -1,6 +1,6 @@
 // J14 - Ask Solon. The assistant inside the app, with the model stub as the model. Its figures
 // are the ledger's, a change waits for the person, text in the ledger that gives orders gets
-// nowhere, and a model that has not passed the check is offered nothing.
+// nowhere. Any connected model answers, with one line of warning unless it is known to do well.
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { test, expect } from '../fixtures.js'
@@ -30,8 +30,6 @@ const change = (page) => page.getByRole('region', { name: 'Change', exact: true 
 const madeAtOnce = (page) => log(page).getByRole('region', { name: 'Change', exact: true })
 /** The line a waiting or decided change has in the conversation. */
 const lines = (page) => log(page).getByRole('list', { name: 'Changes' }).getByRole('button')
-/** Where there is no menu at the side. */
-const narrow = (page) => page.viewportSize().width < 1100
 /** The card above the message box, where changes are answered at every width. */
 const card = (page) => page.getByRole('region', { name: 'Changes to review' })
 /** Once nothing waits in it, the card goes by itself. */
@@ -64,6 +62,11 @@ for tid, (category, subcategory, confidence) in json.loads(sys.argv[2]).items():
 conn.commit()`
   execFileSync('python3', ['-c', script, path.join(app.dataDir, 'finance.db'), JSON.stringify(guesses)])
 }
+
+const NOT_CHECKED = "We haven't checked this model. Its answers may be wrong."
+const DID_NOT_PASS = 'This model did not pass our check. Its answers may be wrong.'
+const NO_MODEL = "No AI model is connected, so Solon can't answer yet."
+const settingsOf = (page) => page.getByRole('region', { name: 'Ask Solon' })
 
 const askButton = (page) => page.getByRole('button', { name: 'Ask Solon', exact: true })
 /** Ask Solon in the menu, where the window is wide enough to have one. */
@@ -187,38 +190,65 @@ const columns = (page) => page.evaluate(() => [...document.querySelectorAll('.md
   .map((tr) => [...tr.children].map((cell) => Math.round(cell.getBoundingClientRect().width))))
 
 test.describe('J14 Ask Solon', () => {
-  test('a model is checked by its button and nothing else, and one that fails is offered nowhere', async ({ page, app }) => {
+  test('a model answers without a check, and the warning under the box follows the check', async ({ page, app }) => {
     await app.loadDemo()
     const asked = () => app.stub.chatRequests().length
+    const hi = ({ question }) => ({ text: `Hello to ${question}` })
 
+    // From any page: its own button on a wide window, the bar along the bottom on a narrow one.
     await open(page, '/month/2026-10')
-    await expect(askButton(page)).toHaveCount(0)
-    await expect(askLink(page)).toHaveCount(0)
-    await page.goto('/#/ask')
-    await expect(page).toHaveURL(/#\/settings\/assistant$/)
-    const settings = page.getByRole('region', { name: 'Ask Solon' })
-    await expect(settings.getByText('This model has not been checked yet.')).toBeVisible()
-    await page.reload()
-    await expect(settings.getByRole('button', { name: 'Check this model' })).toBeVisible()
-    expect(asked(), 'the model was asked before anyone pressed the button').toBe(0)
+    await (await askButton(page).isVisible() ? askButton(page) : askLink(page)).click()
+    await expect(box(page)).toBeVisible()
+    await expect(page.getByText(NOT_CHECKED)).toBeVisible()
+    await expect(box(page)).toHaveAccessibleDescription(NOT_CHECKED)
+    expect(asked(), 'the model was asked before anyone wrote').toBe(0)
+    app.stub.chat.script = hi
+    await say(page, 'one')
+    await expect(log(page).getByText('Hello to one')).toBeVisible()
 
-    // The stub as it starts says it cannot answer anything.
+    // The stub answers the check's questions no better.
+    await page.goto('/#/settings/assistant')
+    const settings = settingsOf(page)
+    await expect(settings.getByText(NOT_CHECKED)).toBeVisible()
     await settings.getByRole('button', { name: 'Check this model' }).click()
-    await expect(settings.getByText('This model did not pass the check.')).toBeVisible({ timeout: 60_000 })
+    await expect(settings.getByText(DID_NOT_PASS)).toBeVisible({ timeout: 60_000 })
     await expect(settings.getByText(/^0 of 24 right, 21 needed$/)).toBeVisible()
-    expect(asked()).toBeGreaterThanOrEqual(24)
-    await expect(askButton(page)).toHaveCount(0)
-    await open(page, '/month/2026-10')
-    await expect(askButton(page)).toHaveCount(0)
-    await page.goto('/#/ask')
-    await expect(page).toHaveURL(/#\/settings\/assistant$/)
+    await newChat(page)
+    await expect(page.getByText(DID_NOT_PASS)).toBeVisible()
+    await say(page, 'two')
+    await expect(log(page).getByText('Hello to two')).toBeVisible()
 
     app.stub.chat.script = exam
+    await page.goto('/#/settings/assistant')
     await settings.getByRole('button', { name: 'Check again' }).click()
     await expect(settings.getByText('Ready to use.')).toBeVisible({ timeout: 60_000 })
     await expect(settings.getByText(/^24 of 24 right/)).toBeVisible()
-    await open(page, '/month/2026-10')
-    await expect(askLink(page)).toBeVisible()
+    await newChat(page)
+    await expect(page.getByText(/may be wrong/)).toHaveCount(0)
+  })
+
+  test('a model taken away during a conversation leaves it readable, and one added brings the box back', async ({ page, app, tolerate }) => {
+    tolerate(/\/messages$/, 409)
+    await app.loadDemo()
+    app.stub.chat.script = ({ question }) => ({ text: `Hello to ${question}` })
+    await newChat(page)
+    await say(page, 'one')
+    await expect(log(page).getByText('Hello to one')).toBeVisible()
+
+    // Somewhere else, such as another window: this one has not heard of it.
+    await app.api.put('/config/llm', { llm_provider: 'none' })
+    await say(page, 'two')
+    await expect(page.getByText(NO_MODEL, { exact: true }).first()).toBeVisible()
+    await expect(box(page)).toHaveCount(0)
+    await expect(log(page).getByText('Hello to one')).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Add a model' })).toBeInViewport({ ratio: 1 })
+    await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0)
+
+    await app.api.put('/config/llm', { llm_provider: 'ollama' })
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(box(page)).toBeVisible()
+    await log(page).getByRole('button', { name: 'Try again' }).last().click()
+    await expect(log(page).getByText('Hello to two')).toBeVisible()
   })
 
   test('a figure in an answer is the ledger\'s, and one the ledger does not hold is marked', async ({ page, app }) => {
@@ -394,7 +424,7 @@ test.describe('J14 Ask Solon', () => {
     await newChat(page)
     await say(page, 'Put my last Uber ride in Travel')
     await expect(change(page)).toBeVisible()
-    // As the server says it once the model has moved online.
+    // As the server says it once the model runs elsewhere.
     await page.route('**/api/chat/status', async (route) => {
       const response = await route.fetch()
       await route.fulfill({ response, json: { ...(await response.json()), hosted: true, host: 'example.com', consent_needed: true } })
@@ -621,9 +651,11 @@ test.describe('J14 Ask Solon', () => {
     await expect(log(page).getByText('All three are in Travel.')).toBeVisible()
   })
 
-  test('an online model is agreed to first and told no amount, and developer mode shows what it was sent', async ({ page, app }) => {
+  test('a cloud hosted model nobody has checked is agreed to first and told no amount, and developer mode shows what it was sent', async ({ page, app, tolerate }) => {
+    tolerate(/\/messages$/, 409)
+    // A local Ollama that runs the model elsewhere, under a name that does not say so.
     app.stub.chat.hosted = true
-    await ready(app)
+    await app.loadDemo()
     const spent = (await app.api.get('/transactions?limit=1000'))
     app.stub.requests.length = 0
     let food
@@ -633,15 +665,16 @@ test.describe('J14 Ask Solon', () => {
       return { text: `You spent ${food} on food in October.` }
     }
 
-    // Before agreement there is no box to type in, and nothing has gone to the model.
-    await page.goto('/#/ask')
+    // The question is not taken until it is agreed to, and waits where that is asked.
+    await newChat(page)
+    await say(page, 'How much did I spend on food in October?')
     const consent = page.getByRole('region', { name: 'Before your first question' })
     await expect(consent).toContainText('Solon will use')
-    await expect(consent.getByRole('switch', { name: 'Hide amounts from this online model' })).toBeChecked()
+    await expect(consent.getByRole('switch', { name: 'Hide amounts from this cloud hosted model' })).toBeChecked()
     await expect(box(page)).toHaveCount(0)
+    await expect(consent.getByRole('textbox', { name: 'Your question' })).toHaveValue('How much did I spend on food in October?')
     expect(app.stub.chatRequests(), 'sent before it was agreed to').toEqual([])
     await consent.getByRole('button', { name: 'Agree and continue' }).click()
-    await say(page, 'How much did I spend on food in October?')
 
     const words = log(page).getByText(/on food in October\.$/)
     await expect(words).toContainText('₹')
@@ -740,6 +773,8 @@ test.describe('J14 Ask Solon', () => {
     // The one last asked for.
     await expect(card(page)).toContainText('2 of 2')
     await expect(change(page)).toHaveCount(1)
+    // Passed by before its content has come, it has not been looked at.
+    await expect(change(page).getByRole('list', { name: 'What changes' })).toBeVisible()
     const all = page.getByRole('button', { name: 'Approve all 2' })
     await expect(all).toHaveCount(0)
     await card(page).getByRole('button', { name: 'Previous change' }).click()
@@ -798,37 +833,31 @@ test.describe('J14 Ask Solon', () => {
     })
   }
 
-  test('an update that asks for a new check keeps Ask Solon, with the check where the box was', async ({ page, app }) => {
-    await ready(app)
+  test('while the built-in model is checked, how far it is stands where the box was', async ({ page, app }) => {
+    await app.loadDemo()
     app.stub.chat.script = () => ({ text: 'Kept for later.' })
     await newChat(page)
     await say(page, 'Say something')
     await expect(log(page).getByText('Kept for later.')).toBeVisible()
+    await box(page).fill('Half a question')
 
-    // As the server will say it, until the check is asked for.
-    const reason = 'The check has changed with this update. Check this model again to use Solon.'
-    let checks = 0
+    // As the server says it of the built-in model, which the stub cannot stand for.
+    const wide = page.viewportSize().width >= 800
+    let checking = true
+    const reason = 'The built-in model is being checked. Try again when it finishes.'
     await page.route('**/api/chat/status', async (route) => {
       const response = await route.fetch()
-      const real = await response.json()
-      const asked = checks ? {} : { state: 'not_checked', reason }
-      await route.fulfill({ response, json: { ...real, ...asked, outdated: (asked.state ?? real.state) !== 'ready' } })
+      await route.fulfill({ response, json: { ...(await response.json()), ...(checking && { state: 'checking', can_answer: false, reason, progress: { done: 7, total: 24 } }) } })
     })
-    page.on('request', (request) => {
-      if (request.method() === 'POST' && request.url().endsWith('/api/chat/check')) checks += 1
-    })
-    await page.reload()
-    await expect(log(page).getByText('Kept for later.')).toBeVisible()
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await expect(page.getByText(reason)).toBeVisible()
+    await expect(page.getByText('7 of 24 questions')).toBeVisible()
+    if (wide) await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeFocused()
     await expect(box(page)).toHaveCount(0)
-    if (!narrow(page)) await expect(askLink(page)).toBeVisible()
-    expect(checks, 'the check started by itself').toBe(0)
-
-    app.stub.chat.script = exam
-    await page.getByRole('button', { name: 'Check this model' }).click()
-    await expect(box(page)).toBeVisible({ timeout: 60_000 })
-    expect(checks).toBe(1)
     await expect(log(page).getByText('Kept for later.')).toBeVisible()
+    checking = false
+    await expect(box(page)).toHaveValue('Half a question')
+    if (wide) await expect(box(page)).toBeFocused()
   })
 
   test('Try again at a finished answer keeps it until there is a whole new one', async ({ page, app }) => {

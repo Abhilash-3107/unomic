@@ -7,6 +7,7 @@ import { cx } from './ui/cx.js'
 import { count } from '../lib/plural.js'
 import { modelName } from '../lib/modelName.js'
 import { couldnt } from '../lib/errors.js'
+import { useChat } from '../contexts/ChatContext.jsx'
 import { useAnnotationJob } from '../contexts/AnnotationJobContext.jsx'
 
 // Plain words first: where the model runs. Which model it is, is a choice inside that.
@@ -102,6 +103,7 @@ function ChoiceCard({ name, checked, disabled = false, onChange, title, children
 // /api/local-llm; inference switches on via the provider radio above.
 function LocalAICard() {
   const toast = useToast()
+  const { refreshStatus: refreshSolon } = useChat()
   const [status, setStatus] = useState(null)
   const [job, setJob] = useState(null)
 
@@ -115,12 +117,12 @@ function LocalAICard() {
       try {
         const j = await api.get(`/annotations/jobs/${job.job_id ?? job.id}`)
         setJob({ ...j, job_id: j.id })
-        if (j.status === 'completed') { toast('Local model ready', 'success'); refresh() }
+        if (j.status === 'completed') { toast('Local model ready', 'success'); refresh(); refreshSolon() }
         if (j.status === 'failed') { toast("Couldn't finish the download. Use Resume download to try again.", 'error'); refresh() }
       } catch { /* transient poll error; keep trying */ }
     }, 1000)
     return () => clearInterval(t)
-  }, [job, toast])
+  }, [job, toast, refreshSolon])
 
   async function startDownload() {
     try {
@@ -140,6 +142,7 @@ function LocalAICard() {
       await api.delete('/local-llm/model')
       toast('Model removed', 'info')
       refresh()
+      refreshSolon()
     } catch (e) {
       toast(couldnt('remove', e), 'error')
     }
@@ -312,6 +315,7 @@ function MatchingCoverage({ health, reloadKey }) {
 // under Advanced.
 export default function ModelSettings() {
   const toast = useToast()
+  const { refreshStatus: refreshSolon } = useChat()
   const [cfg, setCfg] = useState(null)
   // The settings as stored, which the status sentence describes; `cfg` also
   // holds what is typed but not saved yet.
@@ -422,6 +426,7 @@ export default function ModelSettings() {
       setCfg({ ...updated, llm_api_key: '' })
       setSaved(updated)
       api.get('/health').then(setHealth).catch(() => {})
+      refreshSolon() // it may be open beside this page
       toast('AI settings saved', 'success')
       // Matching a different way means every transaction must be
       // matched again before matching works. Start it right away, in the

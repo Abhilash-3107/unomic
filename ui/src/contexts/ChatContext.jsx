@@ -2,11 +2,11 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { api, ApiError, apiStream } from '../lib/api.js'
 import { readEvents } from '../lib/chatStream.js'
 import { couldnt } from '../lib/errors.js'
-import { announceDecided } from '../lib/undone.js'
+import { announceDecided, useOnUndone } from '../lib/undone.js'
 import { useApprovals } from './ApprovalsContext.jsx'
 import { useToast } from './ToastContext.jsx'
 
-// Ask Solon: whether it can be used, its conversations, and the answers being written. It lives
+// Ask Solon: whether it can answer, its conversations, and the answers being written. It lives
 // above the router, so an answer goes on while the person moves between the side panel, the
 // full screen and other pages.
 
@@ -25,7 +25,7 @@ const browserMode = () => {
 const sendMode = () => (browserMode() === 'answer' ? 'answer' : 'ask')
 
 const NONE = {
-  status: null, statusError: null, ready: false, offered: false, outdated: false, onlyAnswers: false, refreshStatus: () => {}, saveStatus: () => {},
+  status: null, statusError: null, canAnswer: false, onlyAnswers: false, refreshStatus: () => {}, saveStatus: () => {},
   panelOpen: false, threads: new Map(), onScreen: null, cardMemory: new Map(),
 }
 const ChatContext = createContext(NONE)
@@ -184,7 +184,7 @@ export function ChatProvider({ children }) {
   }, [])
   const refreshStatus = useCallback(() => {
     const mine = ++latestStatus.current
-    api.get('/chat/status').then(
+    return api.get('/chat/status').then(
       answer => { if (mine === latestStatus.current && answer?.state) took(answer) },
       e => { if (mine === latestStatus.current) setStatusError(e) },
     )
@@ -203,6 +203,9 @@ export function ChatProvider({ children }) {
     return () => window.removeEventListener('focus', refreshStatus)
   }, [refreshStatus])
 
+  // A change just approved can be one of the model.
+  useOnUndone(refreshStatus)
+
   const checking = status?.state === 'checking'
   useEffect(() => {
     if (!checking) return undefined
@@ -210,8 +213,9 @@ export function ChatProvider({ children }) {
     return () => clearInterval(timer)
   }, [checking, refreshStatus])
 
-  const ready = status?.state === 'ready'
-  const outdated = !ready && Boolean(status?.outdated)
+  // Solon is always on the screens. Without this it is there to be read, and says why it
+  // takes no question where the message box would be.
+  const canAnswer = Boolean(status?.can_answer)
 
   // Only answers, as the app holds it.
   const [kept, setKept] = useState(browserMode)
@@ -232,21 +236,16 @@ export function ChatProvider({ children }) {
     await saveStatus({ only_answers: only })
     forgetKept()
   }, [saveStatus, forgetKept])
-  // Whether Solon is on the screens. After an update that asks for a new check it stays,
-  // to be read, with the check where the message box was.
-  const offered = ready || outdated
-  // Closed with the rest of chat, and not opened again by its coming back.
-  const unready = Boolean(status) && !offered
-  useEffect(() => { if (unready) setPanelOpen(false) }, [unready])
 
   const loadConversations = useCallback(() => {
     setConversationsError(null)
     api.get('/chat/conversations').then(
-      list => setConversations(Array.isArray(list) ? list : []),
+      // One with no title holds nothing: its first question was refused.
+      list => setConversations(Array.isArray(list) ? list.filter(c => c.title) : []),
       setConversationsError,
     )
   }, [])
-  useEffect(() => { if (offered) loadConversations() }, [offered, loadConversations])
+  useEffect(loadConversations, [loadConversations])
 
   const listed = useCallback((id, title) => {
     setConversations(list => [
@@ -319,6 +318,16 @@ export function ChatProvider({ children }) {
       put(id, keptAs(now, found))
     }
   }, [fetched, put])
+
+  // Refused because the model turned out to run elsewhere: the question was not taken, and
+  // waits where consent is asked for, as one does that is known to need it.
+  const heldForConsent = useCallback(id => {
+    const now = held.current.get(id)
+    if (!statusNow.current?.consent_needed || !now?.turn?.question || now.turn.stored || now.turn.running) return false
+    const at = now.messages.findLastIndex(m => m.role === 'user')
+    put(id, { ...now, messages: now.messages.filter((_, i) => i !== at), turn: null, waiting: now.turn.question })
+    return true
+  }, [put])
 
   const load = useCallback(async id => {
     update(id, () => ({ loaded: false, loadError: null }))
@@ -450,11 +459,11 @@ export function ChatProvider({ children }) {
     } catch (e) {
       if (signal.aborted) return
       if (e instanceof ApiError) {
-        // A refusal can mean the model is no longer ready, or consent is wanted again.
+        // A refusal can mean that no model is connected any more, or that consent is wanted.
         fail(e.message || "Couldn't get an answer.", e.status !== 404 && e.status !== 422)
         if (e.status === 409) {
-          refreshStatus()
-          refused(id, question)
+          await refreshStatus()
+          if (!heldForConsent(id)) refused(id, question)
         } else {
           reload(id)
         }
@@ -465,7 +474,7 @@ export function ChatProvider({ children }) {
     } finally {
       if (controllers.current.get(id) === controller) controllers.current.delete(id)
     }
-  }, [update, write, say, listed, refreshStatus, refreshApprovals, reload, refused, textOf])
+  }, [update, write, say, listed, refreshStatus, refreshApprovals, reload, refused, heldForConsent, textOf])
 
   // True when the message was taken. What else is in the box stays there.
   const send = useCallback((text, key = current.current) => {
@@ -473,8 +482,8 @@ export function ChatProvider({ children }) {
     const thread = held.current.get(key)
     if (!question || !thread) return false
     const rest = thread.input.trim() === question ? '' : thread.input
-    // While a new check is wanted, the words wait in the box.
-    if (thread.turn?.running || statusNow.current?.outdated) {
+    // Until Solon can answer, the words wait in the box.
+    if (thread.turn?.running || !statusNow.current?.can_answer) {
       update(key, () => ({ input: together(rest, question) }))
       return false
     }
@@ -495,7 +504,7 @@ export function ChatProvider({ children }) {
   // Goes on from a change approved here, while it is still the last thing said.
   const goOn = useCallback((key, id) => {
     const thread = held.current.get(key)
-    if (!thread || statusNow.current?.outdated || thread.turn?.running || thread.running || askedLast(thread) !== id) return false
+    if (!thread || !statusNow.current?.can_answer || thread.turn?.running || thread.running || askedLast(thread) !== id) return false
     update(key, () => ({ goOn: null, turn: starting(null, { after: id }) }))
     run(key, null, { after: id })
     return true
@@ -650,13 +659,13 @@ export function ChatProvider({ children }) {
 
   const value = useMemo(() => ({
     cardMemory: cardMemory.current,
-    status, statusError, ready, offered, outdated, refreshStatus, saveStatus, agree,
+    status, statusError, canAnswer, refreshStatus, saveStatus, agree,
     conversations, conversationsError, loadConversations,
     threads, currentKey, open, reload, newChat, send, stop, retry, goOn, decidedChange, suggest, setInput, setWaiting,
     notNow, remove, removeAll, onScreen, setOnScreen, subscribe, textOf, noteShown,
     onlyAnswers, setOnlyAnswers,
     panelOpen, panelAsked, openPanel, closePanel,
-  }), [status, statusError, ready, offered, outdated, refreshStatus, saveStatus, agree, conversations, conversationsError,
+  }), [status, statusError, canAnswer, refreshStatus, saveStatus, agree, conversations, conversationsError,
     loadConversations, threads, currentKey, open, reload, newChat, send, stop, retry, goOn, decidedChange, suggest, setInput,
     setWaiting, notNow, remove, removeAll, onScreen, panelOpen, panelAsked, openPanel, closePanel, subscribe, textOf, noteShown, onlyAnswers, setOnlyAnswers])
 

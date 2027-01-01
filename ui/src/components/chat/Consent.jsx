@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Button, Card, Switch } from '../ui'
 import { useChat } from '../../contexts/ChatContext.jsx'
 import { useToast } from '../../contexts/ToastContext.jsx'
@@ -14,6 +14,11 @@ export default function Consent({ threadKey, waiting, onNotNow }) {
   const titleId = useId()
   const switchId = useId()
   const questionId = useId()
+  const question = useRef(null)
+  // It took the place of the box the question was typed in.
+  useEffect(() => {
+    if (document.activeElement === document.body) question.current?.focus({ preventScroll: true })
+  }, [])
 
   async function save(action) {
     if (busy) return
@@ -38,6 +43,7 @@ export default function Consent({ threadKey, waiting, onNotNow }) {
         <div className="mt-3">
           <label htmlFor={questionId} className="text-sm text-muted">Your question</label>
           <textarea
+            ref={question}
             id={questionId}
             rows={2}
             maxLength={4000}
@@ -48,7 +54,7 @@ export default function Consent({ threadKey, waiting, onNotNow }) {
         </div>
       )}
       <div className="mt-3 flex items-center justify-between gap-4 border-y border-rule py-3">
-        <label htmlFor={switchId} className="text-sm text-ink">Hide amounts from this online model</label>
+        <label htmlFor={switchId} className="text-sm text-ink">Hide amounts from this cloud hosted model</label>
         <Switch
           id={switchId}
           checked={status.hide_amounts}

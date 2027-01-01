@@ -64,6 +64,7 @@ class Busy(Exception):
     """Why no turn starts now. The message is for the person."""
 
 
+BEING_CHECKED = "The built-in model is being checked. Try again when it finishes."
 _STOP_WAIT_S = 5.0  # for a stopped turn to end, before a new one is refused
 _GRACE_S = 0.25  # for the server to notice that the last request was closed
 # Whether the built-in model is being checked: set by check.py, which knows.
@@ -84,7 +85,7 @@ def _claim(turn: Turn) -> None:
     while True:
         with _lock:
             if local and checking_locally():
-                raise Busy("The built-in model is being checked. Try again when it finishes.")
+                raise Busy(BEING_CHECKED)
             other = _running.get(turn.conversation_id)
             why = "This conversation is still answering."
             if other is None and local:

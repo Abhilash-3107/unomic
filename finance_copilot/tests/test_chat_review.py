@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
+from chat_helpers import ndjson
 from test_chat_routes import (  # noqa: F401
     MARCH,
     SLOW,
@@ -142,16 +143,56 @@ def test_the_providers_error_text_is_not_logged(model, client, caplog):
     assert "Meera" not in caplog.text and "400" in caplog.text
 
 
-def test_a_local_name_that_now_runs_elsewhere_is_checked_again(model, client, monkeypatch):
+ELSEWHERE = {"body": {"capabilities": ["tools"], "remote_host": "https://ollama.com"}}
+
+
+@pytest.mark.parametrize("checked", [False, True])
+def test_a_local_name_that_runs_elsewhere_is_agreed_to_before_it_is_asked(model, client, monkeypatch, checked):
+    """Nothing says so until Ollama is asked, and no check has to have run."""
+    for key, value in (("llm_provider", "ollama"), ("ollama_url", model.url), ("ollama_model", "mine")):
+        monkeypatch.setattr(settings, key, value)
+    if checked:
+        passed()  # as it was while it ran here
+    before = client.get("/api/chat/status").json()
+    assert (before["hosted"], before["consent_needed"]) == (False, False)
+    conversation = new(client)
+    model.responses += [ELSEWHERE] * 2
+    for _ in range(2):
+        refused = post(client, conversation, {"text": "SECRET"})
+        assert (refused.status_code, refused.json()["detail"]) == (
+            409, "Agree to send your questions to ollama.com first.")
+    status = client.get("/api/chat/status").json()
+    assert (status["hosted"], status["host"], status["consent_needed"], status["hide_amounts"]) == (
+        True, "ollama.com", True, True)
+    # A result from when it ran here is not about what answers now.
+    assert (status["state"], status["check"]) == ("not_checked", None)
+    assert status["reason"] == (
+        "This model is now cloud hosted, so its earlier check no longer counts." if checked else None)
+    assert {path for path, _, _ in model.requests} == {"/api/show"}
+    assert "SECRET" not in json.dumps([r[1] for r in model.requests])
+
+    client.put("/api/chat/settings", json={"agree": True})
+    model.responses += [ELSEWHERE, {"lines": ndjson({"message": {"content": "Hi."}, "done": True})}]
+    assert post(client, conversation, {"text": "Agreed to"}).status_code == 200
+    assert "Agreed to" in json.dumps(model.requests[-1][1])
+
+    # Checked there, then moved back under the same name: that result does not count here.
+    passed(hosted_model=True)
+    model.responses += [{"body": {"capabilities": ["tools"]}}, {"lines": ndjson({"message": {"content": "Hi."}, "done": True})}]
+    assert post(client, conversation, {"text": "And now?"}).status_code == 200
+    status = client.get("/api/chat/status").json()
+    assert (status["hosted"], status["check"]) == (False, None)
+    assert status["reason"] == "This model now runs on this computer, so its earlier check no longer counts."
+
+
+def test_an_ollama_that_does_not_answer_is_not_taken_to_run_elsewhere(model, client, monkeypatch):
     for key, value in (("llm_provider", "ollama"), ("ollama_url", model.url), ("ollama_model", "mine")):
         monkeypatch.setattr(settings, key, value)
     passed()
-    conversation = new(client)
-    model.responses.append({"body": {"capabilities": ["tools"], "remote_host": "https://ollama.com"}})
-    refused = post(client, conversation, {"text": "SECRET"})
-    assert (refused.status_code, refused.json()["detail"]) == (409, "This model now runs elsewhere. Check it again.")
-    status = client.get("/api/chat/status").json()
-    assert status["state"] == "not_checked" and status["reason"] == "This model now runs elsewhere. Check it again."
+    before = client.get("/api/chat/status").json()
+    refused = post(client, new(client), {"text": "SECRET"})  # the server has no answer for it
+    assert (refused.status_code, refused.json()["detail"]) == (409, "The model could not be reached.")
+    assert client.get("/api/chat/status").json() == before and before["check"]["right"] == 24
     assert "SECRET" not in json.dumps([r[1] for r in model.requests])
 
 
@@ -262,7 +303,13 @@ def test_the_built_in_model_is_not_checked_while_it_answers_nor_the_reverse(mode
         assert refused.status_code == 409 and "answering" in refused.json()["detail"]
     finally:
         turn._release(answering)
+    conversation = new(client)
     monkeypatch.setattr(check, "_job", check._Job(here, check.Cancel()))
+    busy = "The built-in model is being checked. Try again when it finishes."
+    status = client.get("/api/chat/status").json()
+    assert (status["state"], status["can_answer"], status["reason"]) == ("checking", False, busy)
+    refused = post(client, conversation, {"text": "hi"})
+    assert (refused.status_code, refused.json()["detail"]) == (409, busy)
     with pytest.raises(turn.Busy, match="checked"):
         turn._claim(turn.Turn("b", "q", Local(), False))
 

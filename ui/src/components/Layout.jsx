@@ -25,7 +25,7 @@ export default function Layout() {
   const sideMenu = useSideMenu()
   const { refreshStatus } = useChat()
   // The model may have been changed on the screen just left. The question costs nothing.
-  useEffect(() => refreshStatus(), [pathname, refreshStatus])
+  useEffect(() => { refreshStatus() }, [pathname, refreshStatus])
 
   // The skip link is a hash link, and this app routes on the hash, so it must not
   // navigate: it only moves focus. The next Tab then starts inside the page.
