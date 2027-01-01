@@ -720,8 +720,7 @@ describe('Transactions panel keys', () => {
     await user.keyboard('{Escape}')
     expect(screen.getByText('As printed on the statement')).toBeInTheDocument()
     expect(tags).not.toHaveFocus()
-    // Leaving the field makes the typed text a tag, so nothing is thrown away.
-    expect(screen.getByRole('button', { name: 'Remove tag trip' })).toBeInTheDocument()
+    expect(tags).toHaveValue('trip')
     await user.keyboard('{Escape}')
     expect(screen.queryByText('As printed on the statement')).not.toBeInTheDocument()
   })

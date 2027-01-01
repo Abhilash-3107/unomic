@@ -908,7 +908,7 @@ describe('AnnotationPanel More section', () => {
     await user.click(more())
     expect(screen.getByRole('textbox', { name: 'Your note' })).toHaveValue('dinner with friends')
     expect(screen.getByText('trip')).toBeVisible()
-    expect(screen.getByText('half')).toBeVisible()
+    expect(screen.getByLabelText('Tags')).toHaveValue('half')
     expect(screen.getByLabelText('Add to group')).toHaveValue('Goa')
     expect(mockApi.put).not.toHaveBeenCalled()
   })
@@ -1037,27 +1037,56 @@ describe('AnnotationPanel pressing Update with words still unsaved', () => {
     await waitFor(() => expect(toasted()).toEqual([['Note saved for Swiggy', 'success', ['n1']]]))
   })
 
-  it('makes a tag of half typed text when the field is left', async () => {
+  it.each([
+    ['moving on', user => user.tab()],
+    ['Escape', user => user.keyboard('{Escape}')],
+  ])('leaves half typed text in the Tags field on %s', async (_, leave) => {
     const user = userEvent.setup()
     renderPanel({ annotation: ANN })
     await act(async () => {})
     await user.click(more())
     await user.type(screen.getByLabelText('Tags'), 'trip')
-    await user.tab()
-    expect(screen.getByRole('button', { name: 'Remove tag trip' })).toBeVisible()
-    expect(screen.getByLabelText('Tags')).toHaveValue('')
+    await leave(user)
+    expect(screen.getByLabelText('Tags')).toHaveValue('trip')
+    expect(screen.queryByRole('button', { name: 'Remove tag trip' })).not.toBeInTheDocument()
   })
 
   it('saves half typed text as a tag on Update, even from an unchanged guess', async () => {
     const user = userEvent.setup()
     const onConfirm = vi.fn()
-    renderPanel({ txn: { ...TXN, guess: true }, annotation: guessed, onConfirm })
+    renderPanel({ txn: { ...TXN, guess: true }, annotation: { ...guessed, tags: ['home'] }, onConfirm })
+    await act(async () => {})
+    await user.click(more())
+    await user.type(screen.getByLabelText('Tags'), ' trip ')
+    expect(screen.queryByRole('button', { name: "Yes, that's right" })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+    await waitFor(() => expect(mockApi.patch).toHaveBeenCalledWith('/annotations/7', expect.objectContaining({ tags: ['home', 'trip'] })))
+    expect(onConfirm).not.toHaveBeenCalled()
+  })
+
+  it('does not save a half typed tag twice', async () => {
+    const user = userEvent.setup()
+    renderPanel({ annotation: { ...ANN, tags: ['trip'] } })
     await act(async () => {})
     await user.click(more())
     await user.type(screen.getByLabelText('Tags'), 'trip')
     await user.click(screen.getByRole('button', { name: 'Update' }))
-    await waitFor(() => expect(mockApi.patch).toHaveBeenCalledWith('/annotations/7', expect.objectContaining({ tags: ['trip'] })))
-    expect(onConfirm).not.toHaveBeenCalled()
+    await waitFor(() => expect(mockApi.patch).toHaveBeenCalledWith('/annotations/5', expect.objectContaining({ tags: ['trip'] })))
+  })
+
+  it('counts half typed text in More, and shows it before closing over it', async () => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    renderPanel({ txn: { ...TXN, note: null }, annotation: ANN, onClose })
+    await act(async () => {})
+    await user.click(more())
+    await user.type(screen.getByLabelText('Tags'), 'trip')
+    await user.click(more())
+    expect(more()).toHaveAccessibleName('More 1 tag')
+    await user.keyboard('{Escape}')
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Tags')).toHaveFocus()
+    expect(screen.getByLabelText('Tags')).toHaveValue('trip')
   })
 
   it.each([

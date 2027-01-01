@@ -16,7 +16,7 @@ import { Button, Drawer, Field, Input, InlineError, Pill, IconButton } from './u
 import { couldnt } from '../lib/errors.js'
 import { noteLabel } from './PayeeHeading.jsx'
 import { WAITING_WORDS, categoryText } from './CategoryPill.jsx'
-import { capCharacters, shortName, renamedWords } from '../lib/text.js'
+import { capCharacters, shortName, renamedWords, withTag } from '../lib/text.js'
 import { useMonthStates } from '../contexts/MonthStatesContext.jsx'
 import { closedMessage, monthOf } from '../lib/months.js'
 import { labelOf } from '../lib/categoryOptions.js'
@@ -365,7 +365,8 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
   const noting = noteDraft !== null
   const [noteSaving, setNoteSaving] = useState(false)
   const noteInput = useRef(null)
-  // Text in the Tags field that is not a tag yet.
+  // Text in the Tags field that is not a tag yet. It stays in the field (making a tag of it
+  // on leaving would move whatever is being clicked) and Update takes it along.
   const [pendingTag, setPendingTag] = useState('')
   const renameButton = useRef(null)
   const noteButton = useRef(null)
@@ -466,6 +467,8 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
     }
   }
 
+  const tagsToSave = withTag(form.tags, pendingTag)
+
   async function handleSave() {
     if (!form.category) {
       toast('Category is required', 'error')
@@ -479,7 +482,7 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
       const payload = {
         category:    form.category,
         subcategory: form.subcategory || null,
-        tags:        form.tags,
+        tags:        tagsToSave,
       }
       let saved
       if (annotation?.id) {
@@ -539,7 +542,7 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
     ? (Array.isArray(annotation.tags) ? annotation.tags : annotation.tags.split(',').filter(Boolean))
     : []
   // Once something is changed the answer is the form's, saved as any other.
-  const tagsDirty = form.tags.join(',') !== savedTags.join(',')
+  const tagsDirty = tagsToSave.join(',') !== savedTags.join(',')
   const unchanged = guess && form.category === annotation.category
     && (form.subcategory || '') === (annotation.subcategory || '') && !tagsDirty && !pendingTag.trim()
 
@@ -575,7 +578,7 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
 
   const holds = [
     noteDirty ? 'unsaved note' : txn.note && noteLabel(txn) === 'Your note' && 'note',
-    form.tags.length > 0 && count(form.tags.length, 'tag'),
+    tagsToSave.length > 0 && count(tagsToSave.length, 'tag'),
     groupCount > 0 && count(groupCount, 'group'),
     txn.transfer && 'paired transfer',
   ].filter(Boolean).join(', ')
@@ -718,7 +721,7 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
                 <fieldset disabled={locked} className="m-0 min-w-0 border-0 p-0">
                   <div className="grid gap-1.5">
                     <span className="text-sm font-medium text-ink">Tags</span>
-                    <TagInput tags={form.tags} onChange={tags => setForm(f => ({ ...f, tags }))} aria-label="Tags" commitOnBlur onPending={setPendingTag} />
+                    <TagInput tags={form.tags} onChange={tags => setForm(f => ({ ...f, tags }))} aria-label="Tags" onPending={setPendingTag} />
                   </div>
                 </fieldset>
                 {/* Outside a locked fieldset: the groups stay readable, only adding and removing are off. */}

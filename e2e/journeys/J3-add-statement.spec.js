@@ -570,6 +570,9 @@ test.describe('J3 a transfer between your own accounts', () => {
     const panel = page.getByRole('dialog').filter({ hasText: 'As printed on the statement' })
     await openDetails(page)
     await expect(panel.getByText('Paired with the transaction on 15 Oct in Axis ··1234. Not counted as spending or income.')).toBeVisible()
+    // Half a tag, long enough to wrap if it became a chip: leaving the field must move nothing,
+    // or the first click below lands beside what it was aimed at.
+    await panel.getByRole('textbox', { name: 'Tags' }).fill('a longer tag text that wraps onto another line of the box')
     await panel.getByRole('button', { name: 'Unpair' }).click()
     await expect(panel.getByRole('button', { name: 'Unpair' })).toHaveCount(0)
     // The button went with the pair: the keyboard stays in the panel, on something in sight.

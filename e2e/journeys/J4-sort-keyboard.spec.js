@@ -1014,8 +1014,7 @@ test.describe('J4 the keyboard outside Check', () => {
     await page.keyboard.type('weekend')
     await page.keyboard.press('Escape')
     await expect(page.getByText('As printed on the statement')).toBeVisible()
-    // Leaving the field makes the typed text a tag, so nothing is thrown away.
-    await expect(page.getByRole('button', { name: 'Remove tag weekend' })).toBeVisible()
+    await expect(tags).toHaveValue('weekend')
     await page.keyboard.press('Escape')
     await expect(page.getByText('As printed on the statement')).toHaveCount(0)
   })
