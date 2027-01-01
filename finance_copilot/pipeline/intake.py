@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sqlite3
+import stat
 import tempfile
 from pathlib import Path
 
@@ -18,6 +20,29 @@ logger = logging.getLogger(__name__)
 # Bank statements are a few MB at most; refuse anything larger so a bad or hostile
 # file can't exhaust memory (it is buffered to read it).
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+
+# The copy of a PDF made for reading it, in the data folder.
+_COPY_PREFIX = "statement-being-read-"
+# mkstemp's own eight characters, after that prefix or after "tmp", which it was before.
+_COPY = re.compile(rf"({_COPY_PREFIX}|tmp)[a-z0-9_]{{8}}\.pdf")
+
+
+def remove_left_copies() -> None:
+    """Remove the copies of statements that a killed server left behind. Only at startup,
+    under the data folder's lock: no other copy of the app is reading one."""
+    for path in Path(settings.db_path).parent.glob("*.pdf"):
+        found = _COPY.fullmatch(path.name)
+        if not found:
+            continue
+        try:
+            # "tmp" says little about whose file it is; ours were readable by the owner alone.
+            # (Windows has no such mark, so an old one stays there.)
+            if found[1] == "tmp" and stat.S_IMODE(path.lstat().st_mode) != 0o600:
+                continue
+            path.unlink()
+        except OSError:
+            logger.warning("could not remove %s, left by a killed upload", path.name, exc_info=True)
 
 
 def public(statement: dict) -> dict:
@@ -36,7 +61,7 @@ def ingest_pdf_bytes(contents: bytes, password: str | None, conn: sqlite3.Connec
     data_dir.mkdir(parents=True, exist_ok=True)
     # mkstemp creates the file 0600 by default; write via its fd so the bytes
     # never touch a wider-permissioned path.
-    fd, tmp_path = tempfile.mkstemp(suffix=".pdf", dir=data_dir)
+    fd, tmp_path = tempfile.mkstemp(prefix=_COPY_PREFIX, suffix=".pdf", dir=data_dir)
     try:
         with os.fdopen(fd, "wb") as tmp:
             tmp.write(contents)
