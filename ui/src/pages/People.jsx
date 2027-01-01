@@ -64,7 +64,7 @@ export default function People({ view = 'people' }) {
       />
       <ViewSwitch />
       {groups
-        ? <Groups onSubtitle={setSubtitle} onAdd={() => setAdding(view)} {...form} />
+        ? <Groups onSubtitle={setSubtitle} {...form} />
         : <PeopleList onSubtitle={setSubtitle} {...form} />}
     </Page>
   )
@@ -223,7 +223,8 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
   const somethingOwed = owed > 0 || owing > 0
   const total = data?.length
   useEffect(() => {
-    onSubtitle?.(total == null ? null : count(total, 'person', 'people'))
+    // An empty list says so itself.
+    onSubtitle?.(total ? count(total, 'person', 'people') : null)
   }, [total, onSubtitle])
   const setPeople = update => setData(prev => update(prev ?? []))
 
@@ -237,12 +238,13 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
       setNewName('')
       setNewUpi('')
       setNewRel('')
+      setSearch('')
       onCloseAdd()
       reload()
       say(`Added ${shortName(made?.name ?? newName.trim())}`, made?.change_id)
     } catch (e) {
       // Shown in the dialog beside the fields that caused it, e.g. a duplicate.
-      setCreateError(e.message)
+      setCreateError(e.status && e.status < 500 ? e.message : couldnt('add them', e))
     } finally {
       setCreating(false)
     }
@@ -347,8 +349,8 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
           {somethingOwed && (
             <>
               <div className="mb-4 flex flex-wrap gap-x-10 gap-y-3">
-                <Total label="You are owed" value={owed} />
-                <Total label="You owe" value={owing} />
+                {owed > 0 && <Total label="You are owed" value={owed} />}
+                {owing > 0 && <Total label="You owe" value={owing} />}
               </div>
               <p className="mb-3 text-sm text-muted">Balances count the transactions you put in groups, all time.</p>
             </>
@@ -409,7 +411,9 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
   }
 
   // Closed, the add dialog keeps what was typed and forgets the refusal.
+  // Not while it saves: the answer would then close, and empty, whatever form had been opened since.
   function closeAdd() {
+    if (creating) return
     setCreateError('')
     onCloseAdd()
   }
@@ -428,7 +432,7 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
         onClose={closeAdd}
         footer={(
           <>
-            <Button onClick={closeAdd}>Cancel</Button>
+            <Button onClick={closeAdd} disabled={creating}>Cancel</Button>
             <Button type="submit" form="add-person" variant="primary" icon={Plus} loading={creating} disabled={!newName.trim()}>
               {creating ? 'Adding…' : 'Add person'}
             </Button>

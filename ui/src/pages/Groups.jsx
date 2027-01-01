@@ -13,9 +13,9 @@ import { shortName } from '../lib/text.js'
 import { SEARCH_FROM } from '../lib/listSearch.js'
 
 // The Groups view of People: the group cards, searchable once there are many, and the form
-// for a new one, opened from the page's header or the empty list. A link with ?group=<id>
+// for a new one, opened from the page's header. A link with ?group=<id>
 // (from a person's balance) opens that group's card and brings it into view.
-export default function Groups({ onSubtitle, addOpen, onAdd, onCloseAdd, addButton }) {
+export default function Groups({ onSubtitle, addOpen, onCloseAdd, addButton }) {
   const location = useLocation()
   const [params] = useSearchParams()
   const openId = params.get('group')
@@ -41,32 +41,50 @@ export default function Groups({ onSubtitle, addOpen, onAdd, onCloseAdd, addButt
   const listed = data != null
   const total = data?.length
   useEffect(() => {
-    onSubtitle?.(total == null ? null : count(total, 'group'))
+    // An empty list says so itself.
+    onSubtitle?.(total ? count(total, 'group') : null)
   }, [total, onSubtitle])
+  // A linked group is shown whatever was being searched for, then brought into view.
+  const [linked, setLinked] = useState(null)
   useEffect(() => {
-    if (listed && openId) listRef.current?.querySelector(`[data-group-id="${CSS.escape(openId)}"]`)?.scrollIntoView({ block: 'nearest' })
+    if (!listed || !openId) return
+    setSearch('')
+    setLinked({ id: openId })
   }, [listed, openId, location.key])
-
-  // Where focus goes once the form that made a group has closed, or a deleted group has left:
-  // the button it was opened from may be gone with the empty list, and the card with its group.
-  const focusAdd = useRef(false)
-  const focusAfterDelete = useRef(null)
-  const formOpen = useRef(addOpen)
-  formOpen.current = addOpen
   useEffect(() => {
-    if (focusAdd.current && !addOpen) {
-      focusAdd.current = false
-      addButton.current?.focus()
+    if (linked) listRef.current?.querySelector(`[data-group-id="${CSS.escape(linked.id)}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [linked])
+
+  // Where focus goes once a deleted group has left, its card with it.
+  const focusAfterDelete = useRef(null)
+  const searchRef = useRef(null)
+  // A card to hold focus, once a new name has cleared the search that would have hidden it.
+  const focusRenamed = useRef(null)
+  const card = id => [...(listRef.current?.querySelectorAll('[data-group-id]') ?? [])].find(el => el.dataset.groupId === id)
+  useEffect(() => {
+    if (focusRenamed.current) {
+      card(focusRenamed.current)?.querySelector('[aria-label^="Edit "]')?.focus()
+      focusRenamed.current = null
     }
     const target = focusAfterDelete.current
     if (!target || groups.some(g => g.id === target.gone)) return
     focusAfterDelete.current = null
-    const next = [...(listRef.current?.querySelectorAll('[data-group-id]') ?? [])].find(el => el.dataset.groupId === target.next)
-    ;(next?.querySelector('button') ?? addButton.current)?.focus()
+    ;(card(target.next)?.querySelector('button') ?? searchRef.current ?? addButton.current)?.focus()
   })
 
-  // Closed, the form keeps what was typed and forgets the refusal.
+  function merge(updated) {
+    const before = groups.find(g => g.id === updated.id)
+    if (before && !matches({ ...before, ...updated })) {
+      setSearch('')
+      focusRenamed.current = updated.id
+    }
+    setData(gs => (gs ?? []).map(x => (x.id === updated.id ? { ...x, ...updated } : x)))
+  }
+
+  // Closed, the form keeps what was typed and forgets the refusal. Not while it saves: the
+  // answer would then close, and empty, whatever form had been opened since.
   function closeAdd() {
+    if (creating) return
     setCreateError('')
     onCloseAdd()
   }
@@ -80,13 +98,12 @@ export default function Groups({ onSubtitle, addOpen, onAdd, onCloseAdd, addButt
       const made = await api.post('/groups', { name: newName.trim() })
       setNewName('')
       setSearch('')
-      focusAdd.current = formOpen.current
       onCloseAdd()
       reload()
       say(`Created "${shortName(newName.trim())}"`, made?.change_id)
     } catch (e) {
       // Shown in the form beside the field that caused it, e.g. a name that already exists.
-      setCreateError(e.message)
+      setCreateError(e.status && e.status < 500 ? e.message : couldnt('create it', e))
     } finally {
       setCreating(false)
     }
@@ -112,6 +129,7 @@ export default function Groups({ onSubtitle, addOpen, onAdd, onCloseAdd, addButt
     <>
       {searchable && (
         <SearchInput
+          ref={searchRef}
           value={search}
           onChange={e => setSearch(e.target.value)}
           onClear={() => setSearch('')}
@@ -130,7 +148,6 @@ export default function Groups({ onSubtitle, addOpen, onAdd, onCloseAdd, addButt
         <EmptyState
           title="No groups yet"
           description="Create a group to organise related transactions: trips, shared expenses, recurring splits."
-          action={<Button icon={Plus} onClick={onAdd}>New group</Button>}
         />
       ) : (
         <div ref={listRef} className="flex flex-col gap-3">
@@ -141,7 +158,7 @@ export default function Groups({ onSubtitle, addOpen, onAdd, onCloseAdd, addButt
                 group={g}
                 defaultOpen={g.id === openId}
                 onDelete={g => { setDeleteError(''); setDeleteTarget(g) }}
-                onUpdate={updated => setData(gs => (gs ?? []).map(x => (x.id === updated.id ? { ...x, ...updated } : x)))}
+                onUpdate={merge}
               />
             </div>
           ))}
@@ -154,7 +171,7 @@ export default function Groups({ onSubtitle, addOpen, onAdd, onCloseAdd, addButt
         onClose={closeAdd}
         footer={(
           <>
-            <Button onClick={closeAdd}>Cancel</Button>
+            <Button onClick={closeAdd} disabled={creating}>Cancel</Button>
             <Button type="submit" form="new-group" variant="primary" icon={Plus} loading={creating} disabled={!newName.trim()}>
               {creating ? 'Creating…' : 'Create group'}
             </Button>

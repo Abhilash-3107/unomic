@@ -13,6 +13,7 @@ vi.mock('../contexts/ToastContext.jsx', () => ({
 
 import { PrivacyProvider } from '../contexts/PrivacyContext.jsx'
 import { MemoryRouter } from '../test/router.jsx'
+import { useNavigate } from 'react-router-dom'
 import People from './People.jsx'
 
 const GROUPS = [
@@ -83,23 +84,91 @@ describe('Groups', () => {
     expect(within(dialog).getByRole('button', { name: 'Create group' })).toBeEnabled()
   })
 
-  it('offers the same button when there is no group, and focus lands on the header one after creating', async () => {
+  it('says an empty list once: the button is in the header, and no count line stands over it', async () => {
     let list = []
     mockApi.get.mockImplementation(() => Promise.resolve(list))
     mockApi.post.mockImplementation(() => { list = GROUPS; return Promise.resolve({ ...GROUPS[0] }) })
     renderGroups()
     await screen.findByText('No groups yet')
-    const [header, inEmpty] = screen.getAllByRole('button', { name: 'New group' })
-    expect(header).toBeInTheDocument()
-    inEmpty.focus()
-    fireEvent.click(inEmpty)
-    const dialog = screen.getByRole('dialog', { name: 'New group' })
+    expect(screen.getAllByRole('button', { name: 'New group' })).toHaveLength(1)
+    expect(screen.queryByText('0 groups')).not.toBeInTheDocument()
+    const dialog = openNew()
     fireEvent.change(nameIn(dialog), { target: { value: 'Goa Trip' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create group' }))
     await screen.findByText('Goa Trip')
     expect(mockApi.post).toHaveBeenCalledWith('/groups', { name: 'Goa Trip' })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(newGroup()).toHaveFocus()
+  })
+
+  it('does not close while a save runs', async () => {
+    let done
+    mockApi.post.mockReturnValue(new Promise(resolve => { done = resolve }))
+    renderGroups()
+    await screen.findByText('Goa Trip')
+    const dialog = openNew()
+    fireEvent.change(nameIn(dialog), { target: { value: 'Pune' } })
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Create group' })) })
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(nameIn(dialog), { key: 'Escape' })
+    expect(screen.getByRole('dialog', { name: 'New group' })).toBeInTheDocument()
+    await act(async () => { done({ id: 'g9' }) })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('words a failed connection in its own way', async () => {
+    mockApi.post.mockRejectedValue(new TypeError('Failed to fetch'))
+    renderGroups()
+    await screen.findByText('Goa Trip')
+    const dialog = openNew()
+    fireEvent.change(nameIn(dialog), { target: { value: 'Pune' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create group' }))
+    expect((await within(dialog).findByRole('alert')).textContent).toBe("Couldn't create it. Unomic isn't answering.")
+  })
+
+  it('clears a search that a renamed group no longer matches, and keeps focus on its card', async () => {
+    mockApi.get.mockResolvedValue(EIGHT)
+    mockApi.patch.mockResolvedValue({ ...GROUPS[0], name: 'Hampi' })
+    renderGroups()
+    const box = await screen.findByRole('searchbox', { name: 'Search groups' })
+    fireEvent.change(box, { target: { value: 'goa' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Goa Trip' }))
+    fireEvent.change(screen.getByLabelText('Group name'), { target: { value: 'Hampi' } })
+    await act(async () => { fireEvent.keyDown(screen.getByLabelText('Group name'), { key: 'Enter' }) })
+    expect(box).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Edit Hampi' })).toHaveFocus()
+  })
+
+  it('clears the search for a group opened by its address', async () => {
+    mockApi.get.mockImplementation(path => Promise.resolve(path === '/groups' ? EIGHT : path === '/people' ? [] : { ...GROUPS[0], members: [] }))
+    // jsdom does not scroll: what matters is that the card is on screen when it is brought into view.
+    const seen = []
+    Element.prototype.scrollIntoView = function () { seen.push(this.closest('[hidden]') === null) }
+    let go
+    const Go = () => { go = useNavigate(); return null }
+    render(<PrivacyProvider><MemoryRouter><Go /><People view="groups" /></MemoryRouter></PrivacyProvider>)
+    const box = await screen.findByRole('searchbox', { name: 'Search groups' })
+    fireEvent.change(box, { target: { value: 'filler' } })
+    expect(screen.queryByRole('button', { name: /Goa Trip/ })).not.toBeInTheDocument()
+    await act(async () => { go('/people/groups?group=g1') })
+    expect(box).toHaveValue('')
+    expect(await screen.findByRole('button', { name: 'Collapse Goa Trip' })).toBeInTheDocument()
+    expect(seen).toEqual([true])
+    delete Element.prototype.scrollIntoView
+  })
+
+  it('puts focus on the search box when the only group found is deleted', async () => {
+    let list = [...EIGHT, group('g9', 'Extra')]
+    mockApi.get.mockImplementation(() => Promise.resolve(list))
+    mockApi.delete.mockImplementation(() => { list = list.filter(g => g.id !== 'g1'); return Promise.resolve(null) })
+    renderGroups()
+    const box = await screen.findByRole('searchbox', { name: 'Search groups' })
+    fireEvent.change(box, { target: { value: 'goa' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Delete group Goa Trip' }))
+    const confirm = within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' })
+    await act(async () => { fireEvent.click(confirm) })
+    await waitFor(() => expect(box).toHaveFocus())
   })
 
   it('shows a search box from eight groups, which finds by name', async () => {
@@ -128,7 +197,7 @@ describe('Groups', () => {
     await remove('Goa Trip')
     await waitFor(() => expect(screen.getByRole('button', { name: 'Expand Pune' })).toHaveFocus())
     await remove('Pune')
-    await waitFor(() => expect(screen.getAllByRole('button', { name: 'New group' })[0]).toHaveFocus())
+    await waitFor(() => expect(newGroup()).toHaveFocus())
   })
 
   it('merges an edited group into the list', async () => {

@@ -234,7 +234,8 @@ describe('People', () => {
     mockApi.get.mockResolvedValue([{ ...PEOPLE[1], balance: -300 }])
     act(() => announceUndone({ ids: ['c1'], transactions: [] }))
     expect(await screen.findByRole('heading', { name: 'You owe' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'You are owed' })).toBeInTheDocument()
+    // Only the side that is not zero is said.
+    expect(screen.queryByRole('heading', { name: 'You are owed' })).not.toBeInTheDocument()
     expect(screen.getByText(/Balances count/)).toBeInTheDocument()
     mockApi.get.mockResolvedValue([PEOPLE[1]])
     act(() => announceUndone({ ids: ['c2'], transactions: [] }))
@@ -393,6 +394,61 @@ describe('People', () => {
     expect(screen.queryByText('Add a person')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Add person/i }))
     expect(screen.getByText('Add a person')).toBeInTheDocument()
+  })
+})
+
+describe('People says things once and loses nothing', () => {
+  const add = async name => {
+    fireEvent.click(screen.getByRole('button', { name: 'Add person' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add a person' })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Name' }), { target: { value: name } })
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Add person' })) })
+  }
+
+  it('has no count line over an empty list', async () => {
+    mockApi.get.mockResolvedValue([])
+    renderPeople()
+    expect(await screen.findByText('No people yet')).toBeInTheDocument()
+    expect(screen.queryByText('0 people')).not.toBeInTheDocument()
+  })
+
+  it('shows every person again once one is added during a search', async () => {
+    const many = [...PEOPLE, ...filler(6)]
+    mockApi.get.mockResolvedValue(many)
+    mockApi.post.mockResolvedValue({ id: 'new', name: 'Ravi' })
+    renderPeople()
+    const box = await screen.findByRole('searchbox', { name: 'Search people' })
+    fireEvent.change(box, { target: { value: 'meena' } })
+    await add('Ravi')
+    expect(box).toHaveValue('')
+  })
+
+  it('does not close while a save runs', async () => {
+    mockApi.get.mockResolvedValue(PEOPLE)
+    let done
+    mockApi.post.mockReturnValue(new Promise(resolve => { done = resolve }))
+    renderPeople()
+    await screen.findByText('Meena')
+    await add('Ravi')
+    const dialog = screen.getByRole('dialog', { name: 'Add a person' })
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    fireEvent.keyDown(within(dialog).getByRole('textbox', { name: 'Name' }), { key: 'Escape' })
+    expect(screen.getByRole('dialog', { name: 'Add a person' })).toBeInTheDocument()
+    await act(async () => { done({ id: 'new', name: 'Ravi' }) })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['a failed connection', new TypeError('Failed to fetch'), "Couldn't add them. Unomic isn't answering."],
+    ['a server fault', Object.assign(new Error('Internal Server Error'), { status: 500 }), "Couldn't add them."],
+  ])('words %s in its own way', async (_, error, words) => {
+    mockApi.get.mockResolvedValue(PEOPLE)
+    mockApi.post.mockRejectedValue(error)
+    renderPeople()
+    await screen.findByText('Meena')
+    await add('Ravi')
+    expect(screen.getByRole('alert').textContent).toBe(words)
   })
 })
 
