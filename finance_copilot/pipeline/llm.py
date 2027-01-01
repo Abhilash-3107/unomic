@@ -120,11 +120,13 @@ def _post_chat(
     per-transaction handling.
     """
 
+    key = _key_in(headers)
+
     def _log_retry(state: RetryCallState) -> None:
         logger.warning(
             "%s | txn=%s  attempt=%d/%d  transient=%s  retrying in %.1fs",
             log_prefix, txn_id, state.attempt_number, settings.llm_max_attempts,
-            state.outcome.exception() if state.outcome else None,
+            hide_key(str(state.outcome.exception()), key) if state.outcome else None,
             state.upcoming_sleep,
         )
 
@@ -160,7 +162,7 @@ def _post_chat(
         response = retrying(_send)
     except httpx.HTTPStatusError as e:
         status = e.response.status_code
-        detail = _error_detail(e.response)
+        detail = _error_detail(e.response, key)
         if status in _REQUEST_REJECTED_STATUS:
             raise LLMRequestRejected(f"provider rejected this request (HTTP {status}{detail})") from e
         tries = retrying.statistics.get("attempt_number", 1)
@@ -186,7 +188,11 @@ def _post_chat(
         # (bad URL, redirect loop): none of it is about this transaction.
         tries = retrying.statistics.get("attempt_number", 1)
         after = f" after {tries} attempt(s)" if _is_transient(e) else ""
-        raise LLMUnavailableError(f"can't reach the provider{after}: {type(e).__name__}: {e}") from e
+        said = str(e)
+        hidden = hide_key(said, key)
+        # A cause is printed with the error, so one that names the key is left out.
+        raise LLMUnavailableError(f"can't reach the provider{after}: {type(e).__name__}: {hidden}") \
+            from (e if hidden == said else None)
     return response.json()
 
 
@@ -301,8 +307,23 @@ def _learn_refused_setting(url: str, payload: dict, response: httpx.Response, lo
     return True
 
 
-def _error_detail(response: httpx.Response) -> str:
-    """': <message>' from an Ollama/OpenAI error body, for a readable error; '' if none."""
+def hide_key(text: str, key: str) -> str:
+    """`text` from a service or the library that calls it, without the API key. An error is
+    logged, stored with its job and shown, and some services repeat the key in theirs."""
+    key = key.strip()
+    # A short one is the stand-in a local server asks for ("ollama"), and its letters are
+    # ordinary words.
+    return text.replace(key, "[key]") if len(key) >= 8 else text
+
+
+def _key_in(headers: dict) -> str:
+    """The key a request carried, which may have changed in the settings since."""
+    return headers.get("x-api-key") or headers.get("Authorization", "").removeprefix("Bearer ")
+
+
+def _error_detail(response: httpx.Response, key: str) -> str:
+    """': <message>' from an Ollama/OpenAI error body, for a readable error; '' if none. The
+    key is taken out before the message is cut short."""
     try:
         body = response.json()
     except ValueError:
@@ -310,7 +331,7 @@ def _error_detail(response: httpx.Response) -> str:
     err = body.get("error") if isinstance(body, dict) else None
     if isinstance(err, dict):
         err = err.get("message")
-    return f": {str(err)[:200]}" if err else ""
+    return f": {hide_key(str(err), key)[:200]}" if err else ""
 
 
 def insecure_key_transport() -> bool:
@@ -797,7 +818,8 @@ def _call_llm(
         except (KeyError, IndexError) as e:
             # The provider answered with an unexpected shape (no message/choices).
             raw = content or (json.dumps(data)[:500] if data is not None else "")
-            logger.warning("%s | txn=%s  attempt=%d  bad_shape=%r  raw=%s", log_prefix, txn_id, attempt, e, raw)
+            logger.warning("%s | txn=%s  attempt=%d  bad_shape=%r  raw=%s", log_prefix, txn_id, attempt, e,
+                           hide_key(raw, _key_in(headers)))
         except json.JSONDecodeError as e:
             logger.warning("%s | txn=%s  attempt=%d  json_error=%s  raw=%s", log_prefix, txn_id, attempt, e, content)
         except ValidationError as e:

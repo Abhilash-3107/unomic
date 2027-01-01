@@ -72,12 +72,6 @@ def bearer(key: str) -> dict:
     return {"Authorization": f"Bearer {key}"}
 
 
-def _hide(text: str, key: str) -> str:
-    # A short one is the stand-in a local server asks for ("ollama"), and its letters are
-    # ordinary words.
-    return text.replace(key, "[key]") if len(key) >= 8 else text
-
-
 def sendable(value):
     """Without half characters ("\\ud800"), which no later request could carry."""
     return json.loads(json.dumps(value, ensure_ascii=False).encode("utf-8", "replace"))
@@ -196,20 +190,8 @@ def usage(prompt, completion, cached=None, reasoning=None) -> Usage:
     return Usage(prompt, completion, part(cached, prompt), part(reasoning, completion))
 
 
-def _error_detail(response: httpx.Response, key: str) -> str:
-    """llm._error_detail, with the key taken out before the message is cut short."""
-    try:
-        body = response.json()
-    except ValueError:
-        return ""
-    error = body.get("error") if isinstance(body, dict) else None
-    if isinstance(error, dict):
-        error = error.get("message")
-    return f": {_hide(str(error), key)[:200]}" if error else ""
-
-
 def _refusal(response: httpx.Response, attempts: int, key: str) -> Exception:
-    status, detail = response.status_code, _error_detail(response, key)
+    status, detail = response.status_code, llm._error_detail(response, key)
     if status in llm._REQUEST_REJECTED_STATUS:
         return llm.LLMRequestRejected(f"provider rejected this request (HTTP {status}{detail})")
     if status == 429:
@@ -342,7 +324,7 @@ def stream_lines(
                 raise llm.LLMUnavailableError(f"the answer was cut off: {type(e).__name__}") from e
             if not llm._is_transient(e) or attempts >= settings.llm_max_attempts:
                 raise llm.LLMUnavailableError(
-                    f"can't reach the provider: {type(e).__name__}: {_hide(str(e), key)}") from e
+                    f"can't reach the provider: {type(e).__name__}: {llm.hide_key(str(e), key)}") from e
         if wait is None:
             wait = llm._backoff(_Attempt(attempts))
         if time.monotonic() + wait >= deadline:
@@ -382,4 +364,4 @@ def stream_error(chunk: dict, headers: dict | None = None) -> None:
     if error:
         message = error.get("message") if isinstance(error, dict) else error
         key = (headers or {}).get("Authorization", "").removeprefix("Bearer ")
-        raise llm.LLMRequestRejected(f"provider stopped with an error: {_hide(str(message), key)[:200]}")
+        raise llm.LLMRequestRejected(f"provider stopped with an error: {llm.hide_key(str(message), key)[:200]}")
