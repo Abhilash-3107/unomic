@@ -23,6 +23,7 @@ from finance_copilot.pipeline.ingest import (
     DuplicateStatementError,
     NothingNewError,
     OverlapNeedsConfirmation,
+    PasswordRequiredError,
 )
 from finance_copilot.pipeline.intake import MAX_UPLOAD_BYTES, ingest_pdf_bytes, landed, public
 from finance_copilot.pipeline.spreadsheet_ingest import NeedsAnswer, ingest_spreadsheet
@@ -84,7 +85,9 @@ def _still_there(conn: sqlite3.Connection, statement_id: str) -> bool:
 @router.post("/upload")
 def upload_statement(
     file: UploadFile,
-    # Form body, not query param - query strings end up in server access logs.
+    # Opens this one file and is kept nowhere, which test_locked_pdf.py checks. Form body,
+    # not query param: query strings end up in server access logs. No length limit either,
+    # as the refusal of a value repeats it.
     password: Annotated[str | None, Form()] = None,
     # A spreadsheet's answers to the one question it may ask: which column is which
     # (JSON {role: column}), and which account (an existing one, or a name for a
@@ -104,7 +107,7 @@ def upload_statement(
     The statement is sorted without being asked: a job for it is queued here, on
     the server, so an upload by script gets the same treatment as one from the page.
     A spreadsheet the app cannot place gets a 422 with {"needs": [...]} and what the
-    form shows; it stores nothing.
+    form shows; it stores nothing. A locked PDF asks the same way, with "password".
     """
     # Sample data is never mixed with a real statement: its fake rent and
     # salary would sit in every total.
@@ -134,6 +137,8 @@ def upload_statement(
             return JSONResponse(status_code=422, content=asked.body)
         except OverlapNeedsConfirmation as held:
             return JSONResponse(status_code=422, content=_held_body(held, conn))
+        except PasswordRequiredError as locked:
+            return JSONResponse(status_code=422, content={"detail": str(locked), "needs": ["password"]})
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
