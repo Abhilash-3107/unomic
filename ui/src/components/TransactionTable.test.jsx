@@ -129,6 +129,14 @@ describe('TransactionTable rows waiting on a pair', () => {
     expect(within(row).queryByText('Investments › Mutual Funds')).not.toBeInTheDocument()
   })
 
+  it('says the reason the server gives instead, when there is one', () => {
+    const own = { ...WAITING[0], waiting_reason: 'This looks like your own name' }
+    render(<PrivacyProvider><Component transactions={[own]} annotationMap={annotationMap} onSelect={() => {}} /></PrivacyProvider>)
+    const row = screen.getByText('Abhi B').closest('tr, li')
+    expect(within(row).getByText('This looks like your own name')).toBeInTheDocument()
+    expect(within(row).queryByText(/between your accounts/)).not.toBeInTheDocument()
+  })
+
   it('shows no source or confidence of its own: the guess is not an answer', () => {
     renderWaiting()
     const row = screen.getByText('Abhi B').closest('tr, li')

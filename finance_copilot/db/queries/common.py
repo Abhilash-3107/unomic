@@ -52,12 +52,19 @@ def is_unknown(category: str | None, subcategory: str | None) -> bool:
 # A guess that the payee is the user, by name alone (people.is_own_name). Under the half
 # that Check calls fairly sure, so it is never confirmed along with others unread.
 OWN_NAME_CONFIDENCE = 0.45
+OWN_NAME_REASON = "This looks like your own name"
 
 
 def own_name_guess_sql(alias: str = "a") -> str:
     """SQL predicate: the label of `alias` is that guess, and nobody has answered it."""
     return (f"({alias}.category = 'Self Transfers' AND {alias}.source = 'rule' "
             f"AND {alias}.confidence <= {OWN_NAME_CONFIDENCE})")
+
+
+def waiting_reason_sql(alias: str = "a") -> str:
+    """SQL expression: why a held-back guess (waiting_on_pair_sql) waits, in words, when it
+    is not a possible pair."""
+    return f"(CASE WHEN {own_name_guess_sql(alias)} THEN '{OWN_NAME_REASON}' END)"
 
 
 def waiting_on_pair_sql(alias: str = "a", txn: str = "t") -> str:

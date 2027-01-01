@@ -22,7 +22,7 @@ from collections import Counter
 from datetime import date
 
 from finance_copilot.config import settings
-from finance_copilot.db.queries.common import OWN_NAME_CONFIDENCE, UNCATEGORIZED
+from finance_copilot.db.queries.common import OWN_NAME_CONFIDENCE, OWN_NAME_REASON, UNCATEGORIZED
 from finance_copilot.db.queries.embeddings import find_similar, stored_embeddings
 from finance_copilot.db.queries.transfers import SELF_CATEGORY, SELF_SUBCATEGORY
 from finance_copilot.parsers.description import parse_description
@@ -96,9 +96,6 @@ def _history_reason(times: int, payee: str) -> str:
 
 def _similar_reason(payee: str) -> str:
     return f"Similar to {payee}, which you categorised this way"
-
-
-OWN_NAME_REASON = "This looks like your own name"
 
 
 def _by_own_name(item: dict) -> bool:
