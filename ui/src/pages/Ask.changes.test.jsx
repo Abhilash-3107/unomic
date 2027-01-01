@@ -26,7 +26,7 @@ beforeEach(() => {
   vi.spyOn(performance, 'now').mockImplementation(() => clock)
   localStorage.clear()
 })
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); delete window.matchMedia })
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); delete window.matchMedia })
 
 const change = (id, more) => ({
   id, status: 'pending', origin: 'chat', actor: 'Assistant', conversation_id: 'c1', tier: 'change',
@@ -903,6 +903,10 @@ describe('several changes', () => {
   })
 
   describe('that read the same', () => {
+    beforeEach(() => {
+      // Dates of this year are written without it, whatever the year the tests run in.
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-25T10:00:00Z') })
+    })
     const NAME = 'Put a transaction to Uber in Travel'
     const ride = (date, amount) => ({ summary: NAME, request: NAME, rows: [{ transaction_id: `t-${date}-${amount}`, name: 'Uber', date, amount, direction: 'debit', facts: [], together: [] }] })
     const rides = async more => {
