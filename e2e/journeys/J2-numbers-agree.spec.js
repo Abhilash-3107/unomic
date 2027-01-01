@@ -243,8 +243,17 @@ test.describe('J2 numbers agree over a year on Money Map', () => {
     await page.goBack()
     await expect(page.getByRole('region', { name: 'An average month' })).toBeVisible()
 
-    await findings.filter({ hasText: 'repeats every month' }).click()
-    await expect(page.getByRole('region', { name: 'Repeats every month' })).toBeInViewport()
+    const repeating = findings.filter({ hasText: 'repeats every month' })
+    await repeating.click()
+    const repeats = page.getByRole('region', { name: 'Repeats every month' })
+    await expect(repeats).toBeInViewport()
+    // The finding's figure is the charges the list it opens holds.
+    const charges = []
+    for (const row of await repeats.locator('[data-part="spending"] [data-row="repeat"]').filter({ visible: true }).all()) {
+      charges.push(rupeeFigures(await row.innerText()).at(-1))
+    }
+    expect(charges.length, 'charges listed').toBeGreaterThanOrEqual(3)
+    expect(sum(charges)).toBe(firstRupees(await repeating.innerText()))
   })
 
   test('a finding takes the focus to its evidence', async ({ page }) => {
