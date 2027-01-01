@@ -24,12 +24,13 @@ class PersonCreate(BaseModel):
 @router.post("", status_code=201)
 def create(body: PersonCreate, conn: sqlite3.Connection = Depends(get_db)):
     """Add a person. `updated` is how many transactions already there were categorised
-    because of it: part of the change, so undoing it takes them back too."""
+    because of it: part of the change, so undoing it takes them back too. `consequence` is
+    a sentence for the screen when that changes what counts as spending or income."""
     out, change_id = apply_now(conn, "add_person", body.model_dump())
     person = still_there(get_person(conn, out.person_id), "Person")
     return {
         **{key: person[key] for key in ("id", "name", "upi", "relationship")},
-        "change_id": change_id, "updated": out.updated,
+        "change_id": change_id, "updated": out.updated, "consequence": out.consequence,
     }
 
 
@@ -59,10 +60,11 @@ class PersonUpdate(BaseModel):
 
 @router.patch("/{person_id}")
 def update(person_id: str, body: PersonUpdate, conn: sqlite3.Connection = Depends(get_db)):
-    """Change a person. `updated` as in create."""
+    """Change a person. `updated` and `consequence` as in create."""
     out, change_id = apply_now(conn, "update_person", {"person_id": person_id, **body.model_dump(exclude_unset=True)})
     return {
         **still_there(get_person(conn, person_id), "Person"), "change_id": change_id, "updated": out.updated,
+        "consequence": out.consequence,
     }
 
 

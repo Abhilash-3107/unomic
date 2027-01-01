@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from finance_copilot.config import settings
+from finance_copilot.parsers.bank_identity import is_bank_word
 from finance_copilot.parsers.description import (
     SHAPE_UNRECOGNIZED,
     channel_of,
@@ -206,11 +207,36 @@ def _printed_line(raw_description: str | None) -> tuple[bool, str | None]:
     return False, " ".join(words) if _names_someone(words) else None
 
 
+_BETWEEN_PARTS = re.compile(r"[/|:,;*-]")
+
+
+def is_way_of_paying(word: str) -> bool:
+    return word.upper().strip(".") in _WAY_OF_PAYING
+
+
+def line_parts(raw_description: str | None) -> list[list[str]]:
+    """The words of each part of a line with no payee key, in order, for the parts that
+    name someone: a bank prints who it is with, the banks and a note between marks. Dates
+    and references are left out, a part about a bank too, and there is none for cash or a
+    cheque."""
+    raw = raw_description or ""
+    if _CASH_OR_CHEQUE.search(raw):
+        return []
+    parts = ([w for w in part.split() if sum(c.isdigit() for c in w) < 3]
+             for part in _BETWEEN_PARTS.split(_DATES.sub(" ", raw)))
+    return [words for words in parts if _names_someone(words) and not any(map(is_bank_word, words))]
+
+
 def name_in_line(raw_description: str | None) -> str | None:
-    """Who a line with no payee key names, as printed, without the words about the way of
-    paying; None for cash, a cheque or a line that names nobody."""
-    _, line = _printed_line(raw_description)
-    return " ".join(w for w in (line or "").split() if w.upper().strip(".") not in _WAY_OF_PAYING) or None
+    """Who a line with no payee key is with, as printed: the first it names, without the
+    words about the way of paying around it. None when it names nobody."""
+    for words in line_parts(raw_description):
+        while is_way_of_paying(words[0]):
+            words = words[1:]
+        while is_way_of_paying(words[-1]):
+            words = words[:-1]
+        return " ".join(words)
+    return None
 
 
 def _merchant_name(merchant: str | None) -> str | None:

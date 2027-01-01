@@ -66,6 +66,12 @@ _TABLE_HEADING_RE = re.compile(
 )
 
 
+def is_bank_word(word: str) -> bool:
+    """Whether a word of a transaction's line is a bank and no one's name: BANK itself, a
+    bank known by one word, or the four letters a bank's branch codes begin with."""
+    return word.lower() in _BANK_NAMES or word.upper() in _IFSC_PREFIXES or word.upper() == "BANK"
+
+
 def header_above_table(page_text: str) -> str | None:
     """The text above the transaction table, or None when no table heading is found
     (then the header cannot be told from the payments)."""

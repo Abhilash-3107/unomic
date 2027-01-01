@@ -12,7 +12,11 @@ from finance_copilot import changes
 from finance_copilot.actions import ActionError
 from finance_copilot.config import settings
 from finance_copilot.db.connection import get_connection, get_migrated_db
+from finance_copilot.db.queries import people
 from finance_copilot.db.queries.people import matched_transaction_ids, person_token_matches
+from finance_copilot.models.annotation import AnnotationCreate, ReasoningTrace
+from finance_copilot.pipeline import annotate
+from finance_copilot.pipeline.annotate import auto_annotate
 
 
 def _pay(conn, tid, payee, *, day="2026-10-05", direction="debit", vpa=None, amount=250.0, note="UPI", raw=None):
@@ -284,12 +288,69 @@ def test_a_request_goes_stale_when_a_transaction_was_answered_meanwhile(app):
     assert conn.execute("SELECT COUNT(*) FROM people").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("again", ["deleted", "cleared", "older release"])
+def test_what_a_person_gave_earlier_follows_even_when_nobody_in_the_list_would_give_it_now(app, again):
+    client, conn = app
+    _pay(conn, "p", "TARINI KULKARNI")
+    conn.commit()
+    first = _post(client, name="Tarini", upi="tarini kulk", relationship="self")
+    assert _labels(conn)["p"][0] == "Self Transfers"
+    if again == "deleted":
+        client.delete(f"/api/people/{first['id']}")
+        now = _post(client, name="Tarini K", upi="tarini kulk", relationship="friend")
+    elif again == "cleared":
+        _patch(client, first, upi=None, relationship="friend")
+        now = _patch(client, first, upi="tarini")
+    else:  # a release that changed the person and nothing else
+        conn.execute("UPDATE people SET relationship = 'colleague'")
+        conn.commit()
+        now = _patch(client, first, relationship="friend")
+    assert now["updated"] == 1
+    assert _labels(conn)["p"] == ("Transfers", "Peer Transfer", "rule")
+
+
+@pytest.mark.parametrize("line", [
+    "NEFT-N123450001234-TARINI KULKARNI-RENT", "IMPS/123450001234/TARINI KULKARNI", "RTGS TARINI KULKARNI"])
+def test_a_bank_transfer_already_there_follows_the_person(app, line):
+    client, conn = app
+    _pay(conn, "p", None, raw=line)
+    _pay(conn, "shop", None, raw="NEFT SWIGGY TARINI KULKARNI")
+    conn.commit()
+    auto_annotate(conn)
+    assert _labels(conn)["p"] == ("Transfers", "Peer Transfer", "rule")
+    shop = _labels(conn)["shop"]
+    assert shop[0] == "Food & Dining"
+    made = _post(client, name="Tarini", upi="tarini kulk", relationship="sister")
+    assert made["updated"] == 1
+    assert _labels(conn) == {"p": ("Transfers", "Family", "rule"), "shop": shop}
+
+
+def test_the_change_says_when_the_month_no_longer_counts_it(app):
+    client, conn = app
+    for n in range(3):
+        _pay(conn, f"p{n}", "TARINI KULKARNI")
+        _label(conn, f"p{n}", "Shopping")
+    conn.commit()
+    friend = _post(client, name="Tarini", upi="tarini", relationship="friend")
+    assert friend["updated"] == 3 and friend["consequence"] is None
+    asked = changes.propose_or_apply(
+        conn, "update_person", {"person_id": friend["id"], "relationship": "self"}, actor="chat")
+    told = "These 3 transactions will no longer count as spending or income."
+    assert client.get(f"/api/changes/{asked.change_id}").json()["consequence"] == told
+    assert _patch(client, friend, relationship="self")["consequence"] == told
+    assert _patch(client, friend, relationship="friend")["consequence"] == (
+        "These 3 transactions will count as spending or income again.")
+    _pay(conn, "one", "OMKAR DESHPANDE")
+    conn.commit()
+    assert _post(client, name="Me", upi="omkar", relationship="self")["consequence"] == (
+        "This transaction will no longer count as spending or income.")
+
+
 # --- while a job runs ------------------------------------------------------------------
 
 
 def test_a_person_added_while_the_model_is_asked_is_not_overwritten(app, monkeypatch):
     """The job read People before the person was there and answers after."""
-    from finance_copilot.pipeline import annotate
     from finance_copilot.pipeline.llm import AnnotationResponse
 
     client, conn = app
@@ -327,6 +388,69 @@ def test_a_person_added_while_the_model_is_asked_is_not_overwritten(app, monkeyp
         worker.join(20)
     assert not failed and made["updated"] == 1
     assert _labels(conn) == {"p": ("Transfers", "Family", "rule"), "q": ("Shopping", None, "llm")}
+
+
+def _elsewhere(name, data):
+    """Make a change as another request would, on a connection of its own."""
+    other = get_connection(settings.db_path)
+    try:
+        return changes.apply_now(other, name, data)[0]
+    finally:
+        other.close()
+
+
+def test_deciding_again_does_not_overwrite_a_person_added_meanwhile(app, monkeypatch):
+    client, conn = app
+    _pay(conn, "p", "TARINI KULKARNI")
+    _label(conn, "p", "Shopping", "llm", 0.5)
+    conn.commit()
+    decide = annotate.rule_annotation
+
+    def slow(own, txn, *args, **kwargs):
+        if own is conn:  # the person arrives after this one was decided
+            _elsewhere("add_person", {"name": "Tarini", "upi": "tarini", "relationship": "sister"})
+            return (AnnotationCreate(transaction_id=txn["id"], category="Travel", confidence=0.95, source="learned_rule"),
+                    ReasoningTrace(stage="learned_rule", final_confidence=0.95))
+        return decide(own, txn, *args, **kwargs)
+
+    monkeypatch.setattr(annotate, "rule_annotation", slow)
+    assert annotate.reevaluate_machine_labels(conn, ["p"], reason="rescore") == []
+    assert _labels(conn) == {"p": ("Transfers", "Family", "rule")}
+
+
+def test_a_job_hears_of_a_person_deleted_while_it_runs(app, monkeypatch):
+    client, conn = app
+    monkeypatch.setattr(settings, "llm_provider", "none")
+    monkeypatch.setattr(settings, "embedding_provider", "none")
+    for n in range(25):
+        _pay(conn, f"p{n:02}", "TARINI KULKARNI")
+    conn.commit()
+    conn.execute("INSERT INTO people (id, name, upi, relationship) VALUES ('t', 'Tarini', 'tarini', 'self')")
+    conn.commit()
+    seen = []
+
+    def progress(done, total):
+        if not seen:
+            _elsewhere("delete_person", {"person_id": "t"})  # refused if the job still held the lock
+        seen.append(done)
+
+    auto_annotate(conn, progress_cb=progress)
+    assert 0 < len(_labels(conn)) < 25
+    assert seen[-1] == 25
+
+
+def test_the_numbers_of_a_person_ask_about_each_payee_once(app, monkeypatch):
+    client, conn = app
+    for n in range(30):
+        _pay(conn, f"p{n}", "TARINI KULKARNI" if n % 2 else "OMKAR DESHPANDE")
+    _pay(conn, "line", None, raw="NEFT-TARINI KULKARNI")
+    conn.commit()
+    _post(client, name="Tarini", upi="tarini kulk")
+    asked = []
+    real = people.person_token_matches
+    monkeypatch.setattr(people, "person_token_matches", lambda *a: asked.append(a) or real(*a))
+    [stats] = people.people_transaction_stats(conn).values()
+    assert stats["matched"] == 16 and len(asked) == 3
 
 
 # --- who a transaction is with ---------------------------------------------------------
@@ -385,6 +509,21 @@ def test_a_bank_transfer_line_still_suggests_someone(app):
     found = _suggest(client, "a")
     assert found["name"] == "Tarini Kulkarni"
     assert matched_transaction_ids(conn, found["match"]) == ["a"] and found["matches"] == 1
+
+
+@pytest.mark.parametrize("line, name, match", [
+    ("NEFT-N123450001234-TARINI KULKARNI-RENT", "Tarini Kulkarni", "tarini kulkarni"),
+    ("IMPS/123450001234/TARINI KULKARNI/Flat Rent", "Tarini Kulkarni", "tarini kulkarni"),
+    ("IMPS-TARINI-RENT SHARE", "Tarini", "tarini"),
+    ("NEFT-HDFC-TARINI KULKARNI-RENT", "Tarini Kulkarni", "tarini kulkarni"),
+    ("NEFT DR-HDFC BANK-TO MS TARINI KULKARNI", "Tarini Kulkarni", "tarini kulkarni"),
+])
+def test_the_suggested_match_holds_no_note_and_no_bank(app, line, name, match):
+    client, conn = app
+    _pay(conn, "a", None, raw=line)
+    conn.commit()
+    found = _suggest(client, "a")
+    assert (found["name"], found["match"], found["matches"]) == (name, match, 1)
 
 
 def test_a_line_that_names_nobody_suggests_nothing(app):

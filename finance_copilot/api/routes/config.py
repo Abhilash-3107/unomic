@@ -6,8 +6,10 @@ import sqlite3
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from finance_copilot.actions.registry import clean_text
 from finance_copilot.api.deps import get_db
 from finance_copilot.config import settings
+from finance_copilot.db.connection import write_transaction
 from finance_copilot.db.queries.app_settings import (
     get_confidence_threshold,
     get_dev_mode,
@@ -20,6 +22,7 @@ from finance_copilot.db.queries.app_settings import (
     set_you,
 )
 from finance_copilot.model_config import choice_problem, origin
+from finance_copilot.pipeline.annotate import apply_own_name
 
 router = APIRouter()
 
@@ -74,10 +77,17 @@ def read_you(conn: sqlite3.Connection = Depends(get_db)):
 
 @router.put("/you")
 def update_you(body: You, conn: sqlite3.Connection = Depends(get_db)):
-    """Keep the user's name. A field that is left out stays; an empty one is cleared."""
-    set_you(conn, name=body.name, bank_name=body.bank_name)
-    conn.commit()
-    return get_you(conn)
+    """Keep the user's name. A field that is left out stays; an empty one is cleared. A new
+    `bank_name` is looked for once in what waits to be checked: `updated` is how many
+    transactions that changed."""
+    given = {field: clean_text(value, None, mask=False)
+             for field, value in body.model_dump(exclude_none=True).items()}
+    with write_transaction(conn):
+        before = get_you(conn)
+        set_you(conn, **given)
+        you = get_you(conn)
+        updated = len(apply_own_name(conn)) if you["bank_name"] != before["bank_name"] else 0
+    return {**you, "updated": updated}
 
 
 class LlmConfigPatch(BaseModel):

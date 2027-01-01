@@ -4,6 +4,9 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
+from collections.abc import Callable, Iterator
+from functools import lru_cache
 
 import ulid
 
@@ -174,7 +177,7 @@ def person_token_matches(
         if vpa:
             return vpa == token
         return token in desc
-    words = token.split()
+    words, in_line = _of_token(token)
     if not words:
         return False
     if counterparty_key:
@@ -183,7 +186,32 @@ def person_token_matches(
             all(printed.startswith(word) for printed, word in zip(name[i:], words, strict=False))
             for i in range(len(name) - len(words) + 1)
         )
-    return re.search(r"\b" + r"\w*[\W_]+".join(map(re.escape, words)), desc) is not None
+    return in_line(desc) is not None
+
+
+@lru_cache(maxsize=1000)
+def _of_token(token: str) -> tuple[list[str], Callable]:
+    """A name token's words, and the search for them in a line."""
+    words = token.split()
+    return words, re.compile(r"\b" + r"\w*[\W_]+".join(map(re.escape, words))).search
+
+
+def _matched(token: str, prepared: list[tuple]) -> Iterator[sqlite3.Row]:
+    """The rows one match finds, of (row, its line in small letters, its VPA). A name is
+    asked about once for each payee, however many transactions the payee has."""
+    by_payee: dict[str, bool] = {}
+    for row, desc, vpa in prepared:
+        key = row["counterparty_key"]
+        if not key or "@" in token:
+            found = person_token_matches(token, vpa, key, desc)
+        elif (found := by_payee.get(key)) is None:
+            found = by_payee[key] = person_token_matches(token, vpa, key, desc)
+        if found:
+            yield row
+
+
+def _prepared(rows: list[sqlite3.Row]) -> list[tuple]:
+    return [(r, (r["raw_description"] or "").lower(), _txn_vpa(r["upi_meta"])) for r in rows]
 
 
 def _txn_vpa(upi_meta) -> str | None:
@@ -196,18 +224,30 @@ def _txn_vpa(upi_meta) -> str | None:
         return None
 
 
-# Printed before a name, and no part of it.
-_TITLES = frozenset({"mr", "mrs", "ms", "miss", "dr", "shri", "sri", "smt"})
+# Printed before a name, and no part of it. "Sri" is a first name too, so it is one only
+# when a whole name follows.
+_TITLES = frozenset({"mr", "mrs", "ms", "miss", "dr", "shri", "smt"})
+_TITLE_OR_NAME = "sri"
 # How much of a word the bank cut short has to be left for the name to be recognised.
 _CUT_LETTERS = 3
+# A part of a line this short may be a bank's or a branch's code: it names nobody for sure.
+_CODE_LETTERS = 5
+
+
+def _without_title(words: list[str]) -> list[str]:
+    while words:
+        first = words[0].strip(".").casefold()
+        if first not in _TITLES and not (first == _TITLE_OR_NAME and len(words) > 2):
+            break
+        words = words[1:]
+    return words
 
 
 def _name_words(name: str | None) -> list[str]:
-    """The words of a name in small letters, without dots and a title in front."""
-    words = (name or "").casefold().replace(".", " ").split()
-    while words and words[0] in _TITLES:
-        words = words[1:]
-    return words
+    """The words of a name in small letters, without accents, dots, hyphens and a title
+    in front."""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", name or "") if not unicodedata.combining(c))
+    return _without_title(re.sub("[.-]", " ", plain.casefold()).split())
 
 
 def is_own_name(bank_name: str | None, payee: str | None) -> bool:
@@ -226,6 +266,26 @@ def is_own_name(bank_name: str | None, payee: str | None) -> bool:
     return len(told) >= 2 and told[-1] >= _CUT_LETTERS and len(printed[-1]) > 1
 
 
+def own_name_in_line(bank_name: str | None, raw_description: str | None) -> bool:
+    """is_own_name for a line with no payee key. The user's name has to be the first the
+    line gives: one that follows another name is only who received the money."""
+    from finance_copilot.db.queries.payee import is_way_of_paying, line_parts
+
+    if not bank_name:
+        return False
+    for words in line_parts(raw_description):
+        # "TO", "TRANSFER" and the like in front are no part of it, unless it begins so.
+        while True:
+            if is_own_name(bank_name, " ".join(words)):
+                return True
+            if not is_way_of_paying(words[0]):
+                break
+            words = words[1:]
+        if sum(len(word) for word in words) > _CODE_LETTERS:
+            return False
+    return False
+
+
 def _tidy(words: list[str]) -> str:
     """Words as a name is written. One the bank printed in mixed letters stays as it is."""
     return " ".join(w.capitalize() if w.isupper() or w.islower() else w for w in words)
@@ -242,9 +302,7 @@ def _named_in(row: dict) -> tuple[str, str]:
         # Only the letters of an address can be a name.
         words = re.findall(r"[^\W\d_]{2,}", printed.split("@")[0])
         return _tidy(words), vpa or printed.lower()
-    words = printed.split()
-    while words and words[0].strip(".").casefold() in _TITLES:
-        words = words[1:]
+    words = _without_title(printed.split())
     match = " ".join(words).lower()
     # One word is many people's name, so their address says it better.
     if vpa and len(words) < 2:
@@ -292,12 +350,7 @@ def matched_transaction_ids(conn: sqlite3.Connection, token: str) -> list[str]:
     rows = conn.execute(
         "SELECT id, raw_description, counterparty_key, upi_meta FROM transactions"
     ).fetchall()
-    matched = []
-    for r in rows:
-        desc = (r["raw_description"] or "").lower()
-        if person_token_matches(token, _txn_vpa(r["upi_meta"]), r["counterparty_key"], desc):
-            matched.append(r["id"])
-    return matched
+    return [r["id"] for r in _matched(token, _prepared(rows))]
 
 
 def people_transaction_stats(conn: sqlite3.Connection) -> dict[str, dict]:
@@ -309,8 +362,7 @@ def people_transaction_stats(conn: sqlite3.Connection) -> dict[str, dict]:
     token matches nothing, get zeroes.
     """
     people = list_people(conn)
-    # One scan of transactions, matched against every token, so the whole page is
-    # O(people x txns) in Python but a single DB round-trip.
+    # One scan of transactions, matched against every token: a single DB round-trip.
     rows = conn.execute(
         """
         SELECT t.id, t.raw_description, t.counterparty_key, t.upi_meta,
@@ -318,22 +370,15 @@ def people_transaction_stats(conn: sqlite3.Connection) -> dict[str, dict]:
         FROM transactions t
         """
     ).fetchall()
-    prepared = [
-        (r, (r["raw_description"] or "").lower(), _txn_vpa(r["upi_meta"]))
-        for r in rows
-    ]
+    prepared = _prepared(rows)
     stats: dict[str, dict] = {}
     for p in people:
         token = (p.get("upi") or "").strip().lower()
         acc = {"matched": 0, "sent": 0.0, "received": 0.0}
         if token:
-            for r, desc, vpa in prepared:
-                if person_token_matches(token, vpa, r["counterparty_key"], desc):
-                    acc["matched"] += 1
-                    if r["debit_credit"] == "debit":
-                        acc["sent"] += r["amount"]
-                    else:
-                        acc["received"] += r["amount"]
+            for r in _matched(token, prepared):
+                acc["matched"] += 1
+                acc["sent" if r["debit_credit"] == "debit" else "received"] += r["amount"]
         acc["sent"] = round(acc["sent"], 2)
         acc["received"] = round(acc["received"], 2)
         stats[p["id"]] = acc

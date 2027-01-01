@@ -93,7 +93,7 @@ def set_you(conn: sqlite3.Connection, *, name: str | None = None, bank_name: str
     Caller commits."""
     for field, value in (("name", name), ("bank_name", bank_name)):
         if value is not None:
-            _set(conn, _YOU_KEYS[field], " ".join(value.split()))
+            _set(conn, _YOU_KEYS[field], value)
 
 
 def get_llm_config(conn: sqlite3.Connection, include_secret: bool = False) -> dict:

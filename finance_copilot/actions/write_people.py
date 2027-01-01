@@ -47,10 +47,15 @@ def _person(conn: sqlite3.Connection, person_id: str) -> dict:
     return person
 
 
-def _categorise(conn: sqlite3.Connection, before: dict | None, person_id: str) -> int:
+def _categorise(conn: sqlite3.Connection, before: dict | None, person_id: str, change) -> _Saved:
     from finance_copilot.pipeline.annotate import apply_person
 
-    return len(apply_person(conn, before, _person(conn, person_id)))
+    found = apply_person(conn, before, _person(conn, person_id))
+    change.consequence = " ".join(
+        f"{'This transaction' if n == 1 else f'These {n} transactions'} will {what}."
+        for n, what in ((found.left_out, "no longer count as spending or income"),
+                        (found.counted, "count as spending or income again")) if n)
+    return _Saved(person_id=person_id, updated=found.updated, consequence=change.consequence or None)
 
 
 def _with(updated: int) -> str:
@@ -64,6 +69,7 @@ class _Person(BaseModel):
 
 class _Saved(_Person):
     updated: int = Field(0, description="How many transactions already there were categorised because of it")
+    consequence: str | None = Field(None, description="What that does to the figures, when it changes them")
 
 
 @action(name="add_person", effect="write", summary="Add a person; guesses on their transactions follow",
@@ -80,9 +86,9 @@ class AddPerson:
     def apply(conn, inp, change) -> _Saved:
         name, upi = _clean(conn, inp.name, inp.upi)
         person = create_person(conn, name, upi, inp.relationship or None)
-        updated = _categorise(conn, None, person["id"])
-        change.summary = f"Added {in_summary(name)} to People{_with(updated)}"
-        return _Saved(person_id=person["id"], updated=updated)
+        saved = _categorise(conn, None, person["id"], change)
+        change.summary = f"Added {in_summary(name)} to People{_with(saved.updated)}"
+        return saved
 
 
 @action(name="update_person", effect="write", summary="Change a person; guesses on their transactions follow",
@@ -113,13 +119,13 @@ class UpdatePerson:
         )
         relationship = (inp.relationship or None) if "relationship" in sent else current["relationship"]
         update_person(conn, inp.person_id, name, upi, relationship)
-        updated = _categorise(conn, current, inp.person_id)
+        saved = _categorise(conn, current, inp.person_id, change)
         was = current["name"]
         if name != was:
-            change.summary = f"Renamed {in_summary(was)} to {in_summary(name)}{_with(updated)}"
+            change.summary = f"Renamed {in_summary(was)} to {in_summary(name)}{_with(saved.updated)}"
         else:
-            change.summary = f"Changed {in_summary(was)} in People{_with(updated)}"
-        return _Saved(person_id=inp.person_id, updated=updated)
+            change.summary = f"Changed {in_summary(was)} in People{_with(saved.updated)}"
+        return saved
 
 
 @action(name="delete_person", effect="write", summary="Delete a person; groups keep the name",
