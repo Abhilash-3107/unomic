@@ -10,7 +10,7 @@ import sqlite3
 from collections.abc import Callable
 from datetime import date
 
-from finance_copilot.actions.registry import clean_text
+from finance_copilot.actions.registry import clean_text, quoted
 from finance_copilot.assistant.conduct import CONDUCT
 from finance_copilot.db.queries.accounts import list_accounts
 from finance_copilot.db.queries.app_settings import get_you
@@ -57,7 +57,7 @@ def facts(conn: sqlite3.Connection, today: date, *, answers_only: bool = False) 
 
 def name_line(found: dict, hide: Callable[[str], str] = str) -> str:
     """What to call the person, as a paragraph of its own; empty when they have not said."""
-    return f"\n\nThe person's name is {hide(found['name'])}." if found.get("name") else ""
+    return f"\n\nThe person's name is {quoted(hide(found['name']))}." if found.get("name") else ""
 
 
 def _account(account: dict, hide: Callable[[str], str]) -> str:
@@ -99,7 +99,7 @@ def note(before: dict, now: dict, hide: Callable[[str], str] = str) -> str:
     if now["today"] != before["today"]:
         said.append(f"Today is now {now['today']}.")
     if now.get("name") != before.get("name"):
-        said.append(f"The person's name is now {hide(now['name'])}." if now.get("name")
+        said.append(f"The person's name is now {quoted(hide(now['name']))}." if now.get("name")
                     else "The person no longer gives a name.")
     if now["months"] != before["months"]:
         said.append(f"Transactions now run from month {now['months'][0]} to {now['months'][1]}."
