@@ -27,7 +27,7 @@ def reconcile_database(conn: sqlite3.Connection, *, after_restore: bool = False)
     from finance_copilot.db.queries.app_settings import (
         KEY_FIRST,
         apply_llm_config,
-        ensure_llm_provider_default,
+        ensure_model_defaults,
     )
     from finance_copilot.db.queries.statement_bin import purge_expired
     from finance_copilot.db.restore_points import finish_pending_cleanup, prune_restore_points
@@ -37,10 +37,8 @@ def reconcile_database(conn: sqlite3.Connection, *, after_restore: bool = False)
         defaults = Settings()
         for key in KEY_FIRST:
             setattr(settings, key, getattr(defaults, key))
-    # First run only: pick "ollama" vs "none" from a one-shot probe so a machine
-    # without Ollama starts in the honest no-AI tier instead of timing out per
-    # request.
-    ensure_llm_provider_default(conn)
+    # A new ledger waits for the person to choose a model; an old one keeps what it had.
+    ensure_model_defaults(conn)
     conn.commit()
     # Stored BYOM/LLM overrides onto the live settings, so the pipeline uses the
     # user's provider choice from the next request.

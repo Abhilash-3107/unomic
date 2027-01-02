@@ -163,6 +163,15 @@ def settings_changed(before: Connected | None) -> None:
         turn.stop(reason="model_changed")
 
 
+def ledger_replaced() -> None:
+    """Everything was deleted, or a copy restored: a check under way was of the model of the
+    ledger that is gone, and its result must not land in this one. Answers under way are
+    stopped by store.ledger_replaced."""
+    stop()
+    _failed.clear()
+    _elsewhere.clear()
+
+
 # --- status ------------------------------------------------------------------------------
 
 

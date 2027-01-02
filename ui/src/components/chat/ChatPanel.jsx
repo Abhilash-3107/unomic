@@ -34,8 +34,9 @@ export default function ChatPanel() {
       data-chat-panel
       data-print-hide
       onKeyDown={onKeyDown}
-      // The approval card sits in the corner, over the panel's foot: the box stays above it.
-      style={{ width: size.width, paddingBottom: 'var(--approval-space, 0px)' }}
+      // The approval card and the progress card sit in the corner, over the panel's foot: the
+      // box stays above them.
+      style={{ width: size.width, paddingBottom: 'max(var(--approval-space, 0px), var(--progress-space, 0px))' }}
       className="relative flex shrink-0 flex-col border-l border-rule bg-ground max-[77.5rem]:fixed max-[77.5rem]:inset-y-0 max-[77.5rem]:right-0 max-[77.5rem]:z-dropdown max-[77.5rem]:shadow-dialog"
     >
       <PanelEdge {...size} />

@@ -23,6 +23,7 @@ from finance_copilot.db.queries.embeddings import (
     has_embeddings,
     vec_dimension_changed,
 )
+from finance_copilot.db.queries.jobs import in_flight_sql
 from finance_copilot.db.restore_points import create_restore_point
 from finance_copilot.pipeline.annotate import rescore_review_queue
 from finance_copilot.pipeline.embed import (
@@ -140,7 +141,7 @@ def enqueue_reembed_job(
     try:
         _reap_stale_jobs(conn)
         inflight = conn.execute(
-            "SELECT id, status, kind FROM annotation_jobs WHERE status IN ('queued','running') "
+            f"SELECT id, status, kind FROM annotation_jobs WHERE {in_flight_sql(conn)} "
             "ORDER BY (status = 'running') DESC, created_at, id LIMIT 1"
         ).fetchone()
         if inflight is not None:

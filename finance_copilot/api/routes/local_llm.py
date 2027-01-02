@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from finance_copilot import local_llm
 from finance_copilot.api.deps import get_db
 from finance_copilot.api.live_jobs import tracks_live_job
+from finance_copilot.db.queries.jobs import in_flight_sql
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +101,7 @@ def start_download(
     try:
         _reap_stale_jobs(conn)
         inflight = conn.execute(
-            "SELECT id, status, kind FROM annotation_jobs WHERE status IN ('queued','running') "
+            f"SELECT id, status, kind FROM annotation_jobs WHERE {in_flight_sql(conn)} "
             "ORDER BY (status = 'running') DESC, created_at, id LIMIT 1"
         ).fetchone()
         if inflight is not None:

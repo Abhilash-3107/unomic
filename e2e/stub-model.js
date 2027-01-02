@@ -185,6 +185,8 @@ export async function startStubModel() {
   const sureOfUncategorized = []
   // `script` answers each of Solon's calls; `hosted` makes Ollama say the model runs elsewhere.
   const chat = { script: CANNOT, hosted: false }
+  // The one key the OpenAI-compatible endpoints take, null for any or none.
+  const service = { key: null }
   const server = http.createServer(async (req, res) => {
     const path = new URL(req.url, 'http://stub').pathname
     let body = {}
@@ -202,6 +204,9 @@ export async function startStubModel() {
       res.end(JSON.stringify(obj))
     }
 
+    if (service.key && path.startsWith('/v1/') && req.headers.authorization !== `Bearer ${service.key}`) {
+      return send({ error: { message: 'Incorrect API key provided.' } }, 401)
+    }
     if (req.method === 'GET' && path === '/api/tags') {
       return send({ models: [{ name: CHAT_MODEL }, { name: `${EMBED_MODEL}:latest` }] })
     }
@@ -244,6 +249,7 @@ export async function startStubModel() {
     port,
     requests,
     chat,
+    service,
     /** Solon's calls so far, the model check's included. */
     chatRequests: () => requests.filter((r) => r.path === '/api/chat' && Array.isArray(r.body.tools)),
     /** From now on answer "Uncategorized, sure of it" for descriptions matching `pattern`. */

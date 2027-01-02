@@ -26,10 +26,17 @@ from finance_copilot.db.queries.annotations import (
     queue_counts,
     waiting_by_month,
 )
-from finance_copilot.db.queries.app_settings import get_confidence_threshold, get_dev_mode
+from finance_copilot.db.queries.app_settings import (
+    choice_waited_for,
+    clear_choice_waited_for,
+    get_confidence_threshold,
+    get_dev_mode,
+    model_chosen,
+)
 from finance_copilot.db.queries.common import parse_string_list
 from finance_copilot.db.queries.embeddings import find_similar
 from finance_copilot.db.queries.feedback_stats import category_accuracy
+from finance_copilot.db.queries.jobs import CHOOSE_FIRST, in_flight_sql
 from finance_copilot.db.queries.months import MONTH_PATTERN, ids_touching_closed
 from finance_copilot.db.queries.payee import name_groups, payee_groups, payee_labels, with_payee
 from finance_copilot.db.queries.transactions import summarize_transactions
@@ -48,6 +55,7 @@ from finance_copilot.pipeline.embed import (
     build_embed_text,
     get_embedding_single,
 )
+from finance_copilot.pipeline.pairing import pair_transfers
 from finance_copilot.pipeline.review_queue import group_review_queue, take_whole_groups
 from finance_copilot.pipeline.sources import MACHINE_SOURCES as _MACHINE_SOURCES
 from finance_copilot.pipeline.suggestions import attach_suggestions
@@ -62,6 +70,11 @@ class AutoAnnotateRequest(BaseModel):
     transaction_ids: list[str] | None = None
 
 
+def _refuse_before_choice(conn: sqlite3.Connection) -> None:
+    if not model_chosen(conn):
+        raise HTTPException(status_code=409, detail=CHOOSE_FIRST)
+
+
 @router.post("/auto-annotate", response_model=AutoAnnotateResult)
 def auto_annotate_endpoint(
     body: AutoAnnotateRequest,
@@ -70,6 +83,7 @@ def auto_annotate_endpoint(
     """Synchronous annotation, for scripts and the CLI. Every UI entry point uses
     the job flow (POST /auto-annotate/jobs), which adds the single-job guard,
     progress, and the stale-job reaper; this path has none of them."""
+    _refuse_before_choice(conn)
     return auto_annotate(conn, body.statement_id, body.transaction_ids)
 
 
@@ -270,7 +284,7 @@ def enqueue_annotation_job(
         # row must never be what a caller thinks it is following.
         inflight = conn.execute(
             "SELECT id, status, kind, statement_id FROM annotation_jobs "
-            "WHERE status IN ('queued','running') "
+            f"WHERE {in_flight_sql(conn)} "
             "ORDER BY (status = 'running') DESC, created_at, id LIMIT 1"
         ).fetchone()
         if inflight is not None and not queue:
@@ -310,9 +324,19 @@ def _run_next_queued_job() -> bool:
     download): those must not overlap. The look and the claim are one write
     transaction, and the claim only takes a row that is still queued, so two
     runners (a thread that outlived a restart, say) can never both run it.
+
+    Nothing runs until a model, or none, has been chosen: what was added before then waits
+    in line and starts by itself once it is, in this process or after a restart.
     """
     conn = _open_job_connection()
     try:
+        if not model_chosen(conn):
+            return False
+        if choice_waited_for(conn):
+            # Pairing waited too, and runs first as it does for an upload.
+            pair_transfers(conn)
+            clear_choice_waited_for(conn)
+            conn.commit()
         conn.execute("BEGIN IMMEDIATE")
         try:
             # The runner is the one observer that is always awake, so it reaps too:
@@ -357,6 +381,7 @@ def start_auto_annotate_job(
     conn: sqlite3.Connection = Depends(get_db),
 ):
     """Start auto-annotation in the background; poll GET /annotations/jobs/{id} for progress."""
+    _refuse_before_choice(conn)
     return enqueue_annotation_job(conn, body.statement_id, transaction_ids=body.transaction_ids)
 
 
@@ -372,7 +397,7 @@ def list_active_annotation_jobs(active: int = 0, conn: sqlite3.Connection = Depe
         conn.commit()
     # Active: the running job first, then the queue in the order it arrived, so
     # the progress card follows the work as it happens. History: newest first.
-    where = "WHERE status IN ('queued','running')" if active else ""
+    where = f"WHERE {in_flight_sql(conn)}" if active else ""
     order = "(status = 'running') DESC, created_at ASC, id ASC" if active else "created_at DESC, id DESC"
     rows = conn.execute(f"SELECT * FROM annotation_jobs {where} ORDER BY {order}").fetchall()
     jobs = []

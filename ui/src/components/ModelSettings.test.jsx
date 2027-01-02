@@ -18,6 +18,13 @@ vi.mock('../contexts/AnnotationJobContext.jsx', () => ({
   useAnnotationJob: () => ({ job: jobState.job }),
 }))
 
+const aiChoice = vi.hoisted(() => ({ now: null }))
+vi.mock('../contexts/ModelChosenContext.jsx', () => ({ useModelChosen: () => aiChoice.now }))
+
+const { refreshStatus } = vi.hoisted(() => ({ refreshStatus: vi.fn() }))
+vi.mock('../contexts/ChatContext.jsx', () => ({ useChat: () => ({ refreshStatus }) }))
+
+import { MemoryRouter } from '../test/router.jsx'
 import ModelSettings from './ModelSettings.jsx'
 
 const CONFIG = {
@@ -33,15 +40,16 @@ const CONFIG = {
 // Every route the screen reads; a test overrides the ones it cares about.
 const LOCAL = { extra_installed: true, model_present: true, quant: 'Q4', size: 2.7 * 1024 ** 3 }
 const READY = { ready: 36, total: 44, unavailable: null }
-const serve = ({ cfg = CONFIG, health = { ollama: 'ok' }, coverage = READY } = {}) =>
+const serve = ({ cfg = CONFIG, health = { ollama: 'ok' }, coverage = READY, reach = { ok: true, detail: '' } } = {}) =>
   mockApi.get.mockImplementation(path => Promise.resolve(
-    path === '/config/llm' ? cfg : path === '/health' ? health : path === '/embeddings/coverage' ? coverage : path === '/local-llm/status' ? LOCAL : {}
+    path === '/config/llm' ? cfg : path === '/config/llm/reach' ? reach : path === '/health' ? health : path === '/embeddings/coverage' ? coverage : path === '/local-llm/status' ? LOCAL : path.startsWith('/annotations/jobs') ? [] : {}
   ))
 
 describe('ModelSettings', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     jobState.job = null
+    aiChoice.now = { chosen: true }
     serve()
   })
 
@@ -62,6 +70,7 @@ describe('ModelSettings', () => {
     render(<ModelSettings />)
     fireEvent.click(await screen.findByText('Test connection'))
     await waitFor(() => expect(mockApi.post).toHaveBeenCalledWith('/config/llm/test'))
+    expect(refreshStatus).toHaveBeenCalled() // Solon may be open beside it
     expect(mockApi.put.mock.invocationCallOrder[0])
       .toBeLessThan(mockApi.post.mock.invocationCallOrder[0])
   })
@@ -130,7 +139,7 @@ describe('ModelSettings', () => {
 
     it('offers three plain choices, with no add-on or address in them', async () => {
       await open({ llm_provider: 'none' })
-      expect(labels(main())).toEqual(['Use your own API key', 'On this computer', 'None'])
+      expect(labels(main())).toEqual(['A cloud hosted model', 'On this computer', 'No AI model'])
       expect(main()).not.toHaveTextContent(/add-on|URL|Ollama/)
       expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
     })
@@ -159,7 +168,7 @@ describe('ModelSettings', () => {
     it('keeps the choice made inside when going to an API key and back', async () => {
       await open({ llm_provider: 'local' })
       await screen.findByText(/Model ready/)
-      fireEvent.click(within(main()).getByRole('radio', { name: /^Use your own API key/ }))
+      fireEvent.click(within(main()).getByRole('radio', { name: /^A cloud hosted model/ }))
       expect(screen.getByRole('group', { name: 'Provider' })).toBeInTheDocument()
       expect(screen.queryByRole('group', { name: 'On this computer' })).not.toBeInTheDocument()
       fireEvent.click(within(main()).getByRole('radio', { name: /^On this computer/ }))
@@ -183,9 +192,25 @@ describe('ModelSettings', () => {
     const pickModel = value => fireEvent.change(model(), { target: { value } })
     const sent = body => waitFor(() => expect(mockApi.put).toHaveBeenCalledWith('/config/llm', expect.objectContaining(body)))
 
+    it('says that a new choice is for statements added from now on', async () => {
+      await open()
+      expect(screen.getByText(/A new choice is used for statements you add from now on\./)).toBeInTheDocument()
+    })
+
+    it('has one sentence and the way to the first run, in place of the form, until one is chosen', async () => {
+      aiChoice.now = { chosen: false }
+      render(<MemoryRouter><ModelSettings /></MemoryRouter>)
+      expect(screen.getByRole('heading', { name: 'Which AI does the categorising' })).toBeInTheDocument()
+      expect(screen.getByText('Nothing is categorised until you choose.')).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Choose which AI to use' })).toHaveAttribute('href', '/welcome/ai')
+      expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button')).not.toBeInTheDocument()
+      expect(mockApi.get).not.toHaveBeenCalled()
+    })
+
     it('asks a new user whose key they have, and picks none for them', async () => {
       await open(CONFIG)
-      pick(/^Use your own API key/)
+      pick(/^A cloud hosted model/)
       const providers = within(screen.getByRole('group', { name: 'Provider' })).getAllByRole('radio')
       expect(providers.map(r => r.closest('label').textContent)).toEqual(['Claude', 'GPT', 'Other'])
       providers.forEach(r => expect(r).not.toBeChecked())
@@ -197,7 +222,7 @@ describe('ModelSettings', () => {
 
     it('needs only a key for Claude, and starts it on Haiku', async () => {
       await open(CONFIG)
-      pick(/^Use your own API key/)
+      pick(/^A cloud hosted model/)
       pick('Claude')
       expect(model()).toHaveDisplayValue('Claude Haiku 5.5')
       expect(within(model()).queryByText(/GPT/)).not.toBeInTheDocument()
@@ -248,8 +273,8 @@ describe('ModelSettings', () => {
       expect(screen.getByLabelText('API key')).toHaveValue('')
       pick('Other')
       expect(screen.getByLabelText('Endpoint')).toHaveValue('https://openrouter.ai/api/v1')
-      pick(/^None/)
-      pick(/^Use your own API key/)
+      pick(/^No AI model/)
+      pick(/^A cloud hosted model/)
       expect(screen.getByRole('radio', { name: 'Other' })).toBeChecked()
       expect(screen.getByLabelText('Model name')).toHaveValue('some/model')
     })
@@ -257,7 +282,7 @@ describe('ModelSettings', () => {
     it('leaves the saved service alone when turning AI off by way of another one', async () => {
       await open(LUNA)
       pick('Claude')
-      pick(/^None/)
+      pick(/^No AI model/)
       save()
       await sent({ llm_provider: 'none', llm_base_url: LUNA.llm_base_url, llm_model: 'gpt-6-luna' })
     })
@@ -272,9 +297,37 @@ describe('ModelSettings', () => {
     })
 
     it('says sorting uses rules and remembered payees only when Ollama is down', async () => {
-      serve({ health: { ollama: 'unavailable', ai_message: "Ollama isn't reachable right now, so only your rules your rules and remembered payees only." } })
+      serve({ reach: { ok: false, detail: "Ollama isn't running. Open it, then try again." } })
       render(<ModelSettings />)
-      expect(await screen.findByRole('status')).toHaveTextContent('rules and remembered payees only')
+      expect(await screen.findByRole('status')).toHaveTextContent(
+        "qwen3.5:4b can't be used right now, so only your rules and remembered payees are categorising. Ollama isn't running. Open it, then try again.")
+    })
+
+    it('does not call it reachable when Ollama runs without the chosen model', async () => {
+      serve({ health: { ollama: 'ok' }, reach: { ok: false, detail: 'Ollama does not have it yet. Get it with: ollama pull qwen3.5:4b' } })
+      render(<ModelSettings />)
+      expect(await screen.findByRole('status')).toHaveTextContent('Ollama does not have it yet. Get it with: ollama pull qwen3.5:4b')
+      expect(screen.getByRole('status')).not.toHaveTextContent(/is reachable/)
+    })
+
+    it('asks again once another model is saved', async () => {
+      serve({ reach: { ok: false, detail: 'Ollama does not have it yet.' } })
+      render(<ModelSettings />)
+      await screen.findByText(/does not have it yet/)
+      serve()
+      mockApi.put.mockResolvedValue({ ...CONFIG, ollama_model: 'qwen3.5:9b' })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('qwen3.5:9b through Ollama on your computer. It is reachable.'))
+    })
+
+    it.each([
+      [{ ok: true, detail: '' }, 'Categorising uses the model on this computer.'],
+      [{ ok: true, detail: '', downloading: true }, 'The model on this computer is downloading. Your statement is categorised when it is ready.'],
+      [{ ok: false, detail: 'It has not been downloaded yet.' }, "The model on this computer isn't ready yet, so only your rules and remembered payees are categorising."],
+    ])('says how the built-in model is: %o', async (reach, text) => {
+      serve({ cfg: { ...CONFIG, llm_provider: 'local' }, reach })
+      render(<ModelSettings />)
+      expect(await screen.findByRole('status')).toHaveTextContent(text)
     })
 
     it('says the same when no model is chosen', async () => {

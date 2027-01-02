@@ -202,3 +202,40 @@ def test_a_model_answers_and_keeps_its_warning_while_it_is_checked(client, monke
         client.post("/api/chat/check")
         found = finished(client)
         assert (found["state"], found["can_answer"], found["warning"] is None) == (state, True, state == "ready")
+
+
+@pytest.mark.parametrize("how", ["delete everything", "restore a copy"])
+def test_a_check_does_not_outlive_the_ledger_it_was_started_in(client, monkeypatch, how):
+    copy = client.get("/api/data/backup").content
+    fake = use(monkeypatch, Fake(wait=30))
+    model = check.connected()
+    assert client.post("/api/chat/check").status_code == 202
+    job = check._job
+    deadline = time.monotonic() + 20
+    while not fake.systems and time.monotonic() < deadline:
+        time.sleep(0.01)
+    check._failed[model] = "It did not answer."
+    check._elsewhere.add(model)
+    done = (client.post("/api/data/delete-all") if how == "delete everything"
+            else client.post("/api/data/restore", files={"file": ("b.db", copy)}))
+    assert done.status_code == 200, done.text
+    assert job.cancel.event.is_set() and check._job is None
+    assert (check._failed, check._elsewhere) == ({}, set())
+    asked = len(fake.systems)
+    time.sleep(0.2)
+    assert len(fake.systems) == asked and rows() == []
+
+
+def test_the_first_choice_is_heard_of_at_once(monkeypatch):
+    for name in ("LLM_PROVIDER", "EMBEDDING_PROVIDER"):
+        monkeypatch.delenv(name, raising=False)
+    from finance_copilot.db.lifecycle import reconcile_database
+
+    with get_connection() as conn:
+        reconcile_database(conn)
+    there = TestClient(app, base_url="http://localhost:8000", headers={"Origin": "http://localhost:8000"})
+    assert (status(there)["state"], status(there)["can_answer"]) == ("no_model", False)
+    there.put("/api/config/llm", json={"llm_provider": "ollama", "ollama_model": "m"})
+    assert status(there)["can_answer"] is True
+    assert there.post("/api/data/delete-all").status_code == 200
+    assert status(there)["state"] == "no_model"
