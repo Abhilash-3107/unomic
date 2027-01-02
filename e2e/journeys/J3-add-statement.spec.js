@@ -29,6 +29,18 @@ const note = (page, title) => page.getByRole('status').filter({ hasText: title }
 // The statements of the month on screen: its rows are the ones with a menu.
 const statementRows = (page) => page.getByRole('list', { name: /^Statements in / }).getByRole('listitem').filter({ hasText: 'Bank ··0000' })
 
+// Every file under a folder with what is in it. SQLite takes its side files away when the last
+// connection closes: when one goes between being listed and being read, all are read again.
+function filesIn(folder, tries = 10) {
+  try {
+    return readdirSync(folder, { recursive: true, withFileTypes: true }).filter(f => f.isFile())
+      .map(f => path.join(f.parentPath, f.name)).map(name => ({ name, bytes: readFileSync(name) }))
+  } catch (error) {
+    if (error.code !== 'ENOENT' || tries === 1) throw error
+    return filesIn(folder, tries - 1)
+  }
+}
+
 test.describe('J3 add a statement', () => {
   test('the screen says what it takes before the first statement', async ({ page }) => {
     await open(page, '/add')
@@ -140,11 +152,10 @@ test.describe('J3 add a statement', () => {
 
     // The data folder (the ledger, its restore points, anything left behind), what the
     // server printed, and all the browser keeps.
-    const files = readdirSync(app.dataDir, { recursive: true, withFileTypes: true })
-      .filter(f => f.isFile()).map(f => path.join(f.parentPath, f.name))
-    expect(files.some(f => f.endsWith('finance.db'))).toBe(true)
-    expect(files.filter(f => f.endsWith('.pdf'))).toEqual([])
-    expect(files.filter(f => readFileSync(f).includes('MARKED-'))).toEqual([])
+    const files = filesIn(app.dataDir)
+    expect(files.some(f => f.name.endsWith('finance.db'))).toBe(true)
+    expect(files.filter(f => f.name.endsWith('.pdf'))).toEqual([])
+    expect(files.filter(f => f.bytes.includes('MARKED-')).map(f => f.name)).toEqual([])
     expect(app.serverLog()).toContain('auto_annotate done') // it is the log of this run
     expect(app.serverLog()).not.toContain('MARKED-')
     expect(printed.join()).not.toContain('MARKED-')
