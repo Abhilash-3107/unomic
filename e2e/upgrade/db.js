@@ -49,6 +49,7 @@ added = [
         ("annotation_jobs", "transaction_ids"),
         ("annotation_jobs", "attempts"),
         ("annotation_jobs", "model"),
+        ("people", "payees"),
         ("statements", "account_id"),
         ("statements", "printed_start"),
         ("statements", "printed_end"),

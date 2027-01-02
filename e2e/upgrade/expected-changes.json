@@ -1271,6 +1271,16 @@
       "reason": "Migration 056 lets a sorting job remember the model chosen when its statement was added."
     },
     {
+      "id": "stored-migration-057",
+      "scope": "stored",
+      "path": "schema.appliedMigrations[057_person_payees]",
+      "kinds": [
+        "added"
+      ],
+      "to": "057_person_payees",
+      "reason": "Migration 057 keeps the exact payees a person was said to be in Who is this?."
+    },
+    {
       "id": "stored-chat-tables-empty",
       "scope": "stored",
       "path": [
@@ -1304,6 +1314,16 @@
       ],
       "to": "annotation_jobs.model",
       "reason": "The column that holds that model while the job waits or runs, never with a key. It comes with migration 056."
+    },
+    {
+      "id": "stored-column-people-payees",
+      "scope": "stored",
+      "path": "schema.addedColumns[people_payees]",
+      "kinds": [
+        "added"
+      ],
+      "to": "people.payees",
+      "reason": "The column that holds those payees, empty for everyone added by hand. It comes with migration 057."
     },
     {
       "id": "stored-model-chosen",
