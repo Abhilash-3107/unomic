@@ -271,11 +271,14 @@ test.describe('J14 Ask Solon', () => {
     app.stub.chat.hosted = true
     await app.loadDemo()
     await newChat(page)
+    const looked = page.waitForResponse(/status\?look=true$/)
     await say(page, 'one')
     const consent = page.getByRole('region', { name: 'Before your first question' })
     await expect(consent.getByRole('textbox')).toHaveValue('one')
 
-    // In another window. Nothing is ever sent to this address.
+    // The card asks where the model runs as it opens. Once it has heard, nothing tells it of
+    // the change made in another window. Nothing is ever sent to this address.
+    await (await looked).finished()
     await app.api.put('/config/llm', { llm_provider: 'openai', llm_base_url: 'https://other.invalid/v1', llm_model: 'another-model' })
     await answer(page, consent.getByRole('button', { name: 'Agree and continue' }))
     await expect(consent).toContainText('Solon will use another-model')
