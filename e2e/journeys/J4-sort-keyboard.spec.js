@@ -523,6 +523,149 @@ test.describe('J4 many waiting, by payee', () => {
     expect((await app.api.get('/annotations/review-queue')).length).toBe(queue.length)
   })
 
+  const categoryBox = (page) => page.getByRole('dialog', { name: /^Category for / })
+  const categoriesOf = async (app, ids) => (await app.api.get('/transactions?limit=500&include=annotation'))
+    .filter((t) => ids.includes(t.id)).map((t) => [t.category, t.subcategory ?? null])
+
+  test('a category is changed in two clicks, for every transaction of the payee, without leaving the list', async ({ page, app }) => {
+    // Every payee of the demo waits once: two more of one payee's transactions are left without a category.
+    const { earlier } = await chaiWalaIn(app)
+    for (const t of earlier.slice(0, 2)) await answerFor(app, t, { category: 'Uncategorized', subcategory: null })
+    const queue = await app.api.get('/annotations/review-queue')
+    await open(page, '/check')
+    const rows = list(page).getByRole('listitem')
+    await list(page).getByRole('button', { name: /^Show \d+ more$/ }).click()
+    const names = await rows.evaluateAll((items) => items.map((item) => [item.getAttribute('aria-label'), /\d+ transactions/.test(item.textContent)]))
+    const at = names.findIndex(([, several], i) => several && i < names.length - 1)
+    expect(at, 'a payee with several waiting').toBeGreaterThanOrEqual(0)
+    const [[payee], [next]] = [names[at], names[at + 1]]
+    const posted = []
+    page.on('request', (r) => { if (r.method() === 'POST' && answers.test(r.url())) posted.push(r.postDataJSON()) })
+    const pointerClicks = await watchPointerClicks(page)
+
+    await rows.nth(at).getByRole('button', { name: /^(Change|Choose)$/ }).click()
+    await expect(categoryBox(page)).toHaveAccessibleName(/^Category for all \d+ from /)
+    const scrolled = await page.getByRole('main').evaluate((el) => el.scrollTop)
+    await categoryBox(page).getByRole('option', { name: 'Shopping', exact: true }).last().click()
+    const message = page.getByText(/^Categorised as Shopping, and \d+ more from /)
+    await expect(message).toBeVisible()
+    expect(await pointerClicks(), 'clicks to change a category').toBe(2)
+
+    // Saved in one request for all of them, still on the list and where it was, and the keyboard is on the next answer.
+    await expect(categoryBox(page)).toHaveCount(0)
+    expect(posted).toHaveLength(1)
+    const ids = posted[0].transaction_ids
+    expect(ids.length).toBeGreaterThan(1)
+    expect(await categoriesOf(app, ids)).toEqual(ids.map(() => ['Shopping', null]))
+    await expect(list(page).getByRole('listitem', { name: payee, exact: true })).toHaveCount(0)
+    await expect(list(page).getByRole('listitem', { name: next, exact: true })).toBeFocused()
+    expect(Math.abs(await page.getByRole('main').evaluate((el) => el.scrollTop) - scrolled), 'how far the list moved').toBeLessThan(80)
+
+    // The ones of the payee that were settled before are said, and changed only when asked: two things, two undos.
+    await expect(message).toHaveText(/\. \d+ others are in another category\.$/)
+    await page.getByRole('status').getByRole('button', { name: 'Change them too' }).click()
+    const ask = page.getByRole('dialog', { name: 'Apply "Shopping" to similar transactions?' })
+    const apply = ask.getByRole('button', { name: /^Apply to \d+ transactions$/ })
+    const more = Number((await apply.innerText()).match(/\d+/)[0])
+    const ofPayee = async () => (await app.api.get('/transactions?limit=500&include=annotation&category=Shopping')).filter((t) => t.counterparty_key === earlier[0].counterparty_key).length
+    await apply.click()
+    await expect.poll(ofPayee).toBe(ids.length + more)
+    await page.getByRole('button', { name: 'Undo last' }).click()
+    await expect.poll(ofPayee).toBe(ids.length)
+    await page.getByRole('button', { name: 'Undo last' }).click()
+    await expect(list(page).getByRole('listitem', { name: payee, exact: true })).toHaveCount(1)
+    expect((await app.api.get('/annotations/review-queue')).length).toBe(queue.length)
+    expect(await rows.nth(at).getAttribute('aria-label'), 'the row is back in its place').toBe(payee)
+  })
+
+  // Every POST that answers for something, while a category is picked with a double press.
+  const answered = (page) => {
+    const posts = []
+    page.on('request', (r) => { if (r.method() === 'POST' && /\/api\/annotations\/(bulk-label|confirm-guesses|[^/]+\/confirm)$/.test(r.url())) posts.push(r.url().split('/').at(-1)) })
+    return posts
+  }
+
+  for (const gap of [0, 90, 200, 350]) {
+    test(`a double click on a category, ${gap} ms apart, answers once`, async ({ page }) => {
+      await open(page, '/check')
+      const posts = answered(page)
+      const rows = list(page).getByRole('listitem')
+      await rows.first().getByRole('button', { name: 'Change' }).click()
+      await expect(categoryBox(page).getByRole('option').nth(5)).toBeVisible()
+      // An option over the place where a Yes will be once the answered row has gone.
+      const spot = await page.evaluate(() => {
+        const gone = document.querySelector('[data-check-row]').getBoundingClientRect().height
+        for (const yes of [...document.querySelectorAll('[data-check-row] button')].filter((b) => b.textContent === 'Yes')) {
+          const { left, top, width, height } = yes.getBoundingClientRect()
+          const at = { x: left + width / 2, y: top + height / 2 - gone }
+          if (document.elementFromPoint(at.x, at.y)?.closest('[role=option]')) return at
+        }
+        return null
+      })
+      expect(spot, 'a category drawn over a Yes').not.toBeNull()
+      await page.mouse.move(spot.x, spot.y)
+      for (const clickCount of [1, 2]) {
+        await page.mouse.down({ clickCount })
+        await page.mouse.up({ clickCount })
+        if (clickCount === 1) await page.waitForTimeout(gap)
+      }
+      await expect(categoryBox(page)).toHaveCount(0)
+      await page.waitForTimeout(500)
+      expect(posts).toEqual(['bulk-label'])
+      // The sheet of a phone hides another layout: there only the one answer counts.
+      if (page.viewportSize().width >= 640) {
+        expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.textContent, spot), 'what the second press landed on').toBe('Yes')
+      }
+    })
+
+    test(`a double Enter on a category, ${gap} ms apart, answers once`, async ({ page }) => {
+      await open(page, '/check')
+      const posts = answered(page)
+      const button = list(page).getByRole('listitem').first().getByRole('button', { name: 'Change' })
+      await button.focus()
+      await page.keyboard.press('Enter')
+      await page.getByRole('combobox', { name: 'Search categories' }).focus()
+      await page.keyboard.type('groc')
+      await expect(categoryBox(page).getByRole('option', { name: 'Food & Dining > Groceries' })).toHaveAttribute('aria-selected', 'true')
+      await page.keyboard.press('Enter')
+      await page.waitForTimeout(gap)
+      await page.keyboard.press('Enter')
+      await expect(categoryBox(page)).toHaveCount(0)
+      await page.waitForTimeout(500)
+      expect(posts).toEqual(['bulk-label'])
+      await expect(page.locator('[data-check-row]:focus')).toHaveCount(1)
+    })
+  }
+
+  test('the box is worked from the keyboard, inside the window, and Escape gives the keyboard back', async ({ page, app }) => {
+    await open(page, '/check')
+    const rows = list(page).getByRole('listitem')
+    await expect(rows.nth(5)).toBeVisible()
+    const button = rows.last().getByRole('button', { name: /^(Change|Choose)$/ })
+    const payee = await rows.last().getAttribute('aria-label')
+    await button.focus()
+    await page.keyboard.press('Enter')
+    await expect(categoryBox(page)).toBeVisible()
+    await expect(categoryBox(page)).toBeInViewport({ ratio: 1 })
+    await page.keyboard.press('Escape')
+    await expect(categoryBox(page)).toHaveCount(0)
+    await expect(button).toBeFocused()
+
+    await page.keyboard.press('Enter')
+    const search = categoryBox(page).getByRole('combobox', { name: 'Search categories' })
+    await tabTo(page, search)
+    await page.keyboard.type('groc') // letters are text here, not Check's keys
+    await expect(categoryBox(page).getByRole('option', { name: 'Food & Dining > Groceries' })).toHaveAttribute('aria-selected', 'true')
+    const saved = page.waitForResponse((r) => answers.test(r.url()) && r.request().method() === 'POST')
+    await page.keyboard.press('Enter')
+    const { transaction_ids: ids } = (await saved).request().postDataJSON()
+    await expect(list(page).getByRole('listitem', { name: payee, exact: true })).toHaveCount(0)
+    expect(await categoriesOf(app, ids)).toEqual(ids.map(() => ['Food & Dining', 'Groceries']))
+    expect((await app.api.get('/annotations/review-queue/counts')).set_aside, 'nothing set aside by a typed letter').toBe(0)
+    // Not lost to the top of the page.
+    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[data-check-row]'))).toBe(true)
+  })
+
   test('the whole list is answered from the keyboard: Enter is Yes, S is Later, and the keyboard moves down', async ({ page, app }) => {
     await open(page, '/check')
     const rows = list(page).getByRole('listitem')

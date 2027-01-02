@@ -33,7 +33,7 @@ export default function SortCard({
   item, form, setForm, tree, chosen, needsPick, dirty, picking, onPicking, onReset, saving, canUndo, devMode,
   groupSize, applyToGroup, onApplyToGroup,
   onChoose, onCreateCategory, onConfirm, onAnswer, onSkip, onUndo,
-  cardRef, typeaheadRef,
+  cardRef, typeaheadRef, typed = '',
   position, onPrevious, onNext, progress = null,
   answered = null, canChange = false, changePending = false, reopens = 0, onChangeAnswer,
 }) {
@@ -183,6 +183,7 @@ export default function SortCard({
                     onCreate={onCreateCategory}
                     onDone={() => cardRef.current?.focus({ preventScroll: true })}
                     inputRef={typeaheadRef}
+                    initialQuery={typed}
                   />
                 </div>
 
