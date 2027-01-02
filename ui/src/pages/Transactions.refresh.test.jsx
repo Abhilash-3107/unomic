@@ -32,6 +32,7 @@ import { PrivacyProvider } from '../contexts/PrivacyContext.jsx'
 import { LedgerProvider } from '../contexts/LedgerContext.jsx'
 import { PeriodProvider } from '../contexts/PeriodContext.jsx'
 import { announceDecided, announceUndone } from '../lib/undone.js'
+import { WHILE_RUNNING_MS } from '../lib/useAutoRefresh.js'
 import Transactions from './Transactions.jsx'
 
 const day = n => `2026-11-${String(n).padStart(2, '0')}`
@@ -51,12 +52,14 @@ function filtered(path) {
   const category = params.get('category')
   let rows = [...ledger].sort((a, b) => (a.txn_date < b.txn_date ? 1 : a.txn_date > b.txn_date ? -1 : a.id < b.id ? 1 : -1))
   if (category) rows = rows.filter(t => (category === 'Uncategorized' ? !t.category : t.category === category))
+  if (params.get('ids')) rows = rows.filter(t => params.get('ids').split(',').includes(t.id))
   if (params.get('guess')) rows = rows.filter(t => t.guess)
   if (params.get('q')) rows = rows.filter(t => t.payee.includes(params.get('q')))
   return { rows, params }
 }
 const gets = prefix => mockApi.get.mock.calls.map(c => c[0]).filter(p => p.startsWith(prefix))
-const listReads = () => gets('/transactions?').length
+const listReads = () => gets('/transactions?').filter(p => !p.includes('ids=')).length
+const keptReads = () => gets('/transactions?').filter(p => p.includes('ids='))
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
@@ -100,7 +103,7 @@ const pass = ms => act(() => vi.advanceTimersByTimeAsync(ms))
 async function show(route = '/transactions') {
   render(
     <MemoryRouter initialEntries={[route]}>
-      <PrivacyProvider><LedgerProvider><PeriodProvider><Transactions /></PeriodProvider></LedgerProvider></PrivacyProvider>
+      <PrivacyProvider><LedgerProvider><PeriodProvider><main><Transactions /></main></PeriodProvider></LedgerProvider></PrivacyProvider>
     </MemoryRouter>,
   )
   await pass(400)
@@ -195,7 +198,7 @@ describe('Transactions reads its list again by itself', () => {
     expect(row(2)).toBe(before)
   })
 
-  it('keeps the old list when it cannot be read, says nothing, and tries again less and less often', async () => {
+  it('keeps the old list when it cannot be read, says nothing, and tries again every fifteen seconds', async () => {
     await show()
     failing = true
     ledger.push(txn(4))
@@ -204,10 +207,11 @@ describe('Transactions reads its list again by itself', () => {
     expect(payees()).toHaveLength(3)
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
-    await pass(60_000)
-    expect(listReads()).toBeLessThanOrEqual(5)
+    expect(listReads()).toBe(2)
+    await pass(44_000)
+    expect(listReads()).toBe(4)
     failing = false
-    await pass(60_000)
+    await pass(2000)
     expect(payees()).toHaveLength(4)
   })
 
@@ -219,6 +223,26 @@ describe('Transactions reads its list again by itself', () => {
     act(() => announceDecided())
     await pass(10)
     expect(payees()).toHaveLength(3)
+  })
+
+  it('leaves the full pause after a slow read', async () => {
+    await show()
+    await pass(WHILE_RUNNING_MS)
+    await categorising(1)
+    let open
+    held = new Promise(resolve => { open = resolve })
+    await categorising(2)
+    await pass(10)
+    expect(listReads()).toBe(2)
+    await pass(9000)
+    open()
+    held = null
+    await pass(10)
+    await categorising(3)
+    await pass(9000)
+    expect(listReads()).toBe(2)
+    await pass(1100)
+    expect(listReads()).toBe(3)
   })
 
   it('never reads twice at the same time', async () => {
@@ -278,10 +302,37 @@ describe('What a person is doing while the list is read again', () => {
     expect(within(row(2)).getByRole('checkbox')).toBeChecked()
     expect(row(2)).toHaveTextContent('Travel')
     expect(screen.getByText('1 selected')).toBeInTheDocument()
+    // Letting go is enough: what stayed for it is read again.
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
-    act(() => announceDecided())
     await pass(10)
     expect(payees()).toEqual(['Payee 1'])
+  })
+
+  it('many ticked rows are read again in one request, each with what it is now', async () => {
+    ledger = Array.from({ length: 60 }, (_, i) => txn(i + 1, { txn_date: '2026-11-01' }))
+    await show('/transactions?category=Uncategorized')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all' }))
+    ledger = ledger.map((t, i) => (i < 55 ? sorted(i + 1, 'Travel', { txn_date: '2026-11-01' }) : t))
+    act(() => announceDecided())
+    await pass(10)
+    expect(keptReads()).toHaveLength(1)
+    expect(gets('/transactions/t')).toEqual([])
+    expect(screen.getByText('60 selected')).toBeInTheDocument()
+    for (let n = 1; n <= 55; n++) expect(row(n)).toHaveTextContent('Travel')
+  })
+
+  it('a row under the pointer does not move because rows above it left, until the pointer is off the list', async () => {
+    await show('/transactions?category=Uncategorized')
+    fireEvent.pointerOver(row(2))
+    ledger = [sorted(1, 'Travel'), txn(2), sorted(3, 'Travel')]
+    act(() => announceDecided())
+    await pass(10)
+    // Payee 1 was under it, and goes.
+    expect(payees()).toEqual(['Payee 3', 'Payee 2'])
+    expect(row(3)).toHaveTextContent('Travel')
+    fireEvent.pointerLeave(screen.getByRole('table').closest('[data-list]'))
+    await pass(10)
+    expect(payees()).toEqual(['Payee 2'])
   })
 
   it('a ticked transaction that was deleted is no longer there or counted', async () => {
@@ -312,6 +363,52 @@ describe('What a person is doing while the list is read again', () => {
     fireEvent.click(within(panel).getByRole('button', { name: 'Cancel' }))
     await pass(10)
     expect(row(2)).toHaveFocus()
+  })
+
+  it('an open transaction follows what it was given elsewhere, and its panel sends nothing old', async () => {
+    ledger[1] = sorted(2, 'Health', { source: 'manual' })
+    await show()
+    fireEvent.click(row(2))
+    await pass(10)
+    const category = () => within(screen.getByRole('dialog')).getByRole('combobox', { name: 'Category' })
+    expect(category()).toHaveValue('Health')
+    ledger[1] = sorted(2, 'Travel', { source: 'manual' })
+    act(() => announceDecided())
+    await pass(10)
+    expect(category()).toHaveValue('Travel')
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }))
+    await pass(10)
+    expect(mockApi.patch).not.toHaveBeenCalled()
+    expect(row(2)).toHaveTextContent('Travel')
+  })
+
+  it('a guess answered elsewhere is not a guess in the open panel any more', async () => {
+    ledger[1] = sorted(2, 'Health', { guess: true, confidence: 0.4 })
+    await show()
+    fireEvent.click(row(2))
+    await pass(10)
+    expect(screen.getByRole('button', { name: "Yes, that's right" })).toBeInTheDocument()
+    ledger[1] = sorted(2, 'Travel', { source: 'manual' })
+    act(() => announceDecided())
+    await pass(10)
+    expect(screen.queryByText(/Best guess/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Update' })).toBeInTheDocument()
+  })
+
+  it('tags saved on a guess leave it a guess', async () => {
+    ledger[1] = sorted(2, 'Health', { guess: true, confidence: 0.4 })
+    await show()
+    fireEvent.click(row(2))
+    await pass(10)
+    fireEvent.click(screen.getByRole('button', { name: /^More/ }))
+    fireEvent.change(screen.getByLabelText('Tags'), { target: { value: 'trip' } })
+    mockApi.patch.mockImplementation(async (_, sent) => ({ id: 'a2', category: 'Health', subcategory: null, source: 'llm', confidence: 0.4, ...sent }))
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }))
+    await pass(10)
+    expect(mockApi.patch).toHaveBeenCalledWith('/annotations/a2', { tags: ['trip'] })
+    fireEvent.click(row(2))
+    await pass(10)
+    expect(screen.getByText(/Best guess, not confirmed/)).toBeInTheDocument()
   })
 
   it('a read that began before an answer was saved does not put the old category back', async () => {

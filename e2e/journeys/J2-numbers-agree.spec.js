@@ -211,14 +211,14 @@ test.describe('J2 numbers agree', () => {
         await waitForRows(page)
         await expect(page.getByRole('combobox', { name: 'Period' })).toHaveValue(month)
         const line = page.getByText(/^\d+ transactions? · ₹/).first()
-        // What came off for refunds is said there, a moment after the totals.
+        // After refunds, which is said a moment after the totals, where there were any.
         const figure = async () => {
           const text = await line.innerText()
-          const back = /less (₹[\d,]+)/i.exec(text)
-          return firstRupees(text.split('·')[1]) - (back ? firstRupees(back[1]) : 0)
+          const after = /(₹[\d,]+) after refunds and paybacks$/.exec(text)
+          return firstRupees(after ? after[1] : text.split('·')[1])
         }
         await expect.poll(figure, { message: `${label} on This month and its list` }).toBe(amount)
-        if (/less ₹/i.test(await line.innerText())) refunded += 1
+        if (/after refunds/.test(await line.innerText())) refunded += 1
         // The line counts and adds up the rows under it.
         const cells = await page.getByRole('row').locator('td[data-label="Amount"]').allInnerTexts()
         const out = sum(cells.filter((c) => !c.trim().startsWith('+')).map((c) => firstRupees(c)))

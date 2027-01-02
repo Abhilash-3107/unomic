@@ -3,14 +3,14 @@ import { useAddQueue } from '../contexts/AddQueueContext.jsx'
 import { useAnnotationJob } from '../contexts/AnnotationJobContext.jsx'
 import { useOnUndone } from './undone.js'
 
-// How long after the last read another may start, by what asked for it. Categorising moves
+// How long after the end of the last read another may start, by what asked for it. Categorising moves
 // every second or so, so it is followed at a distance; its end is read at once.
 export const WHILE_RUNNING_MS = 10_000
 export const SHORTLY_MS = 2_000
 // What was open to another question at the moment (a page being read, an edit on its way).
 const BUSY_MS = 1_000
-// A read that failed is tried again by itself, less and less often.
-const RETRY_MS = [5_000, 15_000, 60_000]
+// A read that failed is tried again by itself.
+const RETRY_MS = 15_000
 
 const hidden = () => document.visibilityState === 'hidden'
 
@@ -23,6 +23,7 @@ const hidden = () => document.visibilityState === 'hidden'
  * approved change (`onChanged`, when given, is told of those first and returns true when it
  * took care of it), and when the person comes back to the window. Never while the window is
  * hidden, and never twice at the same time: what comes meanwhile is one more read after it.
+ * Returns the way to ask for a read from the screen itself.
  */
 export function useAutoRefresh(read, { onChanged } = {}) {
   const { job = null, run = null, watchJobs } = useAnnotationJob() ?? {}
@@ -30,7 +31,7 @@ export function useAutoRefresh(read, { onChanged } = {}) {
   latest.current = read
   const state = useRef(null)
   // The screen read its list as it opened.
-  state.current ??= { timer: null, due: 0, last: performance.now(), reading: false, next: null, failed: 0, gone: false }
+  state.current ??= { timer: null, due: 0, last: performance.now(), reading: false, next: null, gone: false }
 
   const ask = useCallback((gap = 0) => {
     const s = state.current
@@ -49,18 +50,17 @@ export function useAutoRefresh(read, { onChanged } = {}) {
       s.timer = null
       if (hidden()) return
       s.reading = true
-      s.last = performance.now()
       let outcome = false
       try { outcome = await latest.current() } catch { /* as a read that failed */ }
       s.reading = false
+      s.last = performance.now()
       const next = s.next
       s.next = null
       if (outcome === 'later') {
         ask(BUSY_MS)
         return
       }
-      if (outcome) s.failed = 0
-      else ask(RETRY_MS[Math.min(s.failed++, RETRY_MS.length - 1)])
+      if (!outcome) ask(RETRY_MS)
       if (next !== null) ask(next)
     }, due - now)
   }, [])
@@ -114,4 +114,6 @@ export function useAutoRefresh(read, { onChanged } = {}) {
       document.removeEventListener('visibilitychange', back)
     }
   }, [ask, watchJobs])
+
+  return ask
 }

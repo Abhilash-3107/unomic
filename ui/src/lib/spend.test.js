@@ -20,9 +20,14 @@ describe('spendRows', () => {
     expect(sum(rows)).toBe(1600)
   })
 
-  it('gives the rounding to Everything else, which is no one list, and without it to the largest row', () => {
+  it('gives the rounding to Everything else, which is no one list, and without it one rupee to a row', () => {
     const rows = spendRows(figures([['A', 10.4], ['B', 10.4], ['C', 10.4]], [], 31.2), 5, '2026-10')
     expect(rows.map(r => r.total)).toEqual([11, 10, 10])
+    // Never more than a rupee on one row, and on those that rounding took the most from.
+    const five = spendRows(figures([['A', 100.45], ['B', 90.49], ['C', 80.49], ['D', 70.45], ['E', 60.45]], [], 402.33), 5, '2026-10')
+    expect(five.map(r => r.total)).toEqual([100, 91, 81, 70, 60])
+    const under = spendRows(figures([['A', 10.9], ['B', 9.5], ['C', 8.5], ['D', 7.5], ['E', 6.5]], [], 42.9), 5, '2026-10')
+    expect(under.map(r => r.total)).toEqual([11, 9, 8, 8, 7])
     const many = spendRows(figures([['A', 10.4], ['B', 10.4], ['C', 10.4]], [], 31.2), 2, '2026-10')
     expect(many.map(r => [r.label, r.total])).toEqual([['A', 10], ['B', 10], ['Everything else', 11]])
     // Never so much that Everything else has nothing left to show.

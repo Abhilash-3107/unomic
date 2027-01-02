@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, within, waitFor, cleanup, act } from '@testing-library/react'
-import { Routes, Route } from 'react-router-dom'
+import { Link, Routes, Route, useNavigate } from 'react-router-dom'
 import { MemoryRouter } from '../test/router.jsx'
 
 // The clock the person reads is India's: a stored UTC time is shown in it, not as it was written.
@@ -644,5 +644,47 @@ describe('what changed since the last close', () => {
     await screen.findByRole('region', { name: 'History' })
     await waitFor(() => expect(mockApi.get).toHaveBeenCalledWith('/months/2026-10/changes'))
     expect(screen.queryByRole('region', { name: /Since|Worth a look/ })).toBeNull()
+  })
+})
+
+describe('the way back to This month', () => {
+  function Other() {
+    const navigate = useNavigate()
+    return <><button onClick={() => navigate(-1)}>Back</button><Link to="/month/2026-10">October</Link></>
+  }
+  async function leaveAt(top) {
+    render(
+      <PrivacyProvider><LedgerProvider><MemoryRouter initialEntries={['/month/2026-10']}><PeriodProvider><MonthStatesProvider>
+        <main>
+          <Routes>
+            <Route path="/month/:month" element={<Month />} />
+            <Route path="/transactions" element={<Other />} />
+          </Routes>
+        </main>
+      </MonthStatesProvider></PeriodProvider></MemoryRouter></LedgerProvider></PrivacyProvider>,
+    )
+    const row = await screen.findByRole('link', { name: /Food & Dining/ })
+    await act(async () => {})
+    const main = screen.getByRole('main')
+    main.scrollTop = top
+    fireEvent.click(row)
+    main.scrollTop = 0 // as a shorter page leaves it
+    return main
+  }
+
+  it('is at the place it was left at, once its figures are in', async () => {
+    const main = await leaveAt(320)
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(main.scrollTop).toBe(0)
+    await screen.findByRole('link', { name: /Food & Dining/ })
+    await waitFor(() => expect(main.scrollTop).toBe(320))
+  })
+
+  it('a link to it opens it at the top', async () => {
+    const main = await leaveAt(320)
+    fireEvent.click(screen.getByRole('link', { name: 'October' }))
+    await screen.findByRole('link', { name: /Food & Dining/ })
+    await act(async () => {})
+    expect(main.scrollTop).toBe(0)
   })
 })

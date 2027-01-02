@@ -8,21 +8,16 @@ export function inOrder(sort, order) {
   return (a, b) => way * (compare(key(a), key(b)) || compare(a.id, b.id))
 }
 
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
-
 /**
- * `fresh` with the rows of `shown` that are in use (`held`, ids) and no longer in it, each at
- * its place in the order. A row that did not change is the same object, and a list in which
- * nothing did is `shown` itself, so the screen draws only what is new.
+ * The list read again (`fresh`) with the rows kept on the screen though they are no longer in
+ * it (`kept`), each at its place in the order. When that is what the screen shows already, it is
+ * the same list (`shown`), so nothing is drawn again.
  */
-export function mergeRows(shown, fresh, { held = new Set(), compare }) {
-  const was = new Map(shown.map(row => [row.id, row]))
-  const merged = fresh.map(row => (same(was.get(row.id), row) ? was.get(row.id) : row))
-  const ids = new Set(fresh.map(row => row.id))
-  for (const row of shown) {
-    if (!held.has(row.id) || ids.has(row.id)) continue
+export function mergeRows(shown, fresh, kept, compare) {
+  const merged = [...fresh]
+  for (const row of kept) {
     const at = merged.findIndex(other => compare(other, row) > 0)
     merged.splice(at < 0 ? merged.length : at, 0, row)
   }
-  return merged.length === shown.length && merged.every((row, i) => row === shown[i]) ? shown : merged
+  return JSON.stringify(merged) === JSON.stringify(shown) ? shown : merged
 }

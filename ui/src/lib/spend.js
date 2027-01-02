@@ -41,10 +41,15 @@ export function spendRows(figures, limit, month) {
   // difference gets a line of its own, without a bar: it is not a kind of spending.
   const back = Math.round(verdict.money_out - all.reduce((t, r) => t + r.amount, 0))
   // What rounding leaves over goes to Everything else, so that each category still reads as its
-  // own list does; where there is none, to the largest row.
+  // own list does; where there is none, one rupee to a row, on those rounding moved the most.
   const left = Math.round(verdict.money_out) - back - rows.reduce((t, r) => t + r.total, 0)
-  const at = rows.at(-1)?.rest && rows.at(-1).total + left > 0 ? rows.length - 1 : 0
-  if (left !== 0 && rows.length) rows[at] = { ...rows[at], total: rows[at].total + left }
+  const rest = rows.at(-1)?.rest ? rows.at(-1) : null
+  if (rest && rest.total + left > 0) rest.total += left
+  else {
+    const way = Math.sign(left)
+    rows.filter(r => !r.rest).sort((a, b) => way * ((b.amount - b.total) - (a.amount - a.total)))
+      .slice(0, Math.abs(left)).forEach(r => { r.total += way })
+  }
   if (back !== 0) {
     rows.push({
       key: 'refunds', plain: true, category: null, total: back, guess: 0,

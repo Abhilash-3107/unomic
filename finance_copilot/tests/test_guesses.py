@@ -132,6 +132,28 @@ def test_the_guess_filter_counts_what_the_month_and_its_checklist_count(conn):
         app.dependency_overrides.pop(get_db, None)
 
 
+def test_rows_are_read_by_their_ids_through_the_same_query(conn):
+    from fastapi.testclient import TestClient
+
+    from finance_copilot.api.deps import get_db
+    from finance_copilot.main import app
+
+    a = seed(conn, "k10", "2026-10-02", 100, "debit", category="Shopping")
+    b = guess(conn, "k10", "2026-10-03", 40)
+    seed(conn, "k10", "2026-10-04", 7, "debit")
+    app.dependency_overrides[get_db] = lambda: conn
+    try:
+        client = TestClient(app)
+        found = client.get(f"/api/transactions?ids={a},{b},gone&include=annotation").json()
+        assert [(r["id"], r["category"], r["guess"]) for r in found] == [(b, "Shopping", True), (a, "Shopping", False)]
+        # Every filter given has to hold, as with the others.
+        assert [r["id"] for r in client.get(f"/api/transactions?ids={a},{b}&guess=true").json()] == [b]
+        assert client.get("/api/transactions?ids=" + ",".join(str(n) for n in range(200))).status_code == 200
+        assert client.get("/api/transactions?ids=" + ",".join(str(n) for n in range(201))).status_code == 422
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
 def test_a_policy_preview_leaves_closed_months_out(conn):
     from finance_copilot.api.routes.policies import PolicyBody, preview
 

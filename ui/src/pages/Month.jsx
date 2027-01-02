@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { Lock } from 'lucide-react'
@@ -54,6 +54,23 @@ function focusTitle() {
   })
 }
 
+// Where the page stood when it was left, for the way back to it: that is to the same entry in
+// the browser's history. Every other way here starts at the top.
+let left = null
+function usePlaceOnReturn(ready) {
+  const { key } = useLocation()
+  const now = useRef(key)
+  now.current = key
+  const back = useRef(left?.key === key ? left.top : null)
+  useLayoutEffect(() => () => { left = { key: now.current, top: document.querySelector('main')?.scrollTop ?? 0 } }, [])
+  useLayoutEffect(() => {
+    if (!ready || back.current === null) return
+    const main = document.querySelector('main')
+    if (main) main.scrollTop = back.current
+    back.current = null
+  }, [ready])
+}
+
 const LINK = 'rounded-control text-ink underline underline-offset-4 hover:text-muted'
 
 export default function Month() {
@@ -71,6 +88,8 @@ export default function Month() {
   const { insights, state, shown, figures, reload } = useMonthData(requestMonth, ready)
   const data = insights.data
   const month = state.data?.month ?? shown
+  // The month's state is waited for too: its note is above the figures.
+  usePlaceOnReturn(Boolean(figures && (state.data || state.error)))
 
   // The month in the address is the month Transactions shows too.
   useEffect(() => { if (fromUrl && fromUrl !== periodMonth) setMonth(fromUrl) }, [fromUrl, periodMonth, setMonth])
@@ -329,7 +348,7 @@ export default function Month() {
               </div>
             </Card>
 
-            <Card as="section" aria-label="In and out" className="flex flex-col max-nav:py-3">
+            <Card as="section" aria-label="In and out" className="self-start max-nav:py-3">
               {/* On a wide window the lines are as tall as the ones beside them, between the same
                   rules, so the two cards read as a pair. */}
               <dl className="grid gap-x-3 max-nav:grid-cols-2 max-nav:gap-y-1 nav:-mt-3.5">
@@ -353,7 +372,7 @@ export default function Month() {
               </dl>
               {/* A phone has the whole list one press away in its menu. */}
               {!narrow && (
-                <div className="mt-auto pt-4">
+                <div className="pt-4">
                   <Button as={Link} to={txnFilterPath({ month })}>See all transactions</Button>
                 </div>
               )}

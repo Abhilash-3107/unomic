@@ -157,9 +157,21 @@ describe('Transactions', () => {
       : base(path)))
     renderPage(['/transactions?category=Shopping&month=2026-11'])
     expect(await screen.findByText(
-      (_, el) => el.tagName === 'SPAN' && el.textContent === '2 transactions · ₹300 out, less ₹120 refunded or paid back · ₹250 in'
+      (_, el) => el.tagName === 'SPAN' && el.textContent === '2 transactions · ₹300 out, ₹180 after refunds and paybacks'
     )).toBeInTheDocument()
     expect(callsTo('/insights')).toEqual(['/insights?month=2026-11'])
+  })
+
+  it('leaves the line as it is when more came back than was spent', async () => {
+    const base = mockApi.get.getMockImplementation()
+    mockApi.get.mockImplementation(path => (path.startsWith('/insights')
+      ? Promise.resolve({ month: '2026-11', verdict: { money_out: 180, invested: 100 }, categories: [{ category: 'Shopping', gross: 300, net: -50 }] })
+      : base(path)))
+    renderPage(['/transactions?category=Shopping&month=2026-11'])
+    await waitFor(() => expect(callsTo('/insights')).toHaveLength(1))
+    expect(await screen.findByText(
+      (_, el) => el.tagName === 'SPAN' && el.textContent === '2 transactions · ₹300 out · ₹250 in'
+    )).toBeInTheDocument()
   })
 
   it('says nothing of it for a list narrowed further, which Spent is not about', async () => {

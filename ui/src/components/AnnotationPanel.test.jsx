@@ -131,7 +131,42 @@ describe('AnnotationPanel', () => {
 
     await waitFor(() => expect(mockApi.patch).toHaveBeenCalled())
     expect(mockApi.patch.mock.calls[0][1]).not.toHaveProperty('merchant')
-    expect(mockApi.patch.mock.calls[0][1].tags).toEqual(['x'])
+    expect(mockApi.patch.mock.calls[0][1]).not.toHaveProperty('tags')
+  })
+
+  describe('sends only what was changed', () => {
+    const ANSWERED = { id: 5, category: 'Food', subcategory: null, tags: ['home'], source: 'manual' }
+    async function update(annotation, change) {
+      const user = userEvent.setup()
+      const onClose = vi.fn()
+      renderPanel({ annotation, onClose })
+      await screen.findByRole('option', { name: 'Food' })
+      await change(user)
+      await user.click(screen.getByRole('button', { name: 'Update' }))
+      await waitFor(() => expect(onClose).toHaveBeenCalled())
+      return mockApi.patch.mock.calls.map(c => c[1])
+    }
+    const pick = name => user => user.selectOptions(screen.getAllByRole('combobox')[0], name)
+    const tag = async user => { openMore(); await user.type(screen.getByLabelText('Tags'), 'trip{Enter}') }
+
+    it('a category, without the tags', async () => {
+      expect(await update(ANSWERED, pick('Transport'))).toEqual([{ category: 'Transport', subcategory: null }])
+    })
+
+    it('tags, without the category, and says so', async () => {
+      expect(await update(ANSWERED, tag)).toEqual([{ tags: ['home', 'trip'] }])
+      expect(toastSpy.mock.calls.map(c => c[0])).toEqual(['Tags saved for Swiggy'])
+    })
+
+    it('nothing, when nothing was changed in an answer', async () => {
+      expect(await update(ANSWERED, () => {})).toEqual([])
+      expect(toastSpy).not.toHaveBeenCalled()
+    })
+
+    // Update on a label the person did not give is their yes to it.
+    it('the category a person agrees to, when it was not theirs yet', async () => {
+      expect(await update({ ...ANSWERED, source: 'llm' }, () => {})).toEqual([{ category: 'Food', subcategory: null }])
+    })
   })
 })
 
@@ -814,9 +849,43 @@ describe('the form, when the label is read again', () => {
     // Undoing a note reads the transaction and its label again.
     rerender(panel({ ...annotation }))
     expect(screen.getByText('trip')).toBeInTheDocument()
+    // Tags changed elsewhere are taken in beside the ones added here.
     rerender(panel({ ...annotation, tags: ['home'] }))
     expect(screen.getByText('home')).toBeInTheDocument()
-    expect(screen.queryByText('trip')).toBeNull()
+    expect(screen.getByText('trip')).toBeInTheDocument()
+    expect(screen.queryByText(/Changed elsewhere/)).toBeNull()
+  })
+
+  const category = () => screen.getAllByRole('combobox')[0]
+
+  it('follows an answer given elsewhere when nothing was changed here, without a word', async () => {
+    const { rerender } = render(panel(annotation))
+    await screen.findByRole('option', { name: 'Transport' })
+    rerender(panel({ ...annotation, category: 'Transport' }))
+    expect(category()).toHaveValue('Transport')
+    expect(screen.queryByText(/Changed elsewhere/)).toBeNull()
+  })
+
+  it('keeps a category picked here over one given elsewhere, and says which that was', async () => {
+    const { rerender } = render(panel({ ...annotation, category: 'Transport' }))
+    await screen.findByRole('option', { name: 'Food' })
+    fireEvent.change(category(), { target: { value: 'Food' } })
+    rerender(panel({ ...annotation, category: 'Travel' }))
+    expect(category()).toHaveValue('Food')
+    expect(screen.getByRole('status')).toHaveTextContent('Changed elsewhere to Travel.')
+  })
+
+  it('a tag added here goes onto the category given elsewhere, and only the tag is sent', async () => {
+    const { rerender } = render(panel(annotation))
+    const tags = await screen.findByLabelText('Tags')
+    fireEvent.change(tags, { target: { value: 'trip' } })
+    fireEvent.keyDown(tags, { key: 'Enter' })
+    rerender(panel({ ...annotation, category: 'Transport' }))
+    expect(category()).toHaveValue('Transport')
+    expect(screen.getByRole('status')).toHaveTextContent('Changed elsewhere to Transport.')
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }))
+    await waitFor(() => expect(mockApi.patch).toHaveBeenCalledWith('/annotations/7', { tags: ['trip'] }))
+    await act(async () => {})
   })
 })
 
@@ -949,7 +1018,7 @@ describe('AnnotationPanel More section', () => {
 })
 
 describe('AnnotationPanel pressing Update with words still unsaved', () => {
-  const ANN = { id: 5, category: 'Food', subcategory: null, tags: [], source: 'manual' }
+  const ANN = { id: 5, category: 'Food', subcategory: null, tags: [], source: 'llm' }
   const more = () => screen.getByRole('button', { name: /^More/ })
   const NOTED = { ...TXN, note: 'dinner out', note_is_yours: true, change_id: 'n1' }
   const note = () => screen.getByRole('textbox', { name: 'Your note' })
@@ -1071,7 +1140,7 @@ describe('AnnotationPanel pressing Update with words still unsaved', () => {
     await user.click(more())
     await user.type(screen.getByLabelText('Tags'), 'trip')
     await user.click(screen.getByRole('button', { name: 'Update' }))
-    await waitFor(() => expect(mockApi.patch).toHaveBeenCalledWith('/annotations/5', expect.objectContaining({ tags: ['trip'] })))
+    await waitFor(() => expect(mockApi.patch).toHaveBeenCalledWith('/annotations/5', { category: 'Food', subcategory: null }))
   })
 
   it('counts half typed text in More, and shows it before closing over it', async () => {

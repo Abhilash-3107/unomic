@@ -38,6 +38,10 @@ from finance_copilot.db.queries.transfers import with_transfer
 router = APIRouter()
 
 
+# What fits in an address, with room to spare.
+MOST_IDS = 200
+
+
 def _split_csv(value: str | None) -> list[str] | None:
     if not value:
         return None
@@ -75,10 +79,14 @@ def _filters(
     min_amount: float | None = Query(None, description="minimum transaction amount"),
     max_amount: float | None = Query(None, description="maximum transaction amount"),
     guess: bool = Query(False, description="only the best guesses waiting to be checked"),
+    ids: str | None = Query(None, description="comma-separated transaction ids, 200 at most"),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict:
     """The filter set shared by the list and its summary. The parameters the actions have
     too go through TransactionFilter, so both read them alike; the rest are the Ledger's own."""
+    named = _split_csv(ids)
+    if named and len(named) > MOST_IDS:
+        raise HTTPException(status_code=422, detail=f"ids takes at most {MOST_IDS} at a time")
     accounts = [found for one in account_id or [] if (found := _known_account(conn, one))]
     try:
         shared = TransactionFilter(
@@ -110,6 +118,7 @@ def _filters(
         "min_amount": min_amount,
         "max_amount": max_amount,
         "guess": guess,
+        "ids": named,
     }
 
 

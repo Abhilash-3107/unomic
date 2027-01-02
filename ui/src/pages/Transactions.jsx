@@ -31,8 +31,8 @@ import { categoryName } from '../lib/categoryName.js'
 const PAGE_SIZE = 500
 // The most the server gives at once.
 const MOST_ROWS = 1000
-// A list read again re-reads the rows in use that left it, up to this many.
-const REREAD = 20
+// The most ids the server takes at once.
+const MOST_IDS = 200
 
 // A filter that takes several values: a checklist under its name, in the filter sheet.
 function MultiFilter({ label, options, selected, onChange }) {
@@ -114,10 +114,10 @@ const NO_SOURCES = new Set()
 const fieldsOf = full => Object.fromEntries([...NAME_FIELDS, ...LABEL_FIELDS].map(f => [f, full[f]]))
 
 // Where the rows in sight stand in the window, so that a list read again can be put back
-// under the person's eyes. Nothing to keep at the top, where new rows are to be seen.
+// under the person's eyes.
 function placeOfRows() {
   const scroller = document.querySelector('[data-txn-id]')?.closest('main')
-  if (!scroller?.scrollTop) return null
+  if (!scroller) return { rows: [] }
   const { top, bottom } = scroller.getBoundingClientRect()
   const rows = []
   for (const el of scroller.querySelectorAll('[data-txn-id]')) {
@@ -337,10 +337,16 @@ export default function Transactions() {
   listNow.current = transactions
   const selectedNow = useRef(selected)
   selectedNow.current = selected
+  const pointed = useRef(null) // the row under the pointer
+  const rowOf = el => el?.closest?.('tr')?.querySelector('[data-txn-id]')?.dataset.txnId
   function inUse() {
-    const focused = document.activeElement?.closest('tr')?.querySelector('[data-txn-id]')?.dataset.txnId
-    return new Set([...selectedNow.current, activeIdRef.current, focused].filter(Boolean))
+    // A row that leaves pulls up those below it, so the ones above the pointer wait for it.
+    const inSight = pointed.current ? placeOfRows().rows.map(([txnId]) => txnId) : []
+    const above = inSight.slice(0, inSight.indexOf(pointed.current) + 1)
+    return new Set([...selectedNow.current, activeIdRef.current, rowOf(document.activeElement), ...above].filter(Boolean))
   }
+  // Whether rows are on the screen only because they are in use.
+  const keeping = useRef(false)
   // Counts the lists read again that changed something, for what is worked out from them.
   const [stamp, setStamp] = useState(0)
   const place = useRef(null)
@@ -352,8 +358,9 @@ export default function Transactions() {
 
   // The list as it is now, behind the one on the screen: the same filters, as far down as the
   // person has read. What is in use stays where it is, whether or not it still fits the
-  // filters: the open transaction, the rows ticked, the row the keyboard is on. An open
-  // transaction's panel is not touched, so nothing half-typed in it is lost.
+  // filters: the open transaction, the rows ticked, the row the keyboard is on, and those
+  // down to the pointer. An open transaction's panel follows its label and keeps what is
+  // half-typed in it (AnnotationPanel).
   async function readAgain() {
     if (!ready) return true // the first read is still to come
     if (reading.current.list || reading.current.more) return 'later'
@@ -379,19 +386,23 @@ export default function Transactions() {
       }
     }
 
-    let read, totals, found
+    let read, totals
+    const asked = new Set()
+    const found = new Map()
     try {
       [read, totals] = await Promise.all([
         readRows(),
         api.get(`/transactions/summary?${buildScopeParams()}`),
       ])
       const there = new Set(read.rows.map(t => t.id))
-      const gone = [...inUse()].filter(txnId => !there.has(txnId) && listNow.current.some(t => t.id === txnId))
-      found = new Map(await Promise.all(gone.slice(0, REREAD).map(async txnId => [
-        txnId,
-        // Not there any more is an answer; anything else leaves the row as it was.
-        await api.get(`/transactions/${txnId}`).catch(e => (e?.status === 404 ? 'removed' : null)),
-      ])))
+      for (const txnId of inUse()) if (!there.has(txnId)) asked.add(txnId)
+      const ids = [...asked]
+      for (let at = 0; at < ids.length; at += MOST_IDS) {
+        const rows = await api.get(`/transactions?${new URLSearchParams({
+          ids: ids.slice(at, at + MOST_IDS), include: 'annotation', limit: MOST_IDS,
+        })}`)
+        rows.forEach(t => found.set(t.id, t))
+      }
     } catch {
       return overtaken() || disturbed() ? 'later' : false
     }
@@ -399,27 +410,26 @@ export default function Transactions() {
     if (disturbed()) return 'later'
 
     const shown = listNow.current
-    const merged = mergeRows(
-      shown,
-      read.rows,
-      { held: new Set([...inUse()].filter(txnId => found.get(txnId) !== 'removed')), compare },
-    )
-    let changed = false
-    const next = merged.map(t => {
-      const full = found.get(t.id)
-      if (!full || Object.entries(fieldsOf(full)).every(([f, v]) => JSON.stringify(v) === JSON.stringify(t[f]))) return t
-      changed = true
-      return { ...t, ...fieldsOf(full) }
-    })
+    const there = new Set(read.rows.map(t => t.id))
+    const using = inUse()
+    // One that was asked for and not found is not there any more.
+    const kept = shown.filter(t => using.has(t.id) && !there.has(t.id) && (found.has(t.id) || !asked.has(t.id)))
+      .map(t => found.get(t.id) ?? t)
+    keeping.current = kept.length > 0
+    const next = mergeRows(shown, read.rows, kept, compare)
     lastRead.current = read.rows.at(-1) ?? null
-    if (changed || merged !== shown) {
-      place.current = placeOfRows()
+    if (next !== shown) {
+      // At the top, new rows are to be seen.
+      const before = placeOfRows()
+      place.current = before.scroller?.scrollTop ? before : null
       setTransactions(next)
       setAnnotationMap(buildAnnotationMap(next))
       const ids = new Set(next.map(t => t.id))
       setSelected(prev => ([...prev].every(txnId => ids.has(txnId)) ? prev : new Set([...prev].filter(txnId => ids.has(txnId)))))
       setStamp(n => n + 1)
     }
+    const open = found.get(activeIdRef.current) ?? read.rows.find(t => t.id === activeIdRef.current)
+    if (open) showRecord(open)
     setSummary(prev => (JSON.stringify(prev) === JSON.stringify(totals) ? prev : totals))
     setHasMore(read.more)
     setLoadError(null)
@@ -428,7 +438,10 @@ export default function Transactions() {
     if (uncategorisedMonth) reloadElsewhere()
     return true
   }
-  useAutoRefresh(readAgain, { onChanged: patchUndone })
+  const askAgain = useAutoRefresh(readAgain, { onChanged: patchUndone })
+  // What was kept for a person goes once they let go of it.
+  const letGo = useCallback(() => { if (keeping.current) askAgain() }, [askAgain])
+  useEffect(() => { if (selected.size === 0) letGo() }, [selected, letGo])
 
   useEffect(() => { if (ready) loadTransactions() }, [ready, loadTransactions])
   useEffect(() => { if (ready) loadGuessCount() }, [ready, loadGuessCount])
@@ -658,9 +671,9 @@ export default function Transactions() {
 
   // The payment's own record decides what the panel shows: its annotation, if any.
   function showRecord(full) {
-    setActiveTxn(prev => (prev?.id === full.id ? { ...prev, ...nameFields(full) } : prev))
+    setActiveTxn(prev => (prev?.id === full.id ? { ...prev, ...nameFields(full), guess: full.guess } : prev))
     if (full.annotation_id) {
-      setActiveAnnotation({
+      setActiveAnnotation(prev => ({
         id: full.annotation_id,
         category: full.category,
         subcategory: full.subcategory,
@@ -668,9 +681,10 @@ export default function Transactions() {
         tags: full.tags,
         confidence: full.confidence,
         source: full.source,
-        // dev mode only: backend attaches the reasoning trace when DEV_MODE is on
-        reasoning: full.reasoning ?? null,
-      })
+        // dev mode only: backend attaches the reasoning trace when DEV_MODE is on, to one
+        // transaction's own read; a row of the list has none.
+        reasoning: full.reasoning ?? (prev?.category === full.category && prev?.source === full.source ? prev.reasoning : null) ?? null,
+      }))
     } else {
       setActiveAnnotation(null)
     }
@@ -786,13 +800,13 @@ export default function Transactions() {
       tags: saved.tags,
       confidence: saved.confidence,
       source: saved.source,
-      // A person's own answer is never a guess.
-      guess: false,
     }
+    // A person's own answer is never a guess; tags put on a guess leave it one.
+    const own = saved.source === 'manual' ? { guess: false } : {}
     edits.current++
     setAnnotationMap(prev => ({ ...prev, [txnId]: ann }))
     setTransactions(prev => prev.map(t =>
-      t.id === txnId ? { ...t, ...ann, id: t.id, annotation_id: saved.id } : t
+      t.id === txnId ? { ...t, ...ann, ...own, id: t.id, annotation_id: saved.id } : t
     ))
     // Calling a paired payment something other than Self Transfers takes the pair
     // apart on the server: the payment on the other side is To sort again, so its
@@ -959,7 +973,8 @@ export default function Transactions() {
       setBeside({
         of: besideOf,
         ...(category
-          ? { back: row ? Math.round(row.gross) - Math.round(row.net) : 0 }
+          // More back than out is a figure no one pressed: the line stays as it is.
+          ? { after: row && row.net >= 0 && Math.round(row.gross) > Math.round(row.net) ? row.net : null }
           : { invested, moved: summary.money_out - spent - invested }),
       })
     }).catch(() => { if (!stale) setBeside(null) }) // the line stands without it
@@ -968,7 +983,8 @@ export default function Transactions() {
   const notSpent = beside?.of === besideOf ? beside : null
   const also = [['invested', 'invested'], ['moved', 'moved between your accounts']]
     .filter(([key]) => Math.round(notSpent?.[key] ?? 0) > 0)
-  const cameBack = notSpent?.back > 0 && <><Amount value={notSpent.back} decimals={0} /> refunded or paid back</>
+  // The line ends on it: what came back is in it, and is not said again as "in".
+  const after = notSpent?.after != null && <><Amount value={notSpent.after} decimals={0} /> after refunds and paybacks</>
 
   // On a phone those two go under the line, quieter: in the middle of it they push "in"
   // out of sight among the figures.
@@ -982,10 +998,10 @@ export default function Transactions() {
       {count(summary.count, 'transaction')}
       {' · '}<Amount value={summary.money_out} decimals={0} /> out
       {!stacked && also.length > 0 && <>, including {notSpentWords}</>}
-      {!stacked && cameBack && <>, less {cameBack}</>}
-      {' · '}<Amount value={summary.money_in} decimals={0} /> in
+      {!stacked && after && <>, {after}</>}
+      {!after && <>{' · '}<Amount value={summary.money_in} decimals={0} /> in</>}
       {stacked && also.length > 0 && <span className="block text-sm">Out includes {notSpentWords}</span>}
-      {stacked && cameBack && <span className="block text-sm">Less {cameBack}</span>}
+      {stacked && after && <span className="block text-sm">{after}</span>}
     </span>
   ) : (
     <span>{`${transactions.length}${hasMore ? '+' : ''} ${transactions.length === 1 ? 'transaction' : 'transactions'}`}</span>
@@ -1185,7 +1201,12 @@ export default function Transactions() {
         />
       ) : (
         <>
-          <div className="border-t border-rule">
+          <div
+            data-list
+            className="border-t border-rule"
+            onPointerOver={e => { pointed.current = rowOf(e.target) ?? null }}
+            onPointerLeave={() => { pointed.current = null; letGo() }}
+          >
             <TransactionTable
               transactions={transactions}
               annotationMap={annotationMap}
