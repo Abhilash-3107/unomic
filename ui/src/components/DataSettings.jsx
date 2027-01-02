@@ -6,6 +6,7 @@ import ConfirmDialog from './ConfirmDialog.jsx'
 import { Button, Checkbox } from './ui'
 import RemoveSampleData from './RemoveSampleData.jsx'
 import RestorePoints from './RestorePoints.jsx'
+import YourNameSettings from './YourNameSettings.jsx'
 import { useDemoData } from '../contexts/DemoDataContext.jsx'
 import { couldnt } from '../lib/errors.js'
 import { count } from '../lib/plural.js'
@@ -103,6 +104,8 @@ export default function DataSettings() {
 
   return (
     <div className="space-y-8">
+      <YourNameSettings />
+
       {removable && (
         <section aria-labelledby="sample-title">
           <h2 id="sample-title" className="mb-1 text-base font-medium text-ink">Sample data</h2>

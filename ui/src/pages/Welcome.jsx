@@ -10,43 +10,28 @@ import { useModelChosen } from '../contexts/ModelChosenContext.jsx'
 import { useMonthStates } from '../contexts/MonthStatesContext.jsx'
 import { useToast } from '../contexts/ToastContext.jsx'
 import ModelChoice from '../components/ModelChoice.jsx'
-import { Button, Field, InlineError, Input, Skeleton } from '../components/ui'
+import YourNameFields from '../components/YourNameFields.jsx'
+import { Button, InlineError, Skeleton } from '../components/ui'
 import { couldnt } from '../lib/errors.js'
 import { focusTitle } from '../lib/focusTitle.js'
 import { useModelForm } from '../lib/useModelForm.js'
+import { useYourName } from '../lib/useYourName.js'
 
 const TITLE = 'text-[1.625rem] font-medium leading-tight tracking-[-0.015em] text-balance text-ink outline-none max-nav:text-[1.3125rem]'
 
 // First the name. Both fields can be left empty.
 function YourName({ onDone }) {
   const toast = useToast()
-  const [name, setName] = useState('')
-  // null while it follows the first field.
-  const [bankName, setBankName] = useState(null)
+  const form = useYourName()
   const [saving, setSaving] = useState(false)
-  const typed = useRef(false)
-  const kept = useRef(false) // a name was given before, so an empty one takes it away
-
-  // Someone who comes back finds what they gave.
-  useEffect(() => {
-    let stale = false
-    api.get('/config/you').then(you => {
-      kept.current = !!(you?.name || you?.bank_name)
-      if (stale || typed.current) return
-      setName(you?.name ?? '')
-      if (you?.bank_name) setBankName(you.bank_name)
-    }, () => {})
-    return () => { stale = true }
-  }, [])
 
   async function submit(event) {
     event.preventDefault()
     if (saving) return
-    const you = { name: name.trim(), bank_name: (bankName ?? name).trim() }
-    if (you.name || you.bank_name || kept.current) {
+    if (form.changed) {
       setSaving(true)
       try {
-        await api.put('/config/you', you)
+        await form.save()
       } catch (e) {
         toast(couldnt('save your name', e), 'error')
       }
@@ -57,14 +42,7 @@ function YourName({ onDone }) {
   return (
     <form onSubmit={submit}>
       <h1 className={TITLE}>Welcome to Unomic</h1>
-      <div className="mt-8 space-y-6">
-        <Field label="What should we call you?">
-          <Input autoFocus autoComplete="name" maxLength={80} value={name} onChange={e => { typed.current = true; setName(e.target.value) }} />
-        </Field>
-        <Field label="Your name as your bank prints it" hint="Your full name, as on your statement. It helps us recognise transfers between your own accounts.">
-          <Input autoComplete="off" maxLength={80} value={bankName ?? name} onChange={e => { typed.current = true; setBankName(e.target.value) }} />
-        </Field>
-      </div>
+      <div className="mt-8"><YourNameFields form={form} autoFocus /></div>
       <div className="mt-8 flex flex-wrap gap-2">
         <Button type="submit" variant="primary" loading={saving}>Continue</Button>
         <Button variant="ghost" onClick={onDone}>Skip</Button>
