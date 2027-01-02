@@ -653,6 +653,7 @@ test.describe('J4 many waiting, by payee', () => {
     await expect(offer).toBeVisible()
     await page.waitForTimeout(1500)
     await expect(page).toHaveURL(/#\/check$/)
+    await expect(page.getByText('You checked 6 transactions.')).toBeVisible()
     await offer.click()
     const ask = page.getByRole('dialog', { name: 'Apply "Shopping" to similar transactions?' })
     await ask.getByRole('button', { name: /^Apply to \d+ transactions$/ }).click()

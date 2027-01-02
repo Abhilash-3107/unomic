@@ -102,16 +102,6 @@ const POLICY_DEFAULT_MAX = 500
 // real category either).
 const NO_COUNTS = { unsorted: 0, guesses: 0, set_aside: 0, set_aside_unsorted: 0, months: {} }
 
-// What this visit did, under the finish when something is still set aside.
-function statsLine(stats) {
-  return [
-    `${stats.confirmed} confirmed`,
-    `${stats.edited} corrected`,
-    stats.paired > 0 && `${stats.paired} paired`,
-    stats.sorted > 0 && `${stats.sorted} categorised by hand`,
-    `${stats.skipped} set aside`,
-  ].filter(Boolean).join(' · ')
-}
 // More than this waiting when Check opens: by payee. Fewer: one at a time.
 const ONE_AT_A_TIME_UP_TO = 5
 
@@ -171,16 +161,18 @@ function focusHeading() {
 // An undo can take a category, or its old name, back.
 window.addEventListener(UNDONE_EVENT, () => { _catCache = null })
 
-// Which month Check asks about, with how many wait in each. Nothing to choose, no control.
+// Which month Check asks about, with how many wait in the others: the title says it for the
+// one chosen. Nothing to choose, no control.
 function MonthChoice({ month, waiting, disabled, focused, onPick }) {
   const months = [...new Set([...Object.keys(waiting), ...(month ? [month] : [])])].sort().reverse()
-  if (!month && months.length < 2) return null
+  if (months.length < 2) return null
   const all = Object.values(waiting).reduce((t, n) => t + n, 0)
+  const others = (value, n) => (value === month ? '' : ` (${n})`)
   return (
     <div className="w-52 max-w-full">
       <Select autoFocus={focused} value={month ?? ''} disabled={disabled} onChange={e => onPick(e.target.value || null)} aria-label="Month to check">
-        <option value="">All months ({all})</option>
-        {months.map(m => <option key={m} value={m}>{pickerTitle(m)} ({waiting[m] ?? 0})</option>)}
+        <option value="">All months{others(null, all)}</option>
+        {months.map(m => <option key={m} value={m}>{pickerTitle(m)}{others(m, waiting[m] ?? 0)}</option>)}
       </Select>
     </div>
   )
@@ -241,9 +233,9 @@ function Check({ month, picked }) {
     savingRef.current = false
     setSaving(false)
   }
-  // Per-card outcome keyed by transaction_id ('confirmed' | 'edited' | 'sorted'
-  // | 'skipped'). Stats and progress are derived from this, so a payment answered
-  // twice (after an undo) is counted once, in its latest bucket.
+  // Per-card outcome keyed by transaction_id ('confirmed' | 'edited' | 'paired'
+  // | 'skipped'). Progress is derived from this, so a payment answered twice
+  // (after an undo) is counted once.
   const [outcomes, setOutcomes] = useState({})
   // The payments answered or set aside in this session, in order, each as it was shown and with
   // the answer it got: what Previous goes back to and what the queue panel lists beside the waiting ones.
@@ -529,21 +521,14 @@ function Check({ month, picked }) {
     typeaheadRef.current?.focus()
   }, [picking, viewId])
 
-  // One tally per resolved card: a card re-decided after an undo moves between
-  // buckets instead of being counted twice.
-  const stats = useMemo(() => {
-    const s = { confirmed: 0, edited: 0, paired: 0, sorted: 0, skipped: 0 }
-    for (const outcome of Object.values(outcomes)) s[outcome] += 1
-    return s
-  }, [outcomes])
   const handled = Object.keys(outcomes).length
+  const answeredCount = Object.values(outcomes).filter(outcome => outcome !== 'skipped').length
 
-  // 'confirmed' agreed with the guess; 'edited' corrected it; 'sorted' answered a payment that had no real guess;
+  // 'confirmed' agreed with the guess; 'edited' is any other category, or the first;
   // 'paired' is a transfer between the user's own accounts (pairAnswer).
   function answeredAs(item, label) {
-    if (!isRealCategory(item.category)) return 'sorted'
     const sameTags = !label.tags || JSON.stringify(label.tags) === JSON.stringify(tagsOf(item))
-    return sameTags && sameLabel(label.category, label.subcategory, item) ? 'confirmed' : 'edited'
+    return isRealCategory(item.category) && sameTags && sameLabel(label.category, label.subcategory, item) ? 'confirmed' : 'edited'
   }
 
   function record(group, outcomeOf, label = null) {
@@ -1158,7 +1143,6 @@ function Check({ month, picked }) {
 
   // The last answer is given: back to the month, which says so and offers Undo. Something
   // set aside, or a question still open here, keeps the finish on this page.
-  const answeredCount = handled - stats.skipped
   // Whether an answer given here is one the app will know again: only a payee with a key of
   // its own is remembered, so nothing is promised before such a payee has been answered.
   const remembers = done.some(d => d.item.counterparty_key && d.outcome !== 'skipped' && d.outcome !== 'paired')
@@ -1320,13 +1304,13 @@ function Check({ month, picked }) {
               <h2 className="text-base font-medium text-ink">
                 {count(snoozedCount, 'transaction')} {many ? 'are' : 'is'} set aside for later
               </h2>
-              <p className="text-muted">
-                {counts.set_aside_unsorted === snoozedCount
-                  ? `${many ? 'They still have' : 'It still has'} no category.`
-                  : counts.set_aside_unsorted === 0
-                    ? `${many ? 'They are' : 'It is'} still unchecked.`
-                    : `${counts.set_aside_unsorted} still with no category, the rest unchecked.`}
-              </p>
+              {counts.set_aside_unsorted > 0 && (
+                <p className="text-muted">
+                  {counts.set_aside_unsorted === snoozedCount
+                    ? `${many ? 'They still have' : 'It still has'} no category.`
+                    : `${counts.set_aside_unsorted} of them still ${counts.set_aside_unsorted === 1 ? 'has' : 'have'} no category.`}
+                </p>
+              )}
               <Button variant="ghost" onClick={restoreSnoozed}>
                 {month ? 'Bring back everything set aside' : `Check ${many ? 'them' : 'it'} now`}
               </Button>
@@ -1334,7 +1318,7 @@ function Check({ month, picked }) {
           ) : (
             <h2 className="text-base font-medium text-ink">Nothing to check{month ? ` in ${monthName(month)}` : ''}</h2>
           )}
-          {handled > 0 && <p className="text-sm text-muted">{statsLine(stats)}</p>}
+          {answeredCount > 0 && <p className="text-sm text-muted">You checked {count(answeredCount, 'transaction')}.</p>}
           <div className="mt-2 flex flex-wrap items-center justify-center gap-3">
             {hasTransactions && (
               <Button variant="primary" as={Link} to={monthPath}>Back to {month ? monthName(month) : 'This month'}</Button>
@@ -1372,7 +1356,6 @@ function Check({ month, picked }) {
   // The server's count of everything waiting; the list it sent may be shorter.
   const waiting = counts.unsorted + counts.guesses
   const toCheck = Math.max(waiting, queue.length)
-  const bare = queue.filter(it => !isRealCategory(it.category)).length
   const groups = listView ? checkGroups(queue) : []
   // The row the keyboard is bound for has to be on the list, however far down it is.
   const revealed = listView && listFocusRef.current?.id != null ? groupKeyOf(queue, listFocusRef.current.id) : null
@@ -1380,8 +1363,8 @@ function Check({ month, picked }) {
   // in them; else over this visit's answers.
   const sure = span && waiting <= queue.length ? span.total - waiting - counts.set_aside : null
   const checkedSoFar = sure != null && sure >= 0
-    ? { done: sure, of: span.total, words: 'checked or sure', in: joinWords(span.months.map(monthName)) }
-    : { done: answeredCount, of: total }
+    ? { done: sure, of: span.total, words: 'Checked or sure', in: span.months.length === 1 ? monthName(span.months[0]) : `${span.months.length} months` }
+    : { done: answeredCount, of: total, words: 'Checked' }
   // The run can only help when a model is there to ask, and not after one has
   // already left these payments bare.
   const canSort = aiActive && !sortRan
@@ -1400,14 +1383,7 @@ function Check({ month, picked }) {
           </>
         )}
       />
-      <Steps
-        at={2}
-        notes={[
-          'Done',
-          bare > 0 ? `${bare} without a guess` : 'Done',
-          mode === 'batch' ? `${count(new Set(queue.map(it => it.group_key)).size, 'payee')} left` : `${queue.length} left`,
-        ]}
-      />
+      <Steps at={2} />
       <div className="mt-6 max-nav:mt-3">
         <CategorisingLine note={NOT_FINAL} className="mb-4" />
         {sideFailures.length > 0 && (
@@ -1432,7 +1408,7 @@ function Check({ month, picked }) {
         )}
         {policyCard}
         {waiting > queue.length && (
-          <p className="mb-3 text-sm text-muted">Showing the first {queue.length} of {waiting} waiting.</p>
+          <p className="mb-3 text-sm text-muted">Showing the first {queue.length}.</p>
         )}
 
         {!listView && mode === 'batch' && (
@@ -1443,9 +1419,9 @@ function Check({ month, picked }) {
             <>
               <BatchList groups={groups} reveal={revealed} saving={batchKey} onConfirm={confirmMany} onAnswer={answerRow} onOpen={openCard} onGone={rowGone} locked={busy} />
               <Card as="aside" aria-label="How far along">
-                <p className="text-muted">Checked</p>
+                <p className="text-muted">{checkedSoFar.words}</p>
                 <p className="text-[2rem] font-medium leading-tight tracking-[-0.02em] text-ink">{checkedSoFar.done} of {checkedSoFar.of}</p>
-                {checkedSoFar.words && <p className="text-sm text-muted">{checkedSoFar.words}, in {checkedSoFar.in}</p>}
+                {checkedSoFar.in && <p className="text-sm text-muted">In {checkedSoFar.in}</p>}
                 <div
                   role="progressbar"
                   aria-label="Check progress"
