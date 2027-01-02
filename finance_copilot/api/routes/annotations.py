@@ -250,6 +250,7 @@ def enqueue_annotation_job(
     *,
     transaction_ids: list[str] | None = None,
     queue: bool = False,
+    model: str | None = None,
 ) -> dict:
     """Record a sorting job and wake the job runner, which runs it in its turn.
 
@@ -259,7 +260,8 @@ def enqueue_annotation_job(
     duplicate LLM calls and could overwrite a manual label created mid-run.
     With queue=True (a statement that just landed) the new job is recorded
     anyway and waits in line, so the statement is sorted once the jobs ahead of
-    it finish.
+    it finish. `model` is for a statement put back with the model it had (a model_now);
+    everything else takes the one chosen now.
     """
     # Reap + guard + insert must be atomic against a concurrent request (a
     # double-click or a second tab). SQLite serializes writes but not a
@@ -283,6 +285,9 @@ def enqueue_annotation_job(
             "ORDER BY (status = 'running') DESC, created_at, id LIMIT 1"
         ).fetchone()
         if inflight is not None and not queue:
+            # Asked for by the person, so a statement still in line is for the model they have now.
+            conn.execute("UPDATE annotation_jobs SET model = ? WHERE statement_id = ? AND status = 'queued' "
+                         "AND kind = 'annotate'", (model_now(conn), statement_id))
             conn.commit()
             # Say it's a re-attach and to what: the in-flight job may be a
             # different kind (a re-embed) or another statement's run, and the
@@ -299,7 +304,7 @@ def enqueue_annotation_job(
         conn.execute(
             "INSERT INTO annotation_jobs (id, statement_id, transaction_ids, model) VALUES (?, ?, ?, ?)",
             (job_id, statement_id, json.dumps(transaction_ids) if transaction_ids is not None else None,
-             model_now(conn)),
+             model or model_now(conn)),
         )
         conn.commit()
     except Exception:
@@ -383,6 +388,12 @@ def start_auto_annotate_job(
     return enqueue_annotation_job(conn, body.statement_id, transaction_ids=body.transaction_ids)
 
 
+def _without_model(row: sqlite3.Row) -> dict:
+    """A job as it is shown. The model it was given is the runner's: its address can hold a
+    password."""
+    return {key: row[key] for key in row.keys() if key != "model"}
+
+
 @router.get("/jobs")
 def list_active_annotation_jobs(active: int = 0, conn: sqlite3.Connection = Depends(get_db)):
     """List annotation jobs; with ?active=1 return only the in-flight one (if any).
@@ -400,7 +411,7 @@ def list_active_annotation_jobs(active: int = 0, conn: sqlite3.Connection = Depe
     rows = conn.execute(f"SELECT * FROM annotation_jobs {where} ORDER BY {order}").fetchall()
     jobs = []
     for row in rows:
-        job = dict(row)
+        job = _without_model(row)
         if job.get("result"):
             job["result"] = json.loads(job["result"])
         jobs.append(job)
@@ -417,7 +428,7 @@ def get_annotation_job(job_id: str, conn: sqlite3.Connection = Depends(get_db)):
     row = conn.execute("SELECT * FROM annotation_jobs WHERE id = ?", (job_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    job = dict(row)
+    job = _without_model(row)
     if job.get("result"):
         job["result"] = json.loads(job["result"])
     return job

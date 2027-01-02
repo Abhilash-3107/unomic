@@ -22,6 +22,7 @@ from finance_copilot.db.queries.accounts import (
     delete_empty_accounts,
     label_for_statement,
 )
+from finance_copilot.db.queries.app_settings import RULES_ONLY
 from finance_copilot.db.queries.embeddings import delete_embeddings
 from finance_copilot.db.queries.months import refuse_closed, refuse_closed_payments
 from finance_copilot.db.queries.statement_bin import BinError, list_bin, move_to_bin, put_back
@@ -347,13 +348,16 @@ def put_back_statement(conn: sqlite3.Connection, statement_id: str) -> dict:
 
 
 def queue_the_waiting_sort(conn: sqlite3.Connection, statement_id: str, result: dict) -> None:
-    """A sort that was waiting when the statement was deleted waits again."""
+    """A sort that was waiting when the statement was deleted waits again, for the model it
+    was given. One deleted by a version that kept no model is left to the rules: it must not
+    go to a service chosen since."""
     from finance_copilot.api.routes.annotations import enqueue_annotation_job
 
-    if result.pop("was_waiting_to_sort"):
+    if waited := result.pop("was_waiting_to_sort"):
+        model = waited["model"] if isinstance(waited, dict) else RULES_ONLY
         # As for an upload: the statement is back, and "Sort again" works if this does not.
         try:
-            enqueue_annotation_job(conn, statement_id, queue=True)
+            enqueue_annotation_job(conn, statement_id, queue=True, model=model)
         except Exception:
             logger.exception("could not queue sorting for statement %s", statement_id)
 

@@ -109,6 +109,10 @@ def get_llm_config(conn: sqlite3.Connection, include_secret: bool = False) -> di
     return cfg
 
 
+# A job's model (model_now) that is none at all.
+RULES_ONLY = json.dumps({"llm_provider": "none", "embedding_provider": "none"})
+
+
 def model_now(conn: sqlite3.Connection) -> str | None:
     """The choice of model as a job keeps it, None before the first choice. Whether there was
     a key, never the key. Without the matching model: the stored vectors are of one model, so

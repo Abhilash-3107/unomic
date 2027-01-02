@@ -147,11 +147,11 @@ describe('Upload', () => {
   it('does not blame the AI in use now for what an earlier choice left', async () => {
     ledger.statements = [stmt]
     jobCtx.startAnnotation.mockResolvedValue({
-      total_processed: 8, rule_matched: 5, llm_annotated: 0, llm_failed: 3, ai_active: true, llm_error: 'x', model_changed: true,
+      total_processed: 8, rule_matched: 5, llm_annotated: 0, llm_failed: 3, ai_active: true, llm_error: 'x', model_changed: 'other',
     })
     renderUpload()
     await categoriseAgain()
-    expect(await screen.findByText(/You changed your AI choice before this finished.*use Categorise again for the rest/)).toBeInTheDocument()
+    expect(await screen.findByText(/You changed your AI choice before this finished.*Use Categorise again for the rest/)).toBeInTheDocument()
     expect(screen.queryByText(/stopped answering/)).not.toBeInTheDocument()
   })
 

@@ -312,9 +312,13 @@ export default function AddStatements() {
   const settled = entries.length > 0 && !entries.some(e => ['ready', 'uploading', 'sorting'].includes(e.status))
   const sortedEntries = entries.filter(e => e.status === 'sorted')
   const needYou = sortedEntries.reduce((t, e) => t + (e.outcome?.needYou ?? 0), 0)
-  const earlier = needYou > 0 ? sortedEntries.map(e => earlierModel(e.result)).find(Boolean) ?? null : null
-  const noModel = needYou > 0 && !earlier && sortedEntries.some(e => e.result.ai_active === false)
-  const modelError = earlier ? null : sortedEntries.map(e => e.result.llm_error).find(Boolean) ?? null
+  // What a switch of model left is told apart from what the model in use could not do.
+  const switched = sortedEntries.filter(e => earlierModel(e.result))
+  const others = sortedEntries.filter(e => !switched.includes(e))
+  const earlier = switched.find(e => e.outcome?.needYou > 0)?.result ?? null
+  const leftByOthers = others.reduce((t, e) => t + (e.outcome?.needYou ?? 0), 0)
+  const noModel = leftByOthers > 0 && others.some(e => e.result.ai_active === false)
+  const modelError = others.map(e => e.result.llm_error).find(Boolean) ?? null
   // Something the person has to hear before moving on keeps them here.
   const quiet = settled && refused.length === 0 && !noModel && !modelError && !earlier && entries.every(e =>
     e.status === 'sorted' && !e.statement.warnings?.length && e.statement.balance_check?.balanced !== false)
@@ -459,7 +463,9 @@ export default function AddStatements() {
         {settled && !quiet && added.length > 0 && (
           <div role="status" className="space-y-3">
             {earlier && (
-              <p className="text-muted">{earlier} If another model is connected, use Categorise again on Statements for the rest.</p>
+              <p className="text-muted">
+                {earlierModel(earlier)}{earlier.model_changed === 'other' && ' Use Categorise again on Statements for the rest.'}
+              </p>
             )}
             {modelError && (
               <p className="text-warning">
@@ -470,7 +476,7 @@ export default function AddStatements() {
             {noModel && (
               <p className="text-muted">
                 No model is connected, so only your rules and remembered payees were used.{' '}
-                {needYou === 1 ? '1 transaction is' : `${needYou} transactions are`} left for you to categorise. You can connect one in{' '}
+                {leftByOthers === 1 ? '1 transaction is' : `${leftByOthers} transactions are`} left for you to categorise. You can connect one in{' '}
                 <Link to="/settings/categorising" className={LINK}>Settings › Categorising</Link>.
               </p>
             )}

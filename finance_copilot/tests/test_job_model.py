@@ -38,6 +38,8 @@ class Models:
         self.elsewhere: set[str] = set()  # names Ollama runs on another computer
         self.at, self.then = 0, None
         self.broken = False  # every service and Ollama answer with an error that may pass
+        self.picky = False  # every service refuses max_tokens, as some models do
+        self.silent: set[str] = set()  # where nothing answers
 
     def during(self, n, then):
         self.at, self.then = n, then
@@ -52,7 +54,11 @@ class Models:
     def __call__(self, request):
         where = request.url.netloc.decode()
         body = json.loads(request.content) if request.content else {}
+        if where in self.silent:
+            raise httpx.ConnectError("refused", request=request)
         if request.url.path == "/api/show":
+            if body["model"] == "not-there":
+                return httpx.Response(404, json={"error": "not found"}, request=request)
             about = {"remote_host": "https://ollama.example"} if body["model"] in self.elsewhere else {}
             return httpx.Response(200, json=about, request=request)
         if request.url.path == "/api/tags":
@@ -67,6 +73,9 @@ class Models:
         self.maybe_switch()
         if self.broken:
             return httpx.Response(503, headers={"retry-after": "0"}, request=request)
+        if self.picky and "max_tokens" in body:
+            refusal = {"code": "unsupported_parameter", "param": "max_tokens", "message": "no"}
+            return httpx.Response(400, json={"error": refusal}, request=request)
         said = {"role": "assistant", "content": LABEL}
         return httpx.Response(200, json={"message": said, "choices": [{"message": said}]}, request=request)
 
@@ -142,6 +151,21 @@ def test_a_statement_that_waits_goes_to_the_model_it_was_added_with(client, mode
     assert not result(client, second)["model_changed"] and result(client, first)["llm_annotated"] == 2
 
 
+def test_each_keeps_its_own_through_several_switches_and_a_restart(client, models):
+    for name, choice in (("s1", HERE), ("s2", HERE_TOO), ("s3", NONE)):
+        choose(client, choice)
+        add(name, 2)
+    choose(client, CLOUD)
+    add("s4", 1)
+    with get_connection() as conn:  # closed in the middle of the first
+        conn.execute("UPDATE annotation_jobs SET status = 'running', attempts = 1 WHERE statement_id = 's1'")
+        conn.commit()
+    restart()
+    run_all()
+    assert models.asked == [SMALL] * 2 + [SMALL_TWO] * 2 + [BIG]
+    assert set(labels()) == {"s1-0", "s1-1", "s2-0", "s2-1", "s4-0"}
+
+
 def test_a_switch_in_the_middle_leaves_the_running_one_with_its_model(client, models):
     choose(client, HERE)
     job = add()
@@ -187,7 +211,8 @@ def test_nothing_more_is_sent_to_a_service_that_is_no_longer_chosen(client, mode
     assert models.asked == ([BIG] * 2 if running else [])
     assert len(labels()) == len(models.asked)
     found = result(client, job)
-    assert (found["model_changed"], found["llm_failed"]) == (True, 4 - len(models.asked))
+    assert found["model_changed"] == ("none" if after is NONE else "other")
+    assert found["llm_failed"] == 4 - len(models.asked)
     assert found["llm_error"] and "sk-" not in str(found)
     # What is left is the person's, or the model's they have now when they ask for it.
     asked_before = len(models.asked)
@@ -204,7 +229,28 @@ def test_a_request_that_failed_is_not_sent_again_after_the_switch(client, models
     models.during(1, lambda: choose(client, NONE))
     run_all()
     assert models.asked == [BIG]
-    assert result(client, job)["model_changed"]
+    assert result(client, job)["model_changed"] == "none"
+
+
+@pytest.mark.parametrize("after", [NONE, OTHER_CLOUD], ids=["none", "another service"])
+def test_nor_is_one_whose_settings_were_refused(client, models, after, monkeypatch):
+    monkeypatch.setattr("finance_copilot.pipeline.llm._REFUSED_SETTINGS", {})
+    models.picky = True
+    choose(client, CLOUD)
+    add()
+    models.during(1, lambda: choose(client, after))
+    run_all()
+    assert models.asked == [BIG]
+
+
+def test_a_removed_key_is_not_sent_with_the_resend(client, models, monkeypatch):
+    monkeypatch.setattr("finance_copilot.pipeline.llm._REFUSED_SETTINGS", {})
+    models.picky = True
+    choose(client, CLOUD)
+    add("s1", 2)
+    models.during(1, lambda: choose(client, {"llm_api_key": "sk-made-up-new-0123"}))
+    run_all()
+    assert [key for _, key in models.keys].count("Bearer sk-made-up-one-0123") == 1
 
 
 def test_a_key_is_only_ever_sent_to_its_own_address(client, models):
@@ -247,7 +293,39 @@ def test_but_not_one_that_ollama_runs_elsewhere(client, models, name):
     models.during(1, lambda: choose(client, HERE))  # the same Ollama, a model that is here
     run_all()
     assert models.asked == [("127.0.0.1:9", name)]
-    assert result(client, job)["model_changed"]
+    assert result(client, job)["model_changed"] == "other"
+
+
+@pytest.mark.parametrize("name", ["small-cloud", "plain-name"])
+@pytest.mark.parametrize("after", [
+    {**HERE, "ollama_model": "not-there"}, {**HERE, "ollama_model": "big-cloud"}, HERE_TOO,
+], ids=["not downloaded", "another cloud model", "an Ollama that is not running"])
+def test_nor_when_it_cannot_be_told_where_the_new_one_runs(client, models, name, after):
+    models.elsewhere.add("plain-name")
+    models.silent.add("127.0.0.1:19")
+    choose(client, {**HERE, "ollama_model": name})
+    add()
+    models.during(1, lambda: choose(client, after))
+    run_all()
+    assert models.asked == [("127.0.0.1:9", name)]
+
+
+@pytest.mark.parametrize("after", [NONE, HERE, {"llm_model": "small"}], ids=["none", "ollama", "a model that is here"])
+def test_nor_through_ollamas_other_address(client, models, after):
+    address = {"llm_provider": "openai", "llm_base_url": "http://127.0.0.1:9/v1"}
+    choose(client, {**address, "llm_model": "big-cloud"})
+    add()
+    models.during(1, lambda: choose(client, after))
+    run_all()
+    assert models.asked == [("127.0.0.1:9", "big-cloud")]
+
+
+def test_another_path_at_the_same_host_is_another_place(client, models):
+    choose(client, CLOUD)
+    add()
+    models.during(1, lambda: choose(client, {"llm_base_url": "https://one.example/team/v1"}))
+    run_all()
+    assert models.asked == [BIG]
 
 
 def test_one_added_with_no_model_is_not_sent_to_one_chosen_later(client, models):
@@ -257,7 +335,7 @@ def test_one_added_with_no_model_is_not_sent_to_one_chosen_later(client, models)
     run_all()
     assert models.asked == []
     found = result(client, job)
-    assert (found["ai_active"], found["model_changed"], found["llm_error"]) == (False, True, None)
+    assert (found["ai_active"], found["model_changed"], found["llm_error"]) == (False, "other", None)
 
 
 def test_the_built_in_model_deleted_meanwhile_is_not_replaced(client, models):
@@ -267,7 +345,80 @@ def test_the_built_in_model_deleted_meanwhile_is_not_replaced(client, models):
     run_all()
     assert models.asked == []
     found = result(client, job)
-    assert found["model_changed"] and found["llm_error"] and found["llm_failed"] == 4
+    # It is the model that failed, not the switch that stopped it.
+    assert found["llm_error"] and found["llm_failed"] == 4 and found["model_changed"] is None
+
+
+def test_a_service_that_fails_is_not_put_down_to_a_switch(client, models):
+    choose(client, HERE)
+    job = add()
+    choose(client, CLOUD)
+    models.broken = True
+    run_all()
+    found = result(client, job)
+    assert found["llm_error"] and found["model_changed"] is None
+
+
+class TestAskedForByHand:
+    def test_a_statement_that_still_waits_gets_the_choice_now(self, client, models):
+        choose(client, HERE)
+        add("s1", 1)
+        add("s2", 2)
+        choose(client, HERE_TOO)
+        client.post("/api/annotations/auto-annotate/jobs", json={"statement_id": "s2"})
+        run_all()
+        assert models.asked == [SMALL] + [SMALL_TWO] * 2
+
+
+class TestDeletedAndPutBack:
+    def put_back(self, client, before=None):
+        assert client.delete("/api/statements/s1").status_code in (200, 204)
+        if before:
+            before()
+        change = client.get("/api/changes").json()[0]["id"]
+        answer = client.post(f"/api/changes/{change}/undo")
+        assert answer.status_code == 200, answer.text
+        assert "one.example" not in answer.text
+
+    def test_it_keeps_its_model(self, client, models):
+        choose(client, HERE)
+        add()
+        self.put_back(client, lambda: choose(client, CLOUD))
+        run_all()
+        assert models.asked == [SMALL] * 4
+
+    def test_one_with_no_model_is_not_sent_to_one(self, client, models):
+        choose(client, NONE)
+        add()
+        self.put_back(client, lambda: choose(client, CLOUD))
+        run_all()
+        assert models.asked == []
+
+    def test_one_deleted_by_an_older_version_is_left_to_rules(self, client, models):
+        def as_it_was():
+            with get_connection() as conn:
+                contents = json.loads(conn.execute("SELECT contents FROM statement_bin").fetchone()[0])
+                contents["was_waiting_to_sort"] = True
+                conn.execute("UPDATE statement_bin SET contents = ?", (json.dumps(contents),))
+                conn.commit()
+
+        choose(client, CLOUD)
+        add()
+        self.put_back(client, as_it_was)
+        run_all()
+        assert models.asked == []
+        client.post("/api/annotations/auto-annotate/jobs", json={"statement_id": "s1"})
+        run_all()
+        assert models.asked == [BIG] * 4
+
+    def test_one_deleted_before_any_choice_waits_for_it(self, client, models):
+        add()
+        self.put_back(client)
+        run_all()
+        assert models.asked == []
+        choose(client, HERE)
+        run_all()
+        assert models.asked == [SMALL] * 4
 
 
 class TestBeforeAnyChoice:
@@ -287,6 +438,7 @@ class TestBeforeAnyChoice:
         choose(client, HERE)
         job = add()
         with get_connection() as conn:  # as 0.10.0 left it
+            conn.execute("DROP TRIGGER annotation_jobs_model_forgotten")
             conn.execute("ALTER TABLE annotation_jobs DROP COLUMN model")
             conn.execute("DELETE FROM schema_migrations WHERE version = '056_job_model.sql'")
             conn.commit()
@@ -390,3 +542,18 @@ def test_no_key_is_kept_with_a_job(client, models):
     add()
     with get_connection() as conn:
         assert "sk-" not in str([tuple(r) for r in conn.execute("SELECT * FROM annotation_jobs")])
+
+
+def test_where_it_was_asked_is_forgotten_once_it_ends(client, models):
+    from finance_copilot.api.routes.annotations import reap_interrupted_jobs
+
+    choose(client, {**CLOUD, "llm_base_url": "https://me:secret@one.example/v1"})
+    job = add("s1", 1)
+    add("s2", 1)
+    assert "secret" not in client.get(f"/api/annotations/jobs/{job}").text + client.get("/api/annotations/jobs").text
+    runner.run_one()
+    with get_connection() as conn:
+        conn.execute("UPDATE annotation_jobs SET status = 'running', attempts = 2 WHERE statement_id = 's2'")
+        reap_interrupted_jobs(conn)
+        ended = conn.execute("SELECT status, model FROM annotation_jobs ORDER BY id").fetchall()
+    assert [tuple(r) for r in ended] == [("completed", None), ("failed", None)]

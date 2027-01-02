@@ -443,7 +443,7 @@ export default function Upload() {
             ))}
           </div>
           {earlier && (
-            <p className="mt-3 text-sm text-muted">{earlier} If another model is connected, use Categorise again for the rest.</p>
+            <p className="mt-3 text-sm text-muted">{earlier}{lastResult.model_changed === 'other' && ' Use Categorise again for the rest.'}</p>
           )}
           {lastResult.llm_error && !earlier && (
             <p className="mt-3 text-sm text-warning">

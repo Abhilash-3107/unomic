@@ -66,7 +66,7 @@ from finance_copilot.db.queries.review_policies import (
 from finance_copilot.db.queries.transactions import list_transactions
 from finance_copilot.db.queries.user_rules import annotation_for as user_rule_annotation
 from finance_copilot.db.queries.user_rules import list_user_rules, match_user_rule
-from finance_copilot.model_config import job_model_changed, job_model_gone, settle_job_matching
+from finance_copilot.model_config import choice_since, job_model_gone, settle_job_matching
 from finance_copilot.models.annotation import (
     Annotation,
     AnnotationCreate,
@@ -935,7 +935,7 @@ def auto_annotate(
         already_annotated=already_annotated_count,
         ai_active=settings.llm_provider != "none",
         llm_error=guard.reported_llm_error,
-        model_changed=job_model_changed(),
+        model_changed=choice_since(guard.llm_error),
         embed_error=guard.embed_error,
         rag_prompted_error=guard.reported_stage_error("rag_prompted"),
     )

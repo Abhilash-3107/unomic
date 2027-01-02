@@ -4,13 +4,12 @@
 // logs, and "Test connection" in Settings is where a provider problem is explained.
 import { count } from './plural.js'
 
-// Why a run left something when the AI choice has changed since it was given its model, null
-// when that is not why. The model in use now is not to blame, so it is not mentioned.
+// Why a run left something when that is because the AI choice has changed since it was given
+// its model, else null. `model_changed` is what is chosen now: "other" for a model, or "none".
 export function earlierModel(result) {
   if (!result?.model_changed) return null
-  if (result.ai_active === false) return 'This was added when no AI model was in use, so only your rules and remembered payees were used.'
-  if (result.llm_error) return 'You changed your AI choice before this finished, so the earlier model was not used for the rest.'
-  return null
+  if (result.ai_active === false) return 'No AI model was in use for this, so only your rules and remembered payees were used.'
+  return 'You changed your AI choice before this finished, so the earlier model was not used for the rest.'
 }
 
 // `devMode` is the only thing that adds which stage categorised how many: by rules, from history, by AI.

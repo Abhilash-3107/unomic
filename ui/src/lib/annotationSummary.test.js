@@ -32,15 +32,15 @@ describe('annotationSummary without dev mode', () => {
   })
 
   it('does not blame the model in use now for what an earlier one left', () => {
-    const changed = { ...base, model_changed: true, llm_annotated: 2, llm_failed: 6 }
+    const changed = { ...base, model_changed: 'other', llm_annotated: 2, llm_failed: 6 }
     expect(annotationSummary({ ...changed, llm_error: 'x' })).toEqual({
       type: 'info',
       message: 'You changed your AI choice before this finished, so the earlier model was not used for the rest. 9 categorised, 7 waiting for you',
     })
     expect(annotationSummary({ ...changed, llm_annotated: 0, ai_active: false }, true).message).toBe(
-      'This was added when no AI model was in use, so only your rules and remembered payees were used. 7 categorised, 7 waiting for you')
-    // It finished with its own model: nothing to explain.
-    expect(annotationSummary({ ...base, model_changed: true }).message).toBe('Categorised 11 transactions, 1 waiting for you')
+      'No AI model was in use for this, so only your rules and remembered payees were used. 7 categorised, 7 waiting for you')
+    // It left nothing because of the switch: nothing to explain.
+    expect(annotationSummary({ ...base, model_changed: null }).message).toBe('Categorised 11 transactions, 1 waiting for you')
   })
 
   it.each(['rule', 'rag', 'AI', 'history', 'remembered'])('never says %s', word => {
