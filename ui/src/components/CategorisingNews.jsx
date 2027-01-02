@@ -9,6 +9,9 @@ import { milestone } from '../lib/categorising.js'
 import { useCategorising } from '../lib/useCategorising.js'
 import { count } from '../lib/plural.js'
 
+// Set once it was said that similar transactions could not be matched, until they were again.
+const TOLD = 'unomic:matching-failed-told'
+
 // What is said about categorising wherever the person is: once when it is done, until it is
 // closed or overtaken (the person may be away from the screen), with what to do next, and to a
 // screen reader how far it is, a few times on the way.
@@ -33,8 +36,10 @@ export default function CategorisingNews() {
   useEffect(() => { if (pathname === '/check') toast.clear('categorising') }, [pathname, toast])
 
   useEffect(() => {
-    if (!ended?.shown || ended.id === said.current) return
+    if (!ended || ended.id === said.current) return
     said.current = ended.id
+    if (!ended.failed && !ended.matchingFailed) localStorage.removeItem(TOLD)
+    if (!ended.shown) return
     // More files are on their way in: it is not done yet.
     if (toCome) return
     // The adding screen says how its own files went, and so does the month it opens.
@@ -64,7 +69,9 @@ export default function CategorisingNews() {
       const next = left === null ? '' : left ? ` ${count(left, 'transaction')} to check.` : ' Nothing is left to check.'
       // Check shows them, and the month has its own way there.
       const there = pathname === '/check' || pathname.startsWith('/month')
-      toast(`Categorising is done.${next}`, 'success', {
+      const unmatched = ended.matchingFailed && !localStorage.getItem(TOLD)
+      if (unmatched) localStorage.setItem(TOLD, '1')
+      toast(`Categorising is done.${next}${unmatched ? ' Similar transactions could not be matched this time.' : ''}`, 'success', {
         duration: 0, key: 'categorising', action: left && !there ? open(left === 1 ? 'Check it' : 'Check them', '/check') : undefined,
       })
     })

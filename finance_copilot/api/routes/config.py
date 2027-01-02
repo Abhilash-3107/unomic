@@ -25,6 +25,7 @@ from finance_copilot.db.queries.app_settings import (
     set_you,
 )
 from finance_copilot.model_config import choice_problem, origin
+from finance_copilot.pipeline import embed
 from finance_copilot.pipeline.annotate import apply_own_name
 
 router = APIRouter()
@@ -130,8 +131,8 @@ def update_llm(body: LlmConfigPatch, conn: sqlite3.Connection = Depends(get_db))
     from finance_copilot.config import current_embedding_model
     from finance_copilot.db.queries.embeddings import ensure_vec_dimension, has_embeddings
 
+    before = settings.embedding_provider, current_embedding_model()
     connected_before = check.connected()
-    model_before = current_embedding_model()
     address = values.get("llm_base_url")
     if address is not None and origin(address) != origin(get_llm_config(conn)["llm_base_url"]):
         remove_llm_key(conn)  # a new key in `values` is stored below
@@ -139,8 +140,12 @@ def update_llm(body: LlmConfigPatch, conn: sqlite3.Connection = Depends(get_db))
     conn.commit()
     check.settings_changed(connected_before)
     out = get_llm_config(conn)
-    off = settings.embedding_provider == "none"
-    out["embedding_model_changed"] = not off and current_embedding_model() != model_before
+    off = settings.embedding_provider == "none" or (
+        settings.embedding_provider == "local" and not embed.local_embeddings_installed())
+    # Matching was turned on or moved, and something it would match with is not ready for it.
+    out["embedding_model_changed"] = (
+        not off and (settings.embedding_provider, current_embedding_model()) != before
+        and bool(embed.stale_embedding_rows(conn)))
     if not off and not has_embeddings(conn):
         ensure_vec_dimension(conn)  # nothing to lose, so the next transaction can be matched
     runner.wake()  # what waited for the choice

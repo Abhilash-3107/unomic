@@ -51,7 +51,7 @@ export function AnnotationJobProvider({ children }) {
     const ours = list.filter(j => j.kind === 'annotate' && j.id)
     if (!ours.length && !runNow.current) return
     const now = performance.now()
-    const r = runNow.current ??= { jobs: new Map(), since: now, pace: null, shown: false, behind: null, failed: false, stopped: false, earlier: null }
+    const r = runNow.current ??= { jobs: new Map(), since: now, pace: null, shown: false, behind: null, failed: false, stopped: false, earlier: null, matchingFailed: false }
     for (const { id, status, processed = 0, total = 0 } of ours) {
       // A job that failed is done with what it reached; the rest will not come.
       r.jobs.set(id, { done: processed, total: status === 'failed' ? processed : total, waits: status === 'queued' })
@@ -85,7 +85,7 @@ export function AnnotationJobProvider({ children }) {
     const r = runNow.current
     runNow.current = null
     setRun(null)
-    if (r && !told) setEnded({ id: ++endings.current, shown: r.shown, failed: r.failed, stopped: r.stopped, earlier: r.earlier })
+    if (r && !told) setEnded({ id: ++endings.current, shown: r.shown, failed: r.failed, stopped: r.stopped, earlier: r.earlier, matchingFailed: r.matchingFailed })
   }, [])
 
   // Show the progress card for whatever job the server is working on, and
@@ -118,6 +118,7 @@ export function AnnotationJobProvider({ children }) {
         if (r && result?.model_changed) {
           if (leftByRun(result)) r.earlier ??= result
         } else if (r && result?.llm_error) r.stopped = true
+        if (r) r.matchingFailed = !!result?.matching_failed
       } catch (e) {
         // One that is no longer there did not fail: it went with its statement.
         if (e.status === 404) runNow.current?.jobs.delete(first.id)

@@ -51,7 +51,8 @@ const steady = moves =>
  * in minutes as it is said, null while it is not known; `slow` is a model that has gone quiet.
  */
 export function observe(before, { done, total, now }) {
-  const fresh = !before || done < before.done
+  // Nothing is asked of the model until the run has counted what there is to do.
+  const fresh = !before?.total || done < before.done
   const pace = fresh ? { moves: [], movedAt: now, met: false, known: false, left: null } : { ...before }
   if (!fresh && done > before.done) {
     // The first move began before anyone was looking, or is the batch the rules settled.

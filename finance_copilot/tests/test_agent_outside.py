@@ -713,11 +713,13 @@ def test_a_restore_says_when_it_removed_the_key(conn):
 @pytest.mark.parametrize("address, removed", [
     ("https://old.example.net/v1", True), ("https://api.example.com/v2", False),
 ])
-def test_both_ways_to_restore_in_the_app_say_so(conn, address, removed):
+def test_both_ways_to_restore_in_the_app_say_so(conn, address, removed, monkeypatch):
     from fastapi.testclient import TestClient
 
     from finance_copilot.main import app
 
+    # Matching is made ready after a restore, and the next one would have to wait for that.
+    monkeypatch.setattr("finance_copilot.api.routes.embeddings.refresh_stale_embeddings_in_background", lambda: None)
     client = TestClient(app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1"})
     with_key(conn, address)
     point = saved(conn)
