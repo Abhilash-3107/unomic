@@ -124,9 +124,7 @@ export default function BatchList({ groups, saving, locked, reveal, onConfirm, o
     <Card as="section" aria-label="Waiting, by payee">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="text-ink">
-            {sureCount > 0 ? `We are fairly sure about ${sureCount}` : `${count(groups.length, 'payee')} to look at`}
-          </h2>
+          <h2 className="text-ink">{sureCount > 0 ? 'We are fairly sure about these' : 'These need a look'}</h2>
           <p className="text-sm text-muted">
             {sureCount > 0 ? 'Confirm them together, or one payee at a time.' : 'One answer covers all of that payee’s transactions.'}
           </p>

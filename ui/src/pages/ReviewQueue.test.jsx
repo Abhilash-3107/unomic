@@ -195,7 +195,8 @@ describe('the sort card', () => {
     expect(bar).toHaveAttribute('aria-valuemax', '2')
     expect(screen.getByRole('group', { name: /Payment to SWIGGY/ })).toContainElement(bar)
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('2 transactions to check')
-    expect(screen.getByRole('list', { name: 'Steps' })).toHaveTextContent('2 left')
+    // The steps say only which is which, and which are behind: the count is in the title.
+    expect(screen.getAllByRole('listitem').map(li => li.textContent)).toEqual(['Add statement (done)', 'Categorise (done)', 'Check'])
     expect(screen.getByText('1 of 2')).toBeInTheDocument()
   })
 
@@ -444,7 +445,7 @@ describe('ReviewQueue keyboard shortcuts', () => {
 
     await heading('UBER')
     expect(screen.getByText('2 of 2')).toBeInTheDocument()
-    expect(screen.getByRole('list', { name: 'Steps' })).toHaveTextContent('1 left')
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('1 transaction to check')
   })
 
 
@@ -538,7 +539,7 @@ describe('answering and undoing', () => {
     expect(mockApi.post).toHaveBeenLastCalledWith(...undoOf('tok-1'))
   })
 
-  it('counts a tags edit alone as corrected, not confirmed', async () => {
+  it('takes a tags edit alone as an answer of its own, not as agreeing with the guess', async () => {
     const user = userEvent.setup()
     mockApi.post.mockImplementation(path => {
       if (path === '/annotations/review-queue/skip') { snoozed = 1; return Promise.resolve({ change_id: 's' }) }
@@ -552,7 +553,10 @@ describe('answering and undoing', () => {
     await user.click(screen.getByRole('button', { name: /^Save as Food/ }))
     await heading('UBER')
     key('s')
-    expect(await screen.findByText('0 confirmed · 1 corrected · 1 set aside')).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Look back at your answers' }))
+    key('p')
+    await heading('SWIGGY')
+    expect(screen.getByText('You categorised this as Food.')).toBeInTheDocument()
   })
 
   it('sends what the card showed, and reads the list again when that was answered elsewhere', async () => {
@@ -1377,7 +1381,8 @@ describe('ReviewQueue finish', () => {
     await heading('UBER')
     key('s')
     expect(await screen.findByText('1 transaction is set aside for later')).toBeInTheDocument()
-    expect(screen.getByText('1 confirmed · 0 corrected · 1 set aside')).toBeInTheDocument()
+    expect(screen.getByText('You checked 1 transaction.')).toBeInTheDocument()
+    expect(screen.getAllByText(/set aside/)).toHaveLength(1)
     expect(screen.queryByTestId('month')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Back to This month' })).toHaveAttribute('href', '/month')
@@ -1566,12 +1571,18 @@ describe('ReviewQueue wording and counts', () => {
     expect((await backOnTheMonth()).count).toBe(2)
   })
 
-  it('says "still unchecked" for skipped guesses and "still not sorted" for skipped bare payments', async () => {
-    snoozed = 2
-    snoozedUnsorted = 0
+  it.each([
+    [0, null],
+    [1, '1 of them still has no category.'],
+    [2, '2 of them still have no category.'],
+    [3, 'They still have no category.'],
+  ])('of 3 set aside, %i with no category: says how many, or nothing', async (without, said) => {
+    snoozed = 3
+    snoozedUnsorted = without
     stubGet([])
     renderPage()
-    expect(await screen.findByText('They are still unchecked.')).toBeInTheDocument()
+    await screen.findByText('3 transactions are set aside for later')
+    expect(screen.queryByText(/category|unchecked/)?.textContent ?? null).toBe(said)
   })
 
   it('says "still not sorted" when the skipped payments have no real category', async () => {
@@ -1593,7 +1604,7 @@ describe('ReviewQueue wording and counts', () => {
     await heading('UBER')
     key('s')
     await screen.findByText('2 transactions are set aside for later')
-    expect(screen.getByText('0 confirmed · 0 corrected · 2 set aside')).toBeInTheDocument()
+    expect(screen.queryByText(/^You checked/)).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Check them now' }))
     await heading('SWIGGY')
@@ -1604,7 +1615,7 @@ describe('ReviewQueue wording and counts', () => {
     waiting = 230
     stubGet([makeCard()])
     await renderQueue()
-    expect(screen.getByText(/Showing the first 1 of 230 waiting/)).toBeInTheDocument()
+    expect(screen.getByText('Showing the first 1.')).toBeInTheDocument()
   })
 
   it('shows progress as answered over everything there is', async () => {
