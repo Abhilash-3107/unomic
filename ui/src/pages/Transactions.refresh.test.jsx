@@ -110,7 +110,7 @@ async function show(route = '/transactions') {
 }
 const categorising = (done, total = 180) => act(() => jobs.set({ ...jobs.value, job: { id: 'j1', kind: 'annotate' }, run: { done, total } }))
 const over = () => act(() => jobs.set(jobs.value))
-const payees = () => screen.getAllByRole('rowheader').map(el => el.textContent.match(/Payee \d+/)[0])
+const payees = () => Array.from(document.querySelectorAll('tbody th'), el => el.textContent.match(/Payee \d+/)[0])
 const row = n => screen.getByText(`Payee ${n}`).closest('tr')
 const visibility = value => {
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value })
@@ -454,21 +454,22 @@ describe('What a person is doing while the list is read again', () => {
 })
 
 describe('A long list read again', () => {
+  // By text and not by role: asking hundreds of rows for their role takes seconds.
   const many = n => Array.from({ length: n }, (_, i) => txn(i + 1, { txn_date: `2026-${String(1 + Math.floor(i / 60)).padStart(2, '0')}-01`, id: `t${1000 + i}` }))
 
   it('reads down to where the person has come, so that new rows on top push none out below', async () => {
     ledger = many(620)
     await show('/transactions?month=all')
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    fireEvent.click(screen.getByText('Load more'))
     await pass(10)
-    const count = () => screen.getAllByRole('row').length - 1
+    const count = () => document.querySelectorAll('tbody tr').length
     expect(count()).toBe(620)
     ledger.push(txn(9001, { txn_date: '2026-12-01' }), txn(9002, { txn_date: '2026-12-01' }))
     act(() => announceDecided())
     await pass(10)
     expect(count()).toBe(622)
     expect(screen.getByText('Payee 1')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+    expect(screen.queryByText('Load more')).toBeNull()
   })
 
   it('a page asked for meanwhile is added once, after which the list is read again', async () => {
@@ -478,7 +479,7 @@ describe('A long list read again', () => {
     held = new Promise(resolve => { open = resolve })
     act(() => announceDecided())
     await pass(10)
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    fireEvent.click(screen.getByText('Load more'))
     await pass(10)
     held = null
     open()
