@@ -18,6 +18,7 @@ import NameField from './NameField.jsx'
 import Steps from './Steps.jsx'
 import { Button, Card, IconButton, Page, PageHeader } from './ui'
 import { cx } from './ui/cx.js'
+import { earlierModel } from '../lib/annotationSummary.js'
 import { statementSpan } from '../lib/dates.js'
 import { monthName } from '../lib/months.js'
 import { count } from '../lib/plural.js'
@@ -311,10 +312,11 @@ export default function AddStatements() {
   const settled = entries.length > 0 && !entries.some(e => ['ready', 'uploading', 'sorting'].includes(e.status))
   const sortedEntries = entries.filter(e => e.status === 'sorted')
   const needYou = sortedEntries.reduce((t, e) => t + (e.outcome?.needYou ?? 0), 0)
-  const noModel = needYou > 0 && sortedEntries.some(e => e.result.ai_active === false)
-  const modelError = sortedEntries.map(e => e.result.llm_error).find(Boolean) ?? null
+  const earlier = needYou > 0 ? sortedEntries.map(e => earlierModel(e.result)).find(Boolean) ?? null : null
+  const noModel = needYou > 0 && !earlier && sortedEntries.some(e => e.result.ai_active === false)
+  const modelError = earlier ? null : sortedEntries.map(e => e.result.llm_error).find(Boolean) ?? null
   // Something the person has to hear before moving on keeps them here.
-  const quiet = settled && refused.length === 0 && !noModel && !modelError && entries.every(e =>
+  const quiet = settled && refused.length === 0 && !noModel && !modelError && !earlier && entries.every(e =>
     e.status === 'sorted' && !e.statement.warnings?.length && e.statement.balance_check?.balanced !== false)
 
   // After a reload the queue is gone: the statement being categorised is all that is known.
@@ -456,6 +458,9 @@ export default function AddStatements() {
 
         {settled && !quiet && added.length > 0 && (
           <div role="status" className="space-y-3">
+            {earlier && (
+              <p className="text-muted">{earlier} If another model is connected, use Categorise again on Statements for the rest.</p>
+            )}
             {modelError && (
               <p className="text-warning">
                 Your AI model stopped answering, so what it had not reached was left for you. Check it in{' '}
@@ -521,7 +526,7 @@ export default function AddStatements() {
         </label>
 
         {/* Said before a file goes in; what is said at the end speaks for itself. */}
-        {!hosted && !noModel && !modelError && <ModelLine />}
+        {!hosted && !noModel && !modelError && !earlier && <ModelLine />}
 
         {empty && !hosted && !removable && (
           <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-1">

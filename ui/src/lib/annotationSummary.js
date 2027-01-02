@@ -4,11 +4,27 @@
 // logs, and "Test connection" in Settings is where a provider problem is explained.
 import { count } from './plural.js'
 
+// Why a run left something when the AI choice has changed since it was given its model, null
+// when that is not why. The model in use now is not to blame, so it is not mentioned.
+export function earlierModel(result) {
+  if (!result?.model_changed) return null
+  if (result.ai_active === false) return 'This was added when no AI model was in use, so only your rules and remembered payees were used.'
+  if (result.llm_error) return 'You changed your AI choice before this finished, so the earlier model was not used for the rest.'
+  return null
+}
+
 // `devMode` is the only thing that adds which stage categorised how many: by rules, from history, by AI.
 // Without it the line says how many were categorised and how many wait for the user.
 export function annotationSummary(result, devMode = false) {
   const fromRules = (result.rule_matched ?? 0) + (result.learned_rule_annotated ?? 0)
   const fromHistory = (result.rag_direct_annotated ?? 0) + (result.rag_prompted_annotated ?? 0)
+
+  const earlier = earlierModel(result)
+  const left = (result.llm_failed ?? 0) + (result.low_confidence ?? 0)
+  if (earlier && left > 0) {
+    const sorted = fromRules + fromHistory + (result.llm_annotated ?? 0)
+    return { type: 'info', message: `${earlier} ${sorted} categorised, ${left} waiting for you` }
+  }
 
   if (!devMode) return plainSummary(result, fromRules + fromHistory)
 

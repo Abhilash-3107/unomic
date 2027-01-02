@@ -17,7 +17,7 @@ from finance_copilot.actions.write_labels import CHANGED_ELSEWHERE
 from finance_copilot.api.deps import get_db
 from finance_copilot.api.live_jobs import JobRunner, live_job_ids, tracks_live_job
 from finance_copilot.changes import apply_now
-from finance_copilot.config import settings
+from finance_copilot.config import settings, trying
 from finance_copilot.db.queries.accounts import with_account
 from finance_copilot.db.queries.annotations import (
     get_annotation,
@@ -32,6 +32,7 @@ from finance_copilot.db.queries.app_settings import (
     get_confidence_threshold,
     get_dev_mode,
     model_chosen,
+    model_now,
 )
 from finance_copilot.db.queries.common import parse_string_list
 from finance_copilot.db.queries.embeddings import find_similar
@@ -39,6 +40,7 @@ from finance_copilot.db.queries.feedback_stats import category_accuracy
 from finance_copilot.db.queries.jobs import CHOOSE_FIRST, in_flight_sql
 from finance_copilot.db.queries.months import MONTH_PATTERN, ids_touching_closed
 from finance_copilot.db.queries.payee import name_groups, payee_groups, payee_labels, with_payee
+from finance_copilot.model_config import for_job
 from finance_copilot.models.annotation import (
     Annotation,
     AnnotationCreate,
@@ -295,8 +297,9 @@ def enqueue_annotation_job(
 
         job_id = str(ulid.ULID())
         conn.execute(
-            "INSERT INTO annotation_jobs (id, statement_id, transaction_ids) VALUES (?, ?, ?)",
-            (job_id, statement_id, json.dumps(transaction_ids) if transaction_ids is not None else None),
+            "INSERT INTO annotation_jobs (id, statement_id, transaction_ids, model) VALUES (?, ?, ?, ?)",
+            (job_id, statement_id, json.dumps(transaction_ids) if transaction_ids is not None else None,
+             model_now(conn)),
         )
         conn.commit()
     except Exception:
@@ -339,7 +342,7 @@ def _run_next_queued_job() -> bool:
                 conn.commit()
                 return False
             row = conn.execute(
-                "SELECT id, statement_id, transaction_ids FROM annotation_jobs "
+                "SELECT id, statement_id, transaction_ids, model FROM annotation_jobs "
                 "WHERE status = 'queued' AND kind = 'annotate' ORDER BY created_at, id LIMIT 1"
             ).fetchone()
             if row is None:
@@ -354,13 +357,15 @@ def _run_next_queued_job() -> bool:
         except Exception:
             conn.rollback()
             raise
+        given = for_job(row["model"] or model_now(conn))
     finally:
         conn.close()
     if not claimed:
         return True  # another runner took it first: look again straight away
     transaction_ids = json.loads(row["transaction_ids"]) if row["transaction_ids"] else None
     # Looked up by name at call time so a test can stand in for the worker.
-    _run_annotation_job(row["id"], row["statement_id"], transaction_ids)
+    with trying(given):
+        _run_annotation_job(row["id"], row["statement_id"], transaction_ids)
     return True
 
 

@@ -620,6 +620,18 @@ describe('AddStatements', () => {
       expect(screen.getByRole('link', { name: /Settings › Categorising/ }).getAttribute('href')).toBe('#/settings/categorising')
     })
 
+    it.each([
+      [{ ai_active: true, llm_error: 'x' }, /You changed your AI choice before this finished/],
+      [{ ai_active: false }, /This was added when no AI model was in use/],
+    ])('does not blame the AI in use now for what an earlier choice left', async (found, said) => {
+      ledger.statements = ledgerRows(['s1', 8, 7])
+      pollJob.mockResolvedValue({ ...SORTED, ...found, model_changed: true })
+      const { container } = renderUpload()
+      fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf()] } })
+      expect(await screen.findByText(said)).toHaveTextContent('use Categorise again on Statements')
+      expect(screen.queryByText(/stopped answering|No model is connected/)).not.toBeInTheDocument()
+    })
+
     it('counts only what was categorised when categorising stops, and ends the reason once', async () => {
       pollJob.mockImplementation((_id, onProgress) => {
         onProgress({ status: 'running', processed: 1, total: 8 })

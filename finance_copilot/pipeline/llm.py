@@ -19,6 +19,7 @@ from tenacity import (
 )
 
 from finance_copilot.config import settings
+from finance_copilot.model_config import job_model_gone
 from finance_copilot.models.transaction import TxnRow
 from finance_copilot.parsers.description import is_known_shape, parse_description
 from finance_copilot.pipeline.merchant_catalog import strip_payment_app
@@ -141,6 +142,8 @@ def _post_chat(
             read = max(0.1, min(settings.llm_timeout_s, deadline - time.monotonic()))
             return httpx.Timeout(read, connect=min(_CONNECT_TIMEOUT_S, read))
 
+        if gone := job_model_gone():  # the person switched while this one waited to be sent again
+            raise LLMUnavailableError(gone)
         response = httpx.post(url, json=payload, headers=headers, timeout=timeout())
         # A model that refuses one of our settings by name gets the request
         # again in the form it accepts. Each fix removes the refused setting,

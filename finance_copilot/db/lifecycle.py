@@ -28,6 +28,7 @@ def reconcile_database(conn: sqlite3.Connection, *, after_restore: bool = False)
         KEY_FIRST,
         apply_llm_config,
         ensure_model_defaults,
+        give_waiting_jobs_a_model,
     )
     from finance_copilot.db.queries.statement_bin import purge_expired
     from finance_copilot.db.restore_points import finish_pending_cleanup, prune_restore_points
@@ -43,6 +44,7 @@ def reconcile_database(conn: sqlite3.Connection, *, after_restore: bool = False)
     # Stored BYOM/LLM overrides onto the live settings, so the pipeline uses the
     # user's provider choice from the next request.
     apply_llm_config(conn)
+    give_waiting_jobs_a_model(conn)
     # The vector table must match the active embedding model's dimension.
     _fit_vector_table(conn, after_restore=after_restore)
     # Thirty days pass whether or not anything else is deleted meanwhile.

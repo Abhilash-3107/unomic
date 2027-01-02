@@ -1,6 +1,7 @@
 """The model the app asks: what may be chosen, where it sends text, and where the saved
 key may go. Settings > Categorising (api/routes/config.py) and the assistant's set_model
-share these rules.
+share these rules. So do categorising jobs, each of which asks the model it was given
+(the last part of this file).
 
 The saved key belongs to the address it was saved for: its scheme, host and port
 (`origin`). An address is read with the same parser that sends the request, so what is
@@ -9,13 +10,14 @@ compared is what is connected to.
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
 import sqlite3
 from urllib.parse import quote, urlsplit
 
 import httpx
 
-from finance_copilot.config import settings
+from finance_copilot.config import live, settings, tried, trying
 from finance_copilot.db.queries.app_settings import get_llm_config
 
 PROVIDERS = ("ollama", "openai", "local", "none")
@@ -153,3 +155,87 @@ def choice_problem(values: dict) -> str | None:
             )
     return None
 
+
+
+# --- the model a job was given ---
+#
+# A statement is categorised by the model chosen when it was added, also when another is
+# chosen before its job is done. One limit: text leaves this computer only for the place
+# the person's choice sends it to now. After a switch to another service, to a model here or
+# to none, nothing more goes to the earlier service, and what is left is the person's. A
+# model on this computer finishes what it was given.
+
+_MODEL_KEYS = ("llm_provider", "ollama_url", "ollama_model", "llm_base_url", "llm_model", "local_llm_model")
+
+
+def for_job(stored: str) -> dict:
+    """What a job reads in place of the settings (config.trying). With no key until
+    job_model_gone has looked where it may go."""
+    return {**json.loads(stored), "llm_api_key": "", "for_job": True}
+
+
+def _job() -> dict | None:
+    """What the job this runs in was given, None outside one. A model that a person only
+    tries is none (api/routes/config.py, test_llm)."""
+    given = tried()
+    return given if given and "for_job" in given else None
+
+
+def job_model_changed() -> bool:
+    """Whether this runs in a job whose model is not the one chosen now."""
+    job = _job()
+    return job is not None and any(job[key] != live(key) for key in _MODEL_KEYS)
+
+
+def job_model_gone() -> str | None:
+    """Why the model of the job this runs in may not be asked any more, None when it may.
+    Looked at before every request, as the person can switch at any moment. The key is
+    looked up here too, and only for the address it was saved for."""
+    job = _job()
+    if job is None:
+        return None
+    key = live("llm_api_key")  # before the address: a new address is stored before its key
+    job["llm_api_key"] = key if origin(live("llm_base_url")) == origin(settings.llm_base_url) else ""
+    if job_model_changed():
+        place = _place(settings.llm_provider, settings.llm_base_url, settings.llm_model,
+                       settings.ollama_url, settings.ollama_model)
+        if place and place != _place(live("llm_provider"), live("llm_base_url"), live("llm_model"),
+                                     live("ollama_url"), live("ollama_model")):
+            return "another choice was made since, so nothing more is sent to this model"
+    if settings.llm_provider == "openai" and job["llm_api_key_set"] and not job["llm_api_key"]:
+        return "the API key it was used with is gone"
+    return None
+
+
+def settle_job_matching(conn: sqlite3.Connection) -> None:
+    """Before a job matches a transaction. Matching that was off when the job was added stays
+    off. Otherwise the job uses its own matcher, or the one there is now once the stored
+    vectors are of that one: vectors of two models cannot be compared. Here too, nothing
+    goes to an Ollama on another computer that is no longer the one chosen."""
+    from finance_copilot.db.queries.embeddings import vec_dimension_changed
+
+    job = _job()
+    if job is None or settings.embedding_provider == "none":
+        return
+    now = live("embedding_provider")
+    left = not is_this_computer(settings.ollama_url) and (
+        now != "ollama" or origin(live("ollama_url")) != origin(settings.ollama_url))
+    for matcher in (job["embedding_provider"], now):
+        job["embedding_provider"] = matcher
+        if matcher != "none" and not (matcher == "ollama" and left) and not vec_dimension_changed(conn):
+            return
+    job["embedding_provider"] = "none"
+
+
+def _place(provider: str, base_url: str, model: str, ollama_url: str, ollama_model: str) -> tuple | str | None:
+    """Where a model is sent text, None when that is this computer."""
+    if provider == "openai":
+        return None if is_this_computer(base_url) else origin(base_url)
+    if provider != "ollama":
+        return None
+    if not is_this_computer(ollama_url):
+        return origin(ollama_url)
+    from finance_copilot.chat.providers.ollama import OllamaProvider
+
+    with trying({"ollama_url": ollama_url}):  # it can run a model elsewhere under any name
+        return "ollama.com" if OllamaProvider(ollama_model).hosted else None
