@@ -95,6 +95,18 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
       // It waits either way; only the name says why it may be a transfer to oneself.
       await expect(page.getByText(/tara example name/i).first()).toBeVisible()
       await expect(page.getByText('This looks like your own name')).toHaveCount(name ? 1 : 0)
+      if (name) return
+
+      // Given later, in Settings: what waits is looked at again.
+      await openSettingsView(page, 'Your data')
+      const save = page.getByRole('region', { name: 'Your name' }).getByRole('button', { name: 'Save', exact: true })
+      await expect(save).toBeDisabled()
+      await page.getByRole('textbox', { name: 'What should we call you?' }).fill('Tara')
+      await page.getByRole('textbox', { name: 'Your name as your bank prints it' }).fill('Tara Example Name')
+      await save.click()
+      await expect(save).toBeDisabled()
+      await open(page, '/check')
+      await expect(page.getByText('This looks like your own name')).toHaveCount(1)
     })
   }
 
@@ -152,7 +164,7 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
     await expect(panel).toHaveCount(0)
     await page.getByRole('button', { name: 'Skip' }).click()
     await choose()
-    if (await ask.isVisible()) await ask.click()
+    await ask.click() // the reload closed the panel
     await expect(box).toBeVisible()
     await expect(page.getByText('Hello to one')).toHaveCount(0)
     await box.fill('two')
