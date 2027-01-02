@@ -7,7 +7,9 @@ from fastapi import APIRouter, BackgroundTasks, Depends
 from pydantic import BaseModel, Field
 
 from finance_copilot.actions.write_common import after_response, still_there
+from finance_copilot.actions.write_labels import Shown
 from finance_copilot.api.deps import get_db
+from finance_copilot.api.routes.annotations import GroupLabel
 from finance_copilot.changes.engine import apply_now
 from finance_copilot.db.queries.groups import people_with_standing
 from finance_copilot.db.queries.people import get_person, payees_shown, relationship_category
@@ -63,17 +65,22 @@ class Who(BaseModel):
     name: str
     relationship: str | None = None
     known_id: str | None = None
+    # The category they were about to get when the question came up, saved with its answer;
+    # `seen` as in POST /annotations/bulk-label.
+    label: GroupLabel | None = None
+    seen: list[Shown] = Field(default_factory=list)
 
 
 @router.post("/who")
 def who(body: Who, background_tasks: BackgroundTasks, conn: sqlite3.Connection = Depends(get_db)):
     """The answer to "Who is this?": the person, the payee they are known by and the category
-    that fits, as one change. `label` is that category, `moved` the transactions that have it
+    that fits, or the `label` sent, as one change: all of it is saved or none. `label` is that category, `moved` the transactions that have it
     by this answer, and `stayed` those answered for that kept another, each with what it has.
     When that is someone in People and not `known_id`, whom the question showed, nothing is
     saved: 409, with them as `person`, so that the question can say so first."""
     with after_response(background_tasks.add_task):
-        out, change_id = apply_now(conn, "name_payee", body.model_dump())
+        out, change_id = apply_now(conn, "name_payee", {
+            **body.model_dump(exclude={"label", "seen"}), "label": body.label and body.label.values(), "shown": body.seen})
     person = still_there(get_person(conn, out.person_id), "Person")
     return {
         "person": {key: person[key] for key in ("id", "name", "relationship")}, "label": _label(person),

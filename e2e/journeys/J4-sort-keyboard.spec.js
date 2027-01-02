@@ -1304,8 +1304,8 @@ test.describe('J4 Who is this?', () => {
     await expect(question(page)).toBeVisible()
     await expect(question(page).getByLabel('Name')).toHaveValue('Rahul Mehta')
     // Nothing lies over the answers, and the row is still there.
-    await expect(page.getByText(/^Categorised /)).toHaveCount(0)
     await expect(category).toBeVisible()
+    expect(await ledger(app), 'nothing is saved before the answer').toEqual(before)
     // Family says what they are already: one answer is left.
     await expect(question(page).getByRole('button', { name: 'Friend' })).toHaveCount(0)
     await question(page).getByRole('button', { name: 'Add as family' }).click()
@@ -1390,7 +1390,7 @@ test.describe('J4 Who is this?', () => {
     expect(await asha()).toMatchObject({ relationship: 'sister', payees: [] })
     await page.waitForTimeout(600) // a quick second press is no answer
     await expect(question(page).getByLabel('Or type it')).toHaveValue('Sister')
-    await question(page).getByRole('button', { name: 'Save' }).click()
+    await question(page).getByRole('button', { name: 'Save', exact: true }).click()
     await expect(page.getByText(/^Asha is in People as your sister\./)).toBeVisible()
     const [payee] = (await asha()).payees
 
@@ -1404,7 +1404,7 @@ test.describe('J4 Who is this?', () => {
     await expect(page.getByRole('button', { name: `Remove ${payee} from Asha` })).toBeVisible()
   })
 
-  test('the question is asked again once the answer it was skipped on is undone', async ({ page, app }) => {
+  test('the question is asked again once the answer saved without one is undone', async ({ page, app }) => {
     const [first] = await strangerIn(app)
     await open(page, `/transactions?month=${first.txn_date.slice(0, 7)}`)
     const pick = async () => {
@@ -1413,10 +1413,37 @@ test.describe('J4 Who is this?', () => {
       await expect(question(page)).toBeVisible()
     }
     await pick()
-    await question(page).getByRole('button', { name: 'Skip' }).click()
+    await question(page).getByRole('button', { name: 'Save anyway' }).click()
     await page.getByRole('button', { name: 'Undo', exact: true }).first().click()
     await expect(page.locator(`[data-category-of="${first.id}"]`)).not.toContainText('Peer Transfer')
     await pick()
+  })
+
+  test('a Yes in Check saves nothing until the question is answered: closing it leaves the payee waiting', async ({ page, app }) => {
+    const theirs = await strangerIn(app)
+    guessed(app, Object.fromEntries(theirs.map((t) => [t.id, ['Transfers', 'Peer Transfer', 0.8]])))
+    const before = await ledger(app)
+    await open(page, '/check')
+    // One for what was paid, one for what came in.
+    const row = page.getByRole('listitem', { name: 'Rahul Mehta' })
+    const yes = row.getByRole('button', { name: 'Yes' }).first()
+    for (const leave of [() => page.mouse.click(5, 5), () => page.keyboard.press('Escape'), () => question(page).getByRole('button', { name: 'Cancel' }).click()]) {
+      await yes.click()
+      await expect(question(page)).toBeVisible()
+      await page.waitForTimeout(600) // past the moment in which a press is not taken
+      await leave()
+      await expect(question(page)).toHaveCount(0)
+      await expect(yes).toBeEnabled()
+      await page.waitForTimeout(600)
+    }
+    expect(await ledger(app)).toEqual(before)
+    await yes.click()
+    await question(page).getByRole('button', { name: 'Friend' }).click()
+    await expect(row).toHaveCount(0)
+    const now = (await app.api.get('/transactions?limit=500&include=annotation')).filter((t) => theirs.some((x) => x.id === t.id))
+    expect(now.map((t) => [t.subcategory, Boolean(t.guess)])).toEqual(theirs.map(() => ['Peer Transfer', false]))
+    await page.getByRole('button', { name: 'Undo', exact: true }).first().click()
+    await expect.poll(() => ledger(app)).toEqual(before)
   })
 
   test('a transaction the AI put under Peer Transfer offers the question when opened, and the answer settles the payee', async ({ page, app }) => {
@@ -1434,7 +1461,7 @@ test.describe('J4 Who is this?', () => {
     await page.waitForTimeout(600)
     await offer.click()
     await question(page).getByRole('textbox', { name: 'Or type it' }).fill('Sister')
-    await question(page).getByRole('button', { name: 'Save' }).click()
+    await question(page).getByRole('button', { name: 'Save', exact: true }).click()
     await expect(question(page)).toHaveCount(0)
     await expect(offer).toHaveCount(0)
     await expect(panel).toBeVisible()
@@ -1446,13 +1473,13 @@ test.describe('J4 Who is this?', () => {
     }
   })
 
-  test('the question is skipped with one press and not asked again about the same payee', async ({ page, app }) => {
+  test('the category is saved without an answer with one press, and the same payee is not asked about again', async ({ page, app }) => {
     const [first, second] = await strangerIn(app)
     for (const [t, asked] of [[first, true], [second, false]]) {
       await open(page, `/transactions?month=${t.txn_date.slice(0, 7)}`)
       await page.locator(`[data-category-of="${t.id}"]`).click()
       await choices(page).getByRole('option', { name: 'Transfers > Family', exact: true }).last().click()
-      if (asked) await question(page).getByRole('button', { name: 'Skip' }).click()
+      if (asked) await question(page).getByRole('button', { name: 'Save anyway' }).click()
       await expect(page.getByText(/^Categorised .* as Transfers > Family/).first()).toBeVisible()
       await expect(page.getByRole('dialog')).toHaveCount(0)
     }

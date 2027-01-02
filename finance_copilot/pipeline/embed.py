@@ -242,12 +242,12 @@ def embed_transaction(conn: sqlite3.Connection, transaction_id: str) -> bool:
     backfills gaps), so annotation writes never fail because of Ollama.
     """
     try:
-        row = conn.execute(
-            "SELECT * FROM transactions WHERE id = ?", (transaction_id,)
-        ).fetchone()
-        if row is None:
+        if not conn.execute("SELECT 1 FROM transactions WHERE id = ?", (transaction_id,)).fetchone():
             return False
-        text = build_embed_text(dict(row))
+        stale = _stale_rows(conn, "t.id = ?", [transaction_id])
+        if not stale:
+            return True
+        [(_txn, text)] = stale
         upsert_embedding(conn, transaction_id, get_embedding_single(text), current_embedding_model(), embed_text_hash(text))
         conn.commit()
         return True
@@ -261,7 +261,9 @@ def embed_transactions(
     transaction_ids: list[str],
     batch_size: int = 32,
 ) -> int:
-    """Embed a known set of transactions in batches; returns how many landed.
+    """Embed those of a known set of transactions whose vector is not current, in batches;
+    returns how many landed. With none to do the model is not asked for, which for the
+    built-in one is seconds the first time.
 
     Best-effort like embed_transaction: missing ids are skipped, a dead
     provider stops the run, and a failed batch is logged and skipped (the bulk
@@ -270,30 +272,20 @@ def embed_transactions(
     """
     if vec_dimension_changed(conn):
         return 0  # the store still holds another model's vectors: prepare_matching replaces them
-    rows: list[dict] = []
-    for i in range(0, len(transaction_ids), 500):
-        chunk = transaction_ids[i : i + 500]
-        placeholders = ",".join("?" * len(chunk))
-        rows += [
-            dict(r)
-            for r in conn.execute(
-                f"SELECT * FROM transactions WHERE id IN ({placeholders})", chunk
-            ).fetchall()
-        ]
+    rows = _stale_rows(conn, "t.id IN (SELECT value FROM json_each(?))", [json.dumps(transaction_ids)])
 
     model_version = current_embedding_model()
     embedded = 0
     for i in range(0, len(rows), batch_size):
         batch = rows[i : i + batch_size]
-        texts = [build_embed_text(t) for t in batch]
         try:
-            vectors = get_embeddings_batch(texts)
+            vectors = get_embeddings_batch([text for _txn, text in batch])
         except EmbeddingsUnavailable:
             break
         except Exception:
             logger.warning("embedding batch failed; skipping %d texts", len(batch), exc_info=True)
             continue
-        embedded += _store_vectors(conn, list(zip(batch, texts, strict=True)), vectors, model_version)
+        embedded += _store_vectors(conn, batch, vectors, model_version)
     return embedded
 
 
@@ -317,22 +309,25 @@ def _store_vectors(
 
 
 def stale_embedding_rows(conn: sqlite3.Connection, statement_id: str | None = None) -> list[tuple[dict, str]]:
-    """Annotated transactions whose vector is missing, from another model, or
-    built from text other than what build_embed_text produces now; each with
-    its current text. Annotated rows are the RAG donor pool."""
-    query = """
+    """Annotated transactions whose vector is not current. They are the RAG donor pool."""
+    annotated = "EXISTS (SELECT 1 FROM annotations a WHERE a.transaction_id = t.id)"
+    if statement_id:
+        return _stale_rows(conn, f"{annotated} AND t.statement_id = ?", [statement_id])
+    return _stale_rows(conn, annotated, [])
+
+
+def _stale_rows(conn: sqlite3.Connection, where: str, params: list) -> list[tuple[dict, str]]:
+    """Transactions whose vector is missing, from another model, or built from text other
+    than what build_embed_text produces now; each with its current text."""
+    query = f"""
         SELECT t.*, em.model_version AS _model, em.text_hash AS _hash
         FROM transactions t
-        JOIN annotations a ON a.transaction_id = t.id
         LEFT JOIN embedding_meta em ON em.transaction_id = t.id
+        WHERE {where} ORDER BY t.id
     """
-    params: list = []
-    if statement_id:
-        query += " WHERE t.statement_id = ?"
-        params.append(statement_id)
     model = current_embedding_model()
     stale = []
-    for row in conn.execute(query + " ORDER BY t.id", params):
+    for row in conn.execute(query, params):
         txn = dict(row)
         text = build_embed_text(txn)
         if txn.pop("_model") != model or txn.pop("_hash") != embed_text_hash(text):

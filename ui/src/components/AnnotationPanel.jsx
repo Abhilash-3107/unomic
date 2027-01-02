@@ -355,7 +355,7 @@ export default function AnnotationPanel(props) {
   return <PaymentPanel key={props.txn?.id} {...props} />
 }
 
-function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, onUnpair, onConfirm, onWho, loadError = null, onRetryLoad }) {
+function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, onUnpair, onConfirm, onWho, onBeforeSave, loadError = null, onRetryLoad }) {
   const toast = useToast()
   const say = useChangeMessage()
   const devMode = useDevMode()
@@ -494,17 +494,31 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
   const tagsToSave = withTag(form.tags, pendingTag)
   const tagsDirty = tagsToSave.join(',') !== tagsOf(annotation).join(',')
 
-  async function handleSave() {
+  // Going under transfers to people: who it is comes first, and the save waits for it.
+  async function asksFirst(label, save) {
+    if (!onBeforeSave || !asksWho(label)) return false
+    setSaving(true)
+    try {
+      return await onBeforeSave(txn, label, { save, note: saveDraftNote })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // `anyway`: here and below, they were asked who it is, and save without saying. True once saved.
+  async function handleSave(anyway = false) {
     if (!form.category) {
       toast('Category is required', 'error')
       return
     }
     if (noteSaving) return
+    const label = { category: form.category, subcategory: form.subcategory || null }
+    const moves = guess || !annotation?.id || !sameCategory(form, annotation)
+    if (!anyway && moves && await asksFirst({ ...label, ...(tagsDirty && { tags: tagsToSave }) }, () => handleSave(true))) return
     setSaving(true)
     const noted = await saveDraftNote()
     if (noted === false) { setSaving(false); return }
     try {
-      const label = { category: form.category, subcategory: form.subcategory || null }
       let saved
       let only = false // the tags alone
       if (annotation?.id) {
@@ -533,11 +547,10 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
         ? `Tags saved${noted ? ` and note ${noted.done}` : ''} for ${who}`
         : `Categorised ${who} as ${labelOf(label)}${also}`
       const changes = [noted?.changeId, saved.change_id].filter(Boolean)
-      // Just put under transfers to people: the page asks who it is, and says this after that.
-      const asks = Boolean(onSaved) && !only && asksWho(label) && (guess || !annotation?.id || !sameCategory(form, annotation))
-      if (!asks) say(said, changes, { key: `category ${txn.id}` })
-      onSaved?.(txn.id, saved, { said, changes, asks })
+      say(said, changes, { key: `category ${txn.id}` })
+      onSaved?.(txn.id, saved)
       onClose?.()
+      return true
     } catch (e) {
       if (noted) sayNoted(noted)
       toast(couldnt('save', e, month), 'error')
@@ -557,14 +570,17 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
     }
   }
 
-  async function handleConfirm() {
+  async function handleConfirm(anyway = false) {
     if (noteSaving) return
+    const label = { category: annotation.category, subcategory: annotation.subcategory || null }
+    if (!anyway && await asksFirst(label, () => handleConfirm(true))) return
     setSaving(true)
     try {
       const noted = await saveDraftNote()
       if (noted === false) return
       // The page says what was confirmed, with the note's change under the same Undo.
-      if (await onConfirm(txn, annotation, noted) === false && noted) sayNoted(noted)
+      if (await onConfirm(txn, annotation, noted)) return true
+      if (noted) sayNoted(noted)
     } finally {
       setSaving(false)
     }
@@ -642,7 +658,7 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
         <>
           <Button onClick={onClose}>{loadError ? 'Close' : 'Cancel'}</Button>
           {!loadError && (
-            <Button variant="primary" onClick={unchanged ? handleConfirm : handleSave} loading={saving} disabled={locked}>
+            <Button variant="primary" onClick={() => (unchanged ? handleConfirm() : handleSave())} loading={saving} disabled={locked}>
               {saving ? 'Saving…' : unchanged ? "Yes, that's right" : annotation ? 'Update' : 'Save'}
             </Button>
           )}

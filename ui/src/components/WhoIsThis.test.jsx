@@ -103,7 +103,7 @@ describe('what an answer did', () => {
 
 describe('the question', () => {
   const show = (found, props = {}) => {
-    const all = { onAnswer: vi.fn().mockResolvedValue(), onSkip: vi.fn(), ...props }
+    const all = { onAnswer: vi.fn().mockResolvedValue(), onAnyway: vi.fn(), onClose: vi.fn(), ...props }
     render(<WhoIsThis found={found} {...all} />)
     return all
   }
@@ -112,7 +112,7 @@ describe('the question', () => {
   it('has the name filled in, and answers with one press', async () => {
     const { onAnswer } = show(NEW)
     expect(screen.getByLabelText('Name')).toHaveValue('Tarini Kulkarni')
-    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Friend', 'Family', 'Colleague', 'Landlord', 'Save', 'Skip'])
+    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Friend', 'Family', 'Colleague', 'Landlord', 'Save', 'Save anyway', 'Cancel'])
     await press('Friend')
     expect(onAnswer).toHaveBeenCalledWith({ name: 'Tarini Kulkarni', relationship: 'friend', known_id: null })
   })
@@ -131,7 +131,7 @@ describe('the question', () => {
     expect(onAnswer).not.toHaveBeenCalled()
     await press('Friend')
     await press('Family')
-    await press('Skip')
+    await press('Save anyway')
     expect(onAnswer).toHaveBeenCalledTimes(1)
   })
 
@@ -153,7 +153,7 @@ describe('the question', () => {
 
   it('has one answer after Family', async () => {
     const { onAnswer } = show(NEW, { family: true })
-    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Add as family', 'Save', 'Skip'])
+    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Add as family', 'Save', 'Save anyway', 'Cancel'])
     await press('Add as family')
     expect(onAnswer).toHaveBeenCalledWith({ name: 'Tarini Kulkarni', relationship: 'family', known_id: null })
   })
@@ -198,9 +198,9 @@ describe('the question', () => {
     // What a press brought stands under the choices, so that it does not move them.
     const under = screen.getByText(/Already in People/)
     expect(screen.getByRole('button', { name: 'Friend' }).compareDocumentPosition(under)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
-    expect(screen.getByRole('button', { name: 'Skip' }).compareDocumentPosition(under)).toBe(Node.DOCUMENT_POSITION_PRECEDING)
+    expect(screen.getByRole('button', { name: 'Cancel' }).compareDocumentPosition(under)).toBe(Node.DOCUMENT_POSITION_PRECEDING)
     // The buttons stay as they are, and what she is already stands in the field.
-    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Friend', 'Family', 'Colleague', 'Landlord', 'Save', 'Skip'])
+    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Friend', 'Family', 'Colleague', 'Landlord', 'Save', 'Save anyway', 'Cancel'])
     expect(screen.getByLabelText('Or type it')).toHaveValue('Sister')
     fireEvent.change(field, { target: { value: 'asha r' } })
     expect(screen.queryByText(/Already in People/)).not.toBeInTheDocument()

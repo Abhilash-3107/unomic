@@ -1,26 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useToast } from '../contexts/ToastContext.jsx'
-import { leftUnanswered, nameWho } from './who.js'
+import { findWho, leftUnanswered, nameWho } from './who.js'
 
 /**
- * "Who is this?" on a page: the question that is open, and what becomes of it.
+ * "Who is this?" on a page. It comes before anything is saved: a category that waits for it is
+ * written with its answer, by "Save anyway", or not at all.
  *
- *   const { who, ask, skip, answer, drop } = useWho({ onSkip, onAnswer, onFail, onLeave })
+ *   const { who, askFirst, ask, answer, anyway, close } = useWho({ onAnswer, onFail })
+ *   if (await askFirst(id, label, { transactionIds, seen, save })) return // nothing is written
  *
- * - ask(w): open it. `w` is { found, transactionIds, ... }, the rest the page's own.
- * - skip(): left unanswered, and not asked again, unless they opened it (`w.opened`). While it saves, a request to close waits.
- * - answer({ name, relationship, known_id }): saves it. Rejected, the question is still open and says why.
- * - drop(): what it was asked about left the page. Without `onLeave` when the page knows.
+ * - askFirst(id, label, w, wanted): whether the save stops here, for the question has come up, or
+ *   `wanted()` says they turned away while it was looked up. `w` is the page's own, with:
+ *   `transactionIds` and `seen`, what the answer is for; and `save()`, the save without a
+ *   person, which resolves to true once it is done and says itself why it is not.
+ * - ask(w): open it about transactions that have their category. `w` has `found`, and no `save`.
+ * - answer({ name, relationship, known_id }): saves who it is, and the category with them, as one
+ *   change. Rejected, nothing was saved, and the question is still open and says why.
+ * - anyway(): the category alone. The payee is not asked about again.
+ * - close(): nothing is saved. While an answer is being saved it stays, and this is false;
+ *   `gone`, what it is about left the page, and it goes whatever is under way.
  *
- * The page hears each once, with the question it is about, which may not be the one that is
- * open by then: onSkip(w); onAnswer(w, res, open) once it is saved, `open` false when the
- * question was gone already; onFail(w, error) when it was gone and was not saved; and
- * onLeave(w) when it, or the page, went before an answer.
+ * onAnswer(w, res, open) once it is saved, `open` false when the question was gone already;
+ * onFail(w, error) when it was gone and was not saved.
  */
 export function useWho(handlers) {
   const [who, setWho] = useState(null)
   const open = useRef(null)
   const saving = useRef(null)
+  const here = useRef(true)
   const on = useRef(handlers)
   on.current = handlers
 
@@ -29,6 +36,13 @@ export function useWho(handlers) {
     open.current = w
     setWho(w)
   }, [])
+  useEffect(() => {
+    here.current = true
+    return () => {
+      here.current = false
+      open.current = null
+    }
+  }, [])
 
   // On a phone the message of an earlier answer would lie over this question's answers.
   const ask = useCallback(w => {
@@ -36,12 +50,24 @@ export function useWho(handlers) {
     set(w)
   }, [set, toast])
 
-  const skip = useCallback(() => {
-    const w = open.current
-    if (!w || saving.current === w) return
-    if (!w.opened) leftUnanswered(w.found)
+  const askFirst = useCallback(async (id, label, w, wanted = () => true) => {
+    const found = await findWho(id, label)
+    if (!found) return false
+    if (here.current && wanted()) ask({ ...w, found, label })
+    return true
+  }, [ask])
+
+  const close = useCallback(({ gone = false } = {}) => {
+    if (!open.current || (!gone && saving.current === open.current)) return false
     set(null)
-    on.current.onSkip(w)
+    return true
+  }, [set])
+
+  const anyway = useCallback(async () => {
+    const w = open.current
+    if (!w || saving.current) return
+    set(null)
+    if (await w.save()) leftUnanswered(w.found)
   }, [set])
 
   const answer = useCallback(async said => {
@@ -50,7 +76,7 @@ export function useWho(handlers) {
     saving.current = w
     let res
     try {
-      res = await nameWho(w.transactionIds, said)
+      res = await nameWho(w.transactionIds, said, w.save && { label: w.label, seen: w.seen })
     } catch (e) {
       if (open.current === w) throw e
       on.current.onFail(w, e)
@@ -63,19 +89,5 @@ export function useWho(handlers) {
     await on.current.onAnswer(w, res, still)
   }, [set])
 
-  const drop = useCallback(({ quiet = false } = {}) => {
-    const w = open.current
-    if (!w) return
-    set(null)
-    if (saving.current !== w && !quiet) on.current.onLeave(w)
-  }, [set])
-
-  // The page itself goes: nothing is drawn any more, and the category still has its message.
-  useEffect(() => () => {
-    const w = open.current
-    open.current = null
-    if (w && saving.current !== w) on.current.onLeave(w)
-  }, [])
-
-  return { who, ask, skip, answer, drop }
+  return { who, askFirst, ask, answer, anyway, close }
 }

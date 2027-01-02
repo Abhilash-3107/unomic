@@ -42,7 +42,7 @@ window.addEventListener(UNDONE_EVENT, ({ detail }) => {
 export const forgetAsked = () => writeStored(ASKED_KEY, null)
 
 /**
- * What to ask about a transaction just put in `label`: { payee, name, existing, namesake,
+ * What to ask about a transaction about to go in `label`: { payee, name, existing, namesake,
  * transactionId },
  * or null when there is nothing to ask. It is no transfer to a person, its line names nobody,
  * the payee is known already, or it was asked before. Only an offer hangs on it, so a failure,
@@ -62,10 +62,11 @@ export async function stillWho(transactionId, label) {
   return unsaid(found) ? { ...found, transactionId } : null
 }
 
-/** Save the answer: who it is, and the category that fits them, as one change. Refused, with
- * them as `body.person`, when that is someone in People other than `known_id`. */
-export const nameWho = (transactionIds, { name, relationship, known_id }) =>
-  api.post('/people/who', { transaction_ids: transactionIds, name, relationship, known_id })
+/** Save the answer: who it is, and the category that fits them, or `waiting` ({ label, seen })
+ * that was held back for it, as one change. Refused, with them as `body.person`, when that is
+ * someone in People other than `known_id`. */
+export const nameWho = (transactionIds, { name, relationship, known_id }, waiting) =>
+  api.post('/people/who', { transaction_ids: transactionIds, name, relationship, known_id, ...waiting })
 
 /** What the person filter of Transactions takes: their id, or null when nothing finds them. */
 export const personToken = person => (person.payees?.length || person.upi ? person.id : null)

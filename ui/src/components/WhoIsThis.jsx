@@ -35,8 +35,8 @@ function KnownNote({ person, typed }) {
 }
 
 /**
- * "Who is this?", for a payee just put under transfers to people. One press on what they are
- * answers, or they type it ("sister"), and one press skips. After Family they have said what
+ * "Who is this?", for a payee about to go under transfers to people. One press on what they are
+ * answers, or they type it ("sister"), and nothing is saved until they do or say so. After Family they have said what
  * this is, so there is one button, and the field for who exactly.
  * Its title is the box's or the dialog's it stands in.
  *
@@ -45,10 +45,11 @@ function KnownNote({ person, typed }) {
  * - onAnswer({ name, relationship, known_id }): saves it and returns a promise; `known_id` is the
  *   person the question says it goes to. Rejected, the question says why and stays: when the
  *   name is someone's it did not say, it says so now, and the next press is for them.
- * - onSkip: also for a press beside it, with `shield`.
+ * - onAnyway: saves the category alone. Left out where nothing waits to be saved.
+ * - onClose: saves nothing. Also for a press beside it, with `shield`.
  * - shield: it stands in a box that is no dialog.
  */
-export default function WhoIsThis({ found, family = false, onAnswer, onSkip, shield = false }) {
+export default function WhoIsThis({ found, family = false, onAnswer, onAnyway, onClose, shield = false }) {
   const { existing, namesake } = found
   const [name, setName] = useState(existing?.name ?? found.name)
   const [other, setOther] = useState(null) // what they are, typed; null until then
@@ -96,7 +97,7 @@ export default function WhoIsThis({ found, family = false, onAnswer, onSkip, shi
       setSaving(null)
     }
   }
-  const skip = () => { if (!busy.current) onSkip() }
+  const unlessBusy = act => () => { if (!busy.current) act() }
   const answerButton = (relationship, words) => (
     <Button
       key={relationship}
@@ -111,7 +112,7 @@ export default function WhoIsThis({ found, family = false, onAnswer, onSkip, shi
 
   return (
     <div ref={root} tabIndex={-1} role="group" aria-label="Who is this?" aria-busy={saving ? true : undefined} className="focus:outline-none">
-      {shield && <Shield onPress={skip} />}
+      {shield && <Shield onPress={unlessBusy(onClose)} />}
       <Field label="Name">
         <Input
           ref={field}
@@ -156,15 +157,10 @@ export default function WhoIsThis({ found, family = false, onAnswer, onSkip, shi
         <p id={errorId} role="status" className={cx('break-words text-sm', error ? 'text-negative' : 'text-muted')}>
           {error ?? <KnownNote person={told} typed={typed} />}
         </p>
-        <Button
-          size="sm"
-          variant="ghost"
-          className={cx('-ml-3', (error || told) && 'mt-1')}
-          aria-disabled={saving ? true : undefined}
-          onClick={skip}
-        >
-          Skip
-        </Button>
+        <div className={cx('-ml-3 flex gap-1', (error || told) && 'mt-1')}>
+          {onAnyway && <Button size="sm" variant="ghost" aria-disabled={saving ? true : undefined} onClick={unlessBusy(onAnyway)}>Save anyway</Button>}
+          <Button size="sm" variant="ghost" aria-disabled={saving ? true : undefined} onClick={unlessBusy(onClose)}>Cancel</Button>
+        </div>
       </div>
     </div>
   )

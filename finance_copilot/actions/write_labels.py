@@ -288,7 +288,7 @@ class Shown(BaseModel):
     source: str | None = None
 
 
-def _refuse_answered_since(conn: sqlite3.Connection, shown: list[Shown]) -> None:
+def refuse_answered_since(conn: sqlite3.Connection, shown: list[Shown]) -> None:
     """The person's own answer, given elsewhere since, is not replaced unseen. A guess that
     changed meanwhile is."""
     for seen in shown:
@@ -372,7 +372,7 @@ class SetCategory:
         if inp.how != "edit" and "category" not in values:
             raise ActionError("invalid_input", "Name a category.")
         if inp.how == "answer":
-            _refuse_answered_since(conn, inp.shown)
+            refuse_answered_since(conn, inp.shown)
             return SetCategory.answer(conn, inp.transaction_ids, values, change)
         tid = inp.transaction_ids[0]
         who, name = _who(conn, [tid]), _name(conn, tid)

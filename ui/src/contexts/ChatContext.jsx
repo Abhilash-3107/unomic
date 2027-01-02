@@ -680,7 +680,10 @@ export function ChatProvider({ children }) {
 
   const openPanel = useCallback(() => {
     const at = document.activeElement
-    if (at && !at.closest('[data-chat-panel]')) opener.current = at
+    if (at && !at.closest('[data-chat-panel]')) {
+      opener.current = at
+      at.blur() // what stands in for the box takes the keyboard only when nothing has it
+    }
     setPanelOpen(true)
     setPanelAsked(n => n + 1)
   }, [])

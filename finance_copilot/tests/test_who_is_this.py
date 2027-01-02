@@ -529,3 +529,63 @@ def test_the_users_own_address_is_not_taken_for_the_person(app):  # noqa: F811
     assert _suggest(client, "a")["existing"] is None
     _pick(client, "a")
     assert _say(client, "a")["person"]["id"] != me["id"]
+
+
+# --- a category that waits for the answer ---------------------------------------------------
+
+
+def _waiting(client, conn, subcategory="Peer Transfer", **said):
+    seen = [{"transaction_id": "w", "category": "Shopping", "subcategory": None, "source": "llm"}]
+    return client.post("/api/people/who", json={
+        "transaction_ids": ["w"], "name": "Kiran", "relationship": "friend", "seen": seen,
+        "label": {"category": "Transfers", "subcategory": subcategory, "tags": ["rent"]}, **said})
+
+
+@pytest.mark.parametrize("relationship, kind", [("friend", "Peer Transfer"), ("sister", "Family")])
+def test_the_category_is_saved_with_the_person_and_taken_back_with_them(app, relationship, kind):  # noqa: F811
+    client, conn = app
+    _pay(conn, "w", "KIRAN")
+    _label(conn, "w", "Shopping", confidence=0.5)
+    conn.commit()
+    before = dump(conn)
+    out = _waiting(client, conn, relationship=relationship)
+    assert out.status_code == 200, out.text
+    assert out.json()["moved"] == ["w"] and out.json()["stayed"] == []
+    row = conn.execute("SELECT subcategory, source, tags FROM annotations WHERE transaction_id = 'w'").fetchone()
+    assert tuple(row) == (kind, "manual", '["rent"]')
+    _undo(client, out.json()["change_id"])
+    assert dump(conn) == before
+
+
+def test_neither_is_saved_when_one_is_refused(app):  # noqa: F811
+    client, conn = app
+    _pay(conn, "w", "KIRAN")
+    _label(conn, "w", "Shopping", confidence=0.5)
+    conn.commit()
+    _post(client, name="Asha", upi="asha zzz", relationship="sister")
+    before = dump(conn)
+    refused = _waiting(client, conn, name="Asha")
+    assert refused.status_code == 409 and refused.json()["person"]["name"] == "Asha"
+    assert dump(conn) == before
+    # Answered in another window since.
+    _pick(client, "w", FAMILY)
+    before = dump(conn)
+    assert _waiting(client, conn).status_code == 409
+    assert dump(conn) == before
+
+
+def test_an_answer_asks_no_model_for_a_vector_it_has(app, monkeypatch):  # noqa: F811
+    """Loading the built-in one takes seconds, and the person waits for the answer."""
+    from finance_copilot.pipeline import embed
+
+    client, conn = app
+    asked = []
+    monkeypatch.setattr(embed, "get_embeddings_batch", lambda texts, *_a, **_k: asked.append(texts) or [[0.1] * 768 for _ in texts])
+    monkeypatch.setattr(embed, "vec_dimension_changed", lambda _conn: False)
+    _pay(conn, "w", "KIRAN")
+    conn.commit()
+    _pick(client, "w")
+    assert len(asked) == 1
+    _say(client, "w")
+    _pick(client, "w", FAMILY)
+    assert len(asked) == 1

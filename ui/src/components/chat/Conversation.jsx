@@ -263,7 +263,7 @@ function Open({
         {writing && <div className="mb-3 flex justify-end"><Button size="sm" onClick={stopHere}>Stop answering</Button></div>}
         {canAnswer
           ? <Consent key={`${host} ${model}`} threadKey={threadKey} waiting={thread.waiting} onNotNow={onNotNow} />
-          : <CannotAnswer takesFocus={Boolean(focusRequest)} />}
+          : <CannotAnswer takesFocus={focusRequest} />}
       </div>
     )
   } else {

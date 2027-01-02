@@ -34,7 +34,7 @@ import { categoryName } from '../lib/categoryName.js'
 import { labelOf } from '../lib/categoryOptions.js'
 import { isRealCategory } from '../lib/checkGroups.js'
 import { differing, giveToOthers, othersMessage } from '../lib/samePayee.js'
-import { findWho, isFamily, labelAfter, whoMessage } from '../lib/who.js'
+import { isFamily, labelAfter, whoMessage } from '../lib/who.js'
 import { useWho } from '../lib/useWho.js'
 
 const PAGE_SIZE = 500
@@ -853,24 +853,34 @@ export default function Transactions() {
     return () => { here.current = false }
   }, [])
   boxNow.current = box?.id ?? null
-  // "Who is this?" about an answer just given: { found, txn, label, said, changes, annotationId },
-  // asked in the box of that row while it is open (`inBox`), else in a dialog. `opened` from the
-  // panel of a transaction, there is no answer before it to speak of.
-  const { who, ask: askWho, skip: skipWho, answer: answerWho, drop: dropWho } = useWho({
-    onSkip: w => {
-      if (w.opened) return
-      closeBoxOf(w)
-      sayAnswer(w.txn, w.said, w.changes)
-      offerOthers(w)
-    },
+  // "Who is this?" about an answer that waits for it: { found, txn, label, save }, asked in the box
+  // of that row while it is open (`inBox`), else in a dialog, over the panel it is from (`panel`,
+  // with `note`, which saves one typed there). Opened by its button in the panel, nothing waits.
+  const { who, askFirst, ask: askWho, answer: answerWho, anyway: saveAnyway, close: closeWho } = useWho({
     onAnswer: answeredWho,
-    onFail: (w, e) => {
-      const failed = couldnt('save who it is', e)
-      sayAnswer(w.txn, w.opened ? failed : `${w.said}${w.said.endsWith('.') ? '' : '.'} ${failed}`, w.changes, { type: 'error' })
-    },
-    onLeave: w => { if (!w.opened) sayAnswer(w.txn, w.said, w.changes) },
+    onFail: (w, e) => sayAnswer(w.txn, couldnt('save that', e), [], { type: 'error' }),
   })
   const closeBoxOf = w => { if (w.inBox) setBox(open => (open?.id === w.txn.id ? null : open)) }
+  const cancelWho = () => { if (closeWho()) closeBoxOf(who) }
+  const question = who && (
+    <WhoIsThis
+      shield={Boolean(who.inBox)}
+      found={who.found}
+      family={isFamily(who.label)}
+      onAnswer={answerWho}
+      onAnyway={who.save && (() => { closeBoxOf(who); return saveAnyway() })}
+      onClose={cancelWho}
+    />
+  )
+  // Whether to stop: who it is comes first, and the answer waits for it.
+  const whoFirst = (txn, label, w, wanted) => {
+    const ann = annotationMap[txn.id]
+    return askFirst(txn.id, label, {
+      txn, transactionIds: [txn.id], ...w,
+      // Refused when the person has answered it elsewhere since.
+      seen: [{ transaction_id: txn.id, category: ann?.category ?? null, subcategory: ann?.subcategory || null, source: ann?.source ?? null }],
+    }, wanted)
+  }
   const [propagate, setPropagate] = useState(null) // { annotationId, label, items }
   const [applying, setApplying] = useState(false)
   // What was undone, so that no message offers more about it.
@@ -884,9 +894,8 @@ export default function Transactions() {
     if (!box || box.anchor.isConnected) return
     const anchor = document.querySelector(`[data-category-of="${CSS.escape(box.id)}"]`)
     setBox(anchor && { ...box, anchor })
-    // The category stands as it was saved.
-    if (!anchor) dropWho()
-  }, [box, transactions, annotationMap, dropWho])
+    if (!anchor) closeWho({ gone: true })
+  }, [box, transactions, annotationMap, closeWho])
 
   // One closed month or pair keeps its category here; its panel says why, and takes a pair apart.
   const choose = {
@@ -906,10 +915,12 @@ export default function Transactions() {
   }
 
   // The category picked in the box. Refused with the reason, for the box to say.
-  async function answerFromBox(txn, { category, subcategory }) {
+  // `anyway`: they were asked who it is, and save without saying.
+  async function answerFromBox(txn, { category, subcategory }, anyway = false) {
     const label = { category, subcategory }
+    const save = () => answerFromBox(txn, label, true).then(() => true, e => toast(couldnt('save that', e), 'error'))
+    if (!anyway && await whoFirst(txn, label, { inBox: true, save }, () => boxNow.current === txn.id)) return
     const ann = annotationMap[txn.id]
-    const asking = findWho(txn.id, label)
     let res
     try {
       res = await api.post('/annotations/bulk-label', {
@@ -929,46 +940,29 @@ export default function Transactions() {
     const changes = [res.change_id].filter(Boolean)
     const [full] = await refreshPayments([...new Set([txn.id, ...again.map(r => r.transaction_id)])])
     const answer = { txn, label, said, changes, annotationId: full?.annotation_id }
-    const found = await asking
-    // Before that question nothing is said: the message would lie over its answers.
-    if (found && boxNow.current === txn.id) {
-      askWho({ ...answer, found, transactionIds: [txn.id], inBox: true })
-      return
-    }
     sayAnswer(txn, said, changes)
     if (boxNow.current === txn.id) setBox(null)
     offerOthers(answer)
   }
 
-  async function savedFromPanel(txnId, saved, { said, changes, asks }) {
-    const txn = transactions.find(t => t.id === txnId) ?? activeTxn
-    applySavedAnnotation(txnId, saved)
-    if (!asks) return
-    const label = { category: saved.category, subcategory: saved.subcategory || null }
-    askOrSay(await findWho(txnId, label), { txn, label, said, changes, annotationId: saved.id })
-  }
-
   const openWho = (txn, annotation, found) => askWho({
-    txn, found, annotationId: annotation.id, transactionIds: [txn.id], changes: [], opened: true,
+    txn, found, transactionIds: [txn.id],
     label: { category: annotation.category, subcategory: annotation.subcategory || null },
   })
 
-  function askOrSay(found, answer, options) {
-    if (found && here.current) askWho({ ...answer, found, transactionIds: [answer.txn.id] })
-    else sayAnswer(answer.txn, answer.said, answer.changes, options)
-  }
-
-  // One Undo takes back the category and who it is, the last made first.
   async function answeredWho(w, res) {
     closeBoxOf(w)
+    // One Undo takes back the note typed in the panel too.
+    const noted = await w.note?.()
+    if (w.panel && noted !== false) closePanel()
     const said = whoMessage(res)
-    const changes = [...w.changes, res.change_id].filter(Boolean)
+    const changes = [noted?.changeId, res.change_id].filter(Boolean)
     sayAnswer(w.txn, said, changes)
     const label = labelAfter(res)
     // Any of their other transactions may say something else now.
-    await refreshPayments([w.txn.id])
+    const [full] = await refreshPayments([w.txn.id])
     announceDecided()
-    if (label && !res.stayed.length) offerOthers({ ...w, label, said, changes, own: true })
+    if (label && !res.stayed.length) offerOthers({ ...w, annotationId: full?.annotation_id, label, said, changes, own: true })
   }
 
   async function applyPropagation(ids) {
@@ -1022,19 +1016,16 @@ export default function Transactions() {
   // `noted` is a note the panel saved on the same press: one Undo takes back both.
   async function confirmGuess(txn, annotation, noted) {
     try {
-      const label = { category: annotation.category, subcategory: annotation.subcategory || null }
-      const asking = findWho(txn.id, label)
       const res = await api.post(`/annotations/${annotation.id}/confirm`, { category: annotation.category })
       // The answer can settle others that waited on it: they are read again with it.
       const ids = [txn.id, ...(res.reevaluated ?? []).map(r => r.transaction_id)]
       closePanel()
       await refreshPayments(ids)
       const also = noted ? ` and ${noted.done} your note` : ''
-      askOrSay(await asking, {
-        txn, label, annotationId: annotation.id,
-        said: `Confirmed ${shortName(txn.payee || txn.raw_description)} as ${annotation.category}${also}`,
-        changes: [noted?.changeId, res.change_id].filter(Boolean),
-      }, { done: 'Back to a best guess' })
+      sayAnswer(
+        txn, `Confirmed ${shortName(txn.payee || txn.raw_description)} as ${annotation.category}${also}`,
+        [noted?.changeId, res.change_id].filter(Boolean), { done: 'Back to a best guess' },
+      )
       return true
     } catch (e) {
       // 409: the category changed under the panel. Show what it is now.
@@ -1420,8 +1411,8 @@ export default function Transactions() {
           suggestions={guessOf(boxed, annotationMap[boxed.id])}
           value={boxed.waiting_on_pair ? null : annotationMap[boxed.id]}
           onPick={label => answerFromBox(boxed, label)}
-          onClose={who?.inBox ? skipWho : () => setBox(null)}
-          question={who?.inBox && <WhoIsThis shield found={who.found} family={isFamily(who.label)} onAnswer={answerWho} onSkip={skipWho} />}
+          onClose={who?.inBox ? cancelWho : () => setBox(null)}
+          question={who?.inBox && question}
         >
           {boxed.waiting_on_pair && !boxed.waiting_reason && (
             <Button variant="ghost" size="sm" className="-ml-3" onClick={() => navigate(checkPath(null, monthOf(boxed.txn_date)))}>
@@ -1431,9 +1422,7 @@ export default function Transactions() {
         </CategoryBox>
       )}
       {who && !who.inBox && (
-        <Dialog open size="sm" title="Who is this?" onClose={skipWho} closable={false}>
-          <WhoIsThis found={who.found} family={isFamily(who.label)} onAnswer={answerWho} onSkip={skipWho} />
-        </Dialog>
+        <Dialog open size="sm" title="Who is this?" onClose={cancelWho} closable={false}>{question}</Dialog>
       )}
       {propagate && (
         <PropagateDialog propagate={propagate} onApply={applyPropagation} onDismiss={() => setPropagate(null)} applying={applying} />
@@ -1445,12 +1434,13 @@ export default function Transactions() {
           txn={activeTxn}
           annotation={activeAnnotation}
           onClose={closePanel}
-          onSaved={savedFromPanel}
+          onSaved={applySavedAnnotation}
           onRenamed={applyRename}
           onNoted={updated => applyRename(updated, 'payment')}
           onUnpair={unpairPayment}
           onConfirm={confirmGuess}
           onWho={openWho}
+          onBeforeSave={(txn, label, w) => whoFirst(txn, label, { ...w, panel: true })}
           loadError={detailError}
           onRetryLoad={() => openAnnotationPanel(activeTxn)}
         />

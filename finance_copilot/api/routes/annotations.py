@@ -547,6 +547,10 @@ class GroupLabel(BaseModel):
     merchant: str | None = None
     tags: list[str] | None = None
 
+    def values(self) -> dict:
+        """What was sent, as SetCategory takes it: no subcategory is said too."""
+        return {"subcategory": None, **self.model_dump(exclude_unset=True)}
+
 
 class BulkLabelRequest(BaseModel):
     transaction_ids: list[str]
@@ -570,10 +574,8 @@ def bulk_label(body: BulkLabelRequest, conn: sqlite3.Connection = Depends(get_db
     card through here, one payment or many. Then the new labels re-decide the
     machine labels they could change. The change_id is what POST /changes/{id}/undo
     takes back."""
-    values = body.label.model_dump(exclude_unset=True)
-    values.setdefault("subcategory", None)
     out, change_id = apply_now(
-        conn, "set_category", {"transaction_ids": body.transaction_ids, "values": values, "shown": body.seen})
+        conn, "set_category", {"transaction_ids": body.transaction_ids, "values": body.label.values(), "shown": body.seen})
     return {"updated": len(out.updated), **_answered(out, change_id)}
 
 

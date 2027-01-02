@@ -116,7 +116,7 @@ class TestRegistry:
             "unsnooze": ("write", []),
             "rename_transaction": ("write", ["name", "transaction_id"]),
             "add_person": ("write", ["name", "relationship", "upi"]),
-            "name_payee": ("write", ["known_id", "name", "relationship", "transaction_ids"]),
+            "name_payee": ("write", ["known_id", "label", "name", "relationship", "shown", "transaction_ids"]),
             "add_to_group": ("write", ["group_id", "people", "role", "transaction_id", "txn_type"]),
             "apply_rule": ("write", ["rule_id", "skip_transaction_ids"]),
             "clear_statement_labels": ("write", ["statement_id"]),

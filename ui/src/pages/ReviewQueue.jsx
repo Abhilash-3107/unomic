@@ -33,7 +33,7 @@ import { NOT_AGAIN } from '../lib/words.js'
 import { checkGroups, isRealCategory, sameAnswer } from '../lib/checkGroups.js'
 import { shortName } from '../lib/text.js'
 import { differing, giveToOthers, othersMessage } from '../lib/samePayee.js'
-import { asksWho, findWho, isFamily, labelAfter, whoMessage } from '../lib/who.js'
+import { asksWho, isFamily, labelAfter, whoMessage } from '../lib/who.js'
 import { useWho } from '../lib/useWho.js'
 import { inTime } from '../lib/inTime.js'
 
@@ -216,18 +216,11 @@ function Check({ month, picked }) {
   const devMode = useDevMode()
   const [propagate, setPropagate] = useState(null) // {annotationId, label, items}
   const [applying, setApplying] = useState(false)
-  // "Who is this?" about an answer just given: { found, group, label, res, said, row }. From a
-  // row's box the row stays for it (`row`: its group and place); from a card it is a dialog.
-  const { who, ask: askWho, skip: skipWho, answer: saveWho, drop: dropWho } = useWho({
-    onSkip: w => {
-      leaveQuestion(w)
-      announce(w.said, w.res)
-      offerOthers(w.group, labelOf(w.label), w.said, w.res)
-    },
+  // "Who is this?" about an answer that waits for it: { found, group, label, save, row }. From a
+  // list row it is asked in that row's box (`row`: its group and place); from a card, in a dialog.
+  const { who, askFirst, answer: saveWho, anyway: saveAnyway, close: closeWho } = useWho({
     onAnswer: answeredWho,
-    onFail: (w, e) => say(`${w.said}${w.said.endsWith('.') ? '' : '.'} ${couldnt('save who it is', e)}`, changeOf(w.res), { key: 'check', type: 'error' }),
-    // The page may be gone by now, and its own list of steps with it.
-    onLeave: w => say(w.said, changeOf(w.res), { key: 'check' }),
+    onFail: (w, e) => toast(couldnt('save that answer', e), 'error', STAY),
   })
   // Lookups of a payee's others under way, and messages offering them that are still up.
   const [lookups, setLookups] = useState(0)
@@ -718,7 +711,7 @@ function Check({ month, picked }) {
       setDone(d => d.filter(x => !came.has(x.item.transaction_id)))
       setViewId(show)
       setPropagate(null)
-      dropWho({ quiet: true })
+      closeWho({ gone: true })
       // On the list the keyboard goes to the row of what came back.
       if (show == null) listFocusRef.current = { id: back[0] ?? ids[0] }
       // One card at a time, what came back is asked first; on the list it goes back to its place.
@@ -750,13 +743,14 @@ function Check({ month, picked }) {
     }
   }
 
-  async function confirm() {
+  // `anyway`: here and below, they were asked who it is, and save without saying.
+  async function confirm(anyway = false) {
     if (!current || !isRealCategory(current.category) || !beginSave()) return
     try {
       await writesRef.current // a skip still being written is part of the order of events
       const group = applyToGroup ? groupFromHere() : [current]
       const label = { category: current.category, subcategory: current.subcategory || null }
-      const asking = findWho(current.transaction_id, label)
+      if (!anyway && await whoFirst({ items: group, name: groupName(group[0]) }, label, () => confirm(true))) return false
       const res = group.length > 1
         // One answer for the whole group: the label on this card, as seen.
         ? await api.post('/annotations/bulk-label', { transaction_ids: group.map(it => it.transaction_id), label, seen: group.map(shownOf) })
@@ -767,10 +761,8 @@ function Check({ month, picked }) {
       const alsoSorted = settle(group, res.reevaluated)
       notePersonalLabel(group, label.category, label.subcategory)
       syncCounts()
-      const said = sortedMessage(group, label.category, label.subcategory, alsoSorted)
-      const found = await asking
-      if (found) askAbout({ found, group: { items: group, name: groupName(group[0]) }, label, res, said })
-      else announce(said, res)
+      announce(sortedMessage(group, label.category, label.subcategory, alsoSorted), res)
+      return true
     } catch (e) {
       if (e.status === 409) {
         // The label changed under this card (new evidence settled it); show
@@ -787,18 +779,23 @@ function Check({ month, picked }) {
 
   // Agree with many best guesses at once, each keeping its own label: one request, all or
   // none, and one Undo takes all of it back.
-  async function confirmMany(items, key) {
+  async function confirmMany(items, key, anyway = false) {
     if (!beginSave()) return
     if (key === 'sure') listFocusRef.current = 0
     else noteRow(key)
     setBatchKey(key)
     const [first] = items
     const label = { category: first.category, subcategory: first.subcategory || null }
-    // Asked after one payee's Yes, never after many at once.
-    const asking = key !== 'sure' && findWho(first.transaction_id, label)
-    const row = key !== 'sure' && { group: groups.find(g => g.key === key), at: placeOf(key) }
     try {
       await writesRef.current
+      // Asked at one payee's Yes, never at many at once.
+      if (!anyway && key !== 'sure') {
+        const group = groups.find(g => g.key === key)
+        if (await whoFirst(group, label, () => confirmMany(items, key, true), { row: { group, at: placeOf(key) } })) {
+          listFocusRef.current = null
+          return false
+        }
+      }
       const res = await api.post('/annotations/confirm-guesses', {
         items: items.map(it => ({ transaction_id: it.transaction_id, category: it.category, subcategory: it.subcategory || null })),
       })
@@ -810,15 +807,9 @@ function Check({ month, picked }) {
       let message = `Confirmed ${count(items.length, 'transaction')}`
       if (again) message += `. ${again} other ${again === 1 ? 'transaction was' : 'transactions were'} decided again.`
       else if (res.reevaluation_failed) message += '. The others could not be looked at again.'
-      const found = asking && await asking
-      if (found) {
-        ownSave.current = key
-        listFocusRef.current = null
-        askAbout({ found, group: row.group, label, res, said: message, row })
-        return
-      }
       settle(items, res.reevaluated)
       announce(message, res)
+      return true
     } catch (e) {
       if (e.status === 409) {
         // A guess changed, or the month was closed: nothing was written.
@@ -864,7 +855,7 @@ function Check({ month, picked }) {
   }
 
   // `picked` answers with a category chosen this instant, before the card holds it.
-  async function saveEdit(picked = null) {
+  async function saveEdit(picked = null, anyway = false) {
     if (!picked && needsPick) { toast('Choose a category first', 'error'); return }
     if (!picked && form.pairWith) { await pairAnswer(); return }
     if (!beginSave()) return
@@ -875,20 +866,14 @@ function Check({ month, picked }) {
         tags: form.tags,
       }
       const group = applyToGroup ? groupFromHere() : [current]
-      const asking = asksWho(label) && findWho(current.transaction_id, label)
+      if (!anyway && await whoFirst({ items: group, name: groupName(group[0]) }, label, () => saveEdit(picked, true))) return false
       const res = await answer(group, label)
       const said = sortedMessage(group, label.category, label.subcategory, settle(group, res.reevaluated))
-      // Said once the question is out of the way: the message would lie over its answers.
-      const found = asking && await asking
-      if (!found) announce(said, res)
-      if (found) {
-        askAbout({ found, group: { items: group, name: groupName(group[0]) }, label, res, said })
-        return
-      }
+      announce(said, res)
       // A transfer to a person is followed by what People says of them.
       if (asksWho(label)) {
         offerOthers({ items: group, name: groupName(group[0]) }, labelOf(label), said, res)
-        return
+        return true
       }
       // One correction can fix many: offer the same label for similar
       // machine-annotated transactions (best-effort; never blocks the save).
@@ -921,23 +906,19 @@ function Check({ month, picked }) {
   // The category picked in the box of a list row: for every transaction of that row. Tags go
   // with a guess, so another category leaves them behind, as on the card.
   // Refused with the reason, for the box to say, as long as the row is still there.
-  async function answerRow(group, { category, subcategory }, stillOpen) {
+  async function answerRow(group, { category, subcategory }, stillOpen, anyway = false) {
     if (!beginSave()) throw new ApiError(409, 'Something else is still being saved. Try again.')
     const at = placeOf(group.key)
     const row = { group, at }
-    const label = { category, subcategory }
+    const kept = sameLabel(category, subcategory, group.items[0])
+    const label = { category, subcategory, ...(!kept && { tags: [] }) }
     ownSave.current = group.key
     setBatchKey(group.key)
     try {
-      const kept = sameLabel(category, subcategory, group.items[0])
-      const asking = findWho(group.items[0].transaction_id, label)
-      const res = await answer(group.items, { ...label, ...(!kept && { tags: [] }) })
+      const save = () => answerRow(group, label, stillOpen, true).then(() => true, e => toast(couldnt('save that answer', e), 'error', STAY))
+      if (!anyway && await whoFirst(group, label, save, { row, wanted: stillOpen })) return
+      const res = await answer(group.items, label)
       const said = sortedMessage(group.items, category, subcategory, alsoLeft(group.items, res.reevaluated))
-      const found = await asking
-      if (found && stillOpen()) {
-        askAbout({ found, group, label, res, said, row })
-        return
-      }
       leaveRow(row)
       settle(group.items, res.reevaluated)
       announce(said, res)
@@ -960,47 +941,45 @@ function Check({ month, picked }) {
     ownSave.current = group.key
   }
 
-  function askAbout(w) {
-    if (mountedRef.current) askWho({ ...w, transactionIds: w.group.items.map(it => it.transaction_id) })
-    else say(w.said, changeOf(w.res), { key: 'check' })
-  }
-
-  // The question is done with: its row goes.
-  function leaveQuestion({ group, res, row }) {
-    if (!row) return
-    leaveRow(row)
-    settle(group.items, res.reevaluated)
-  }
+  // Whether to stop: who it is comes first, and the answer waits for it.
+  const whoFirst = (group, label, save, { row, wanted } = {}) => askFirst(group.items[0].transaction_id, label, {
+    group, row, save, transactionIds: group.items.map(it => it.transaction_id), seen: group.items.map(shownOf),
+  }, wanted)
 
   async function answerWho(answered) {
     if (!beginSave()) throw new ApiError(409, 'Something else is still being saved. Try again.')
+    const { row } = who
+    if (row) {
+      ownSave.current = row.group.key
+      setBatchKey(row.group.key)
+    }
     try {
+      await writesRef.current
       await saveWho(answered)
     } finally {
+      if (row) setBatchKey(null)
       endSave()
     }
   }
 
-  async function answeredWho(w, res, open) {
-    const { group } = w
-    // One step with the answer it was asked about, for Undo and Z alike.
-    const changes = [...changeOf(w.res), ...changeOf(res)]
-    undoRef.current = undoRef.current.map(e => (e.changes.includes(w.res.change_id) ? { ...e, changes } : e))
+  async function answeredWho({ group, row }, res, open) {
     const said = whoMessage(res)
-    if (!mountedRef.current) { say(said, changes, { key: 'check' }); return }
+    if (!mountedRef.current) { say(said, changeOf(res), { key: 'check' }); return }
     const label = labelAfter(res)
-    if (label) record(group.items, it => answeredAs(it, label), label)
-    if (open) leaveQuestion(w)
+    keep(group.items, label, res)
+    if (open && row) leaveRow(row)
+    settle(group.items, [])
     // Their other transactions may have left the list, or say something else now.
     await refresh()
-    announce(said, res, { changes })
-    if (label && !res.stayed.length) offerOthers(group, labelOf(label), said, res, { changes, own: true })
+    announce(said, res)
+    if (label && !res.stayed.length) offerOthers(group, labelOf(label), said, res, { own: true })
   }
 
   // The answered payee's others that the app put in another category: said in the message of the
   // answer once they are known, or in one of their own after a later answer, and changed only
   // when asked. The finish waits for it, as what it offers is done here.
-  async function offerOthers(group, label, said, res, { changes = changeOf(res), own = false } = {}) {
+  async function offerOthers(group, label, said, res, { own = false } = {}) {
+    const changes = changeOf(res)
     const message = saidRef.current
     setLookups(n => n + 1)
     const others = await inTime(othersOf(group.items, own))
@@ -1013,10 +992,10 @@ function Check({ month, picked }) {
     const also = {
       label: 'Change them too',
       // Turned down, the message of the answer comes back, with its Undo.
-      onClick: () => setPropagate({ ...others, label, turnedDown: mine ? () => announce(said, res, { changes }) : null }),
+      onClick: () => setPropagate({ ...others, label, turnedDown: mine ? () => announce(said, res) : null }),
     }
     if (mine) {
-      announce(`${said}${said.endsWith('.') ? '' : '.'} ${othersMessage(others.items.length, group.items.length > 1 ? '' : groupName(group.items[0]))}`, res, { changes, also, onGone })
+      announce(`${said}${said.endsWith('.') ? '' : '.'} ${othersMessage(others.items.length, group.items.length > 1 ? '' : groupName(group.items[0]))}`, res, { also, onGone })
     } else {
       const n = others.items.length
       toast(`${n} ${n === 1 ? 'other' : 'others'} from ${shortName(group.name)} ${n === 1 ? 'is' : 'are'} not in ${label}.`, 'info', {
@@ -1039,12 +1018,18 @@ function Check({ month, picked }) {
     // there first. So a bare card never trips over an annotation that
     // appeared since the list loaded.
     const res = await api.post('/annotations/bulk-label', { transaction_ids: ids, label, seen: group.map(shownOf) })
+    keep(group, label, res)
+    return res
+  }
+
+  // What the page keeps of an answer that is saved.
+  function keep(group, label, res) {
+    const ids = group.map(it => it.transaction_id)
     record(group, it => answeredAs(it, label), label)
     moveOnFrom(new Set(ids))
     if (res.change_id) pushUndo({ changes: [res.change_id], ids })
     notePersonalLabel(group, label.category, label.subcategory)
     syncCounts()
-    return res
   }
 
   // The answered payee's others that the app put in another category, or null.
@@ -1075,12 +1060,7 @@ function Check({ month, picked }) {
       if (batchKey === null) ownSave.current = null
       return
     }
-    // The list was read again while "Who is this?" was open: the answer stands.
-    if (who?.row?.group.key === group.key) {
-      listFocusRef.current = { row: at }
-      dropWho()
-      return
-    }
+    closeWho({ gone: true })
     const waits = queue.some(it => it.transaction_id === group.items[0].transaction_id)
     toast(waits ? `The guess for ${shortName(group.name)} has changed.` : `${shortName(group.name)} no longer needs checking.`, 'info')
     listFocusRef.current = waits ? { id: group.items[0].transaction_id } : { row: at }
@@ -1196,7 +1176,7 @@ function Check({ month, picked }) {
   // its own is remembered, so nothing is promised before such a payee has been answered.
   const remembers = done.some(d => d.item.counterparty_key && d.outcome !== 'skipped' && d.outcome !== 'paired')
   const finished = verified && queue.length === 0 && !looking && !loadError && answeredCount > 0
-    && counts.set_aside === 0 && !propagate && !who && !policySuggestion && !saving && !lookups && !offers
+    && counts.set_aside === 0 && !propagate && !policySuggestion && !saving && !lookups && !offers
   useEffect(() => {
     if (!finished) return undefined
     let stale = false
@@ -1272,7 +1252,10 @@ function Check({ month, picked }) {
     )
   }
 
-  const question = who && { title: 'Who is this?', onClose: skipWho }
+  const question = who && {
+    title: 'Who is this?', onClose: closeWho,
+    body: <WhoIsThis shield={Boolean(who.row)} found={who.found} family={isFamily(who.label)} onAnswer={answerWho} onAnyway={saveAnyway} onClose={closeWho} />,
+  }
   const dialogs = (
     <>
       {propagate && (
@@ -1284,16 +1267,11 @@ function Check({ month, picked }) {
         />
       )}
       {who && !who.row && (
-        <Dialog open size="sm" closable={false} {...question}>
-          <WhoIsThis found={who.found} family={isFamily(who.label)} onAnswer={answerWho} onSkip={skipWho} />
-        </Dialog>
+        <Dialog open size="sm" closable={false} title={question.title} onClose={closeWho}>{question.body}</Dialog>
       )}
     </>
   )
-  const rowQuestion = who?.row && {
-    ...question, key: who.row.group.key, label: who.label,
-    body: <WhoIsThis shield found={who.found} family={isFamily(who.label)} onAnswer={answerWho} onSkip={skipWho} />,
-  }
+  const rowQuestion = who?.row && { ...question, key: who.row.group.key }
 
   if (outOfCards && loadError) {
     return (
@@ -1399,9 +1377,7 @@ function Check({ month, picked }) {
     )
   }
 
-  // Answered, with its row still there for "Who is this?": it waits no more.
-  const asked = new Set(who?.row ? who.row.group.items.map(it => it.transaction_id) : [])
-  const left = queue.filter(it => !asked.has(it.transaction_id)).length
+  const left = queue.length
   const total = handled + left
   const groupSize = looking ? 0 : groupFromHere().length
   const answerIndex = looking ? undoRef.current.findIndex(e => e.ids.includes(current.transaction_id)) : -1

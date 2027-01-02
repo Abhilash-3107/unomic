@@ -13,9 +13,12 @@ from finance_copilot.actions.errors import ActionError
 from finance_copilot.actions.registry import ActionInput, action, in_summary
 from finance_copilot.actions.write_common import PatchInput, count
 from finance_copilot.actions.write_labels import (
+    LabelValues,
     SetCategory,
+    Shown,
     Taught,
     after_undo,
+    refuse_answered_since,
     taught_many,
     teach,
 )
@@ -162,17 +165,19 @@ def _as_words(relationship: str | None) -> str:
 
 
 def _is(label: dict | None, category: str, subcategory: str | None) -> bool:
-    return label is not None and (label["category"], label["subcategory"]) == (category, subcategory)
+    return label is not None and (label["category"], label.get("subcategory")) == (category, subcategory)
 
 
 @action(name="name_payee", effect="write", summary="Say who a payee is; guesses on their transactions follow",
         tier="change", destructive=False, idempotent=True)
 class NamePayee:
-    """The answer to "Who is this?", asked of transactions just put under transfers to people.
+    """The answer to "Who is this?", asked of transactions about to go, or already, under
+    transfers to people.
 
-    Who it is, the payee they are known by from now on, and the category that fits them are
-    one change. Of the transactions answered for, only a Peer Transfer becomes Family: any
-    other category was chosen on purpose, or elsewhere since."""
+    Who it is, the payee they are known by from now on, the category the transactions are
+    given with it (`label`) and the one that fits the person are one change, all of it or
+    none. Of the transactions answered for, only a Peer Transfer becomes Family: any other
+    category was chosen on purpose, or elsewhere since."""
     app_only = True
 
     class Input(ActionInput):
@@ -180,6 +185,8 @@ class NamePayee:
         name: str
         relationship: str | None = None  # None: as it is in People
         known_id: str | None = None  # the person the question said this is, None for nobody
+        label: LabelValues | None = None  # the category waiting for this answer, None when they have it
+        shown: list[Shown] = Field(default_factory=list)  # with `label`, as in SetCategory
 
     class Output(Taught):
         person_id: str
@@ -197,6 +204,7 @@ class NamePayee:
         if not rows:
             raise ActionError("not_found", "Transaction not found")
         ids = [r["id"] for r in rows]
+        refuse_answered_since(conn, inp.shown)
         if person_payee(rows[0]) is None:
             raise ActionError("invalid_input", "Nothing in this transaction says who it is with.")
         name = " ".join(inp.name.split())
@@ -226,6 +234,11 @@ class NamePayee:
         clear_payee_names(conn, person_id)
 
         category, subcategory = relationship_category(relationship)
+        if inp.label:
+            values = dict(inp.label)
+            if subcategory == "Family" and _is(values, "Transfers", "Peer Transfer"):
+                values |= {"category": category, "subcategory": subcategory}
+            SetCategory.answer(conn, ids, values, change)
         frozen = ids_touching_closed(conn, ids)
         relabel = [
             t for t in ids if subcategory == "Family" and t not in frozen
@@ -235,7 +248,7 @@ class NamePayee:
         saved = _categorise(conn, known, person_id, change)
         labels = {t: get_annotation_by_transaction(conn, t) for t in dict.fromkeys([*ids, *saved.changed])}
         moved = [t for t, label in labels.items() if _is(label, category, subcategory)]
-        others, shown = _with(len(set(saved.changed) - set(ids))), in_summary(name)
+        others, shown = _with(len(set(saved.changed) - set(ids)) + (len(ids) if inp.label else 0)), in_summary(name)
         if known is None:
             change.summary = f"Added {shown} to People{others}"
         elif known["name"] != name:
