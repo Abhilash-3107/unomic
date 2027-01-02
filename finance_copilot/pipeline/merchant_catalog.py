@@ -112,6 +112,9 @@ MERCHANT_RULES: list[MerchantRule] = [
 
     # --- Bills & Utilities ---
     MerchantRule(["jio", "reliance jio"], "Bills & Utilities", "Mobile Recharge", "Jio", ["telecom"]),
+    # Software by subscription has no category of its own: a recurring bill is the closest, so asked about.
+    MerchantRule(["openai", "chatgpt"], "Bills & Utilities", None, "OpenAI", ["subscription"], sure=False),
+    MerchantRule(["anthropic", "claude.ai", "claude ai"], "Bills & Utilities", None, "Anthropic", ["subscription"], sure=False),
     MerchantRule(["airtel"], "Bills & Utilities", "Mobile Recharge", "Airtel", ["telecom"]),
     # "vi" alone is too false-positive-prone (matches the standalone word in
     # names/notes even with word boundaries), so require telecom context.

@@ -20,6 +20,8 @@ Your transactions, balances and categories stay as they are, and so does the AI 
 
 ### Checking and editing
 
+- A group of payments to one payee in Check shows the days it covers.
+- A payment to OpenAI or Anthropic is suggested as Bills & Utilities, and waits in Check.
 - "Change" in Check opens a small box at the row: pick a category and it is saved, in two clicks.
 - A category can be changed the same way in the Transactions list.
 - After Peer Transfer, or a yes to such a guess, Unomic asks who it is.
