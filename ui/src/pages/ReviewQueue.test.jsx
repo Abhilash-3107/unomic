@@ -1202,6 +1202,14 @@ describe('ReviewQueue unsorted payments', () => {
     expect(screen.queryByRole('button', { name: 'Categorise' })).not.toBeInTheDocument()
   })
 
+  it('does not say categorising has not run while one just begun is not shown yet', async () => {
+    jobCtx.job = { status: 'running', kind: 'annotate' }
+    jobCtx.run = { done: 0, total: 180, left: null, slow: false, behind: null, shown: false }
+    stubGet([bare(100, 'SWIGGY')])
+    await renderQueue()
+    expect(screen.queryByText(/has not run/)).not.toBeInTheDocument()
+  })
+
   it('does not say all is checked while categorising may still bring something', async () => {
     jobCtx.run = { done: 42, total: 180, left: null, slow: false, behind: null, shown: true }
     stubGet([])

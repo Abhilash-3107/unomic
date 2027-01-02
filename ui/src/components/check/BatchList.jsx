@@ -4,28 +4,30 @@ import Amount from '../Amount.jsx'
 import CategoryBox from '../CategoryBox.jsx'
 import CategoryIcon from '../CategoryIcon.jsx'
 import { Button, Card } from '../ui'
+import { cx } from '../ui/cx.js'
 import { count } from '../../lib/plural.js'
 
 const SHOWN = 8
+// A payee name of more letters than this keeps more of the row beside a long category.
+const LONG_NAME = 24
 
-// The category a row agrees to, always whole: it is what Yes saves. The subcategory has a
-// line of its own.
+// The category a row agrees to, always whole: it is what Yes saves. On one line where it
+// fits, else the subcategory goes under it.
 function RowCategory({ category, subcategory }) {
   return (
-    <span className="flex min-w-0 flex-1 items-center gap-2 @min-[34rem]:justify-end">
-      <CategoryIcon category={category} size={18} />
-      <span className="min-w-0 @min-[34rem]:text-right">
-        {subcategory
-          ? <><span className="block">{category} ›</span>{' '}<span className="block">{subcategory}?</span></>
-          : `${category}?`}
+    <span className="min-w-0 flex-1 @min-[34rem]:text-right">
+      <span className="inline-flex items-center gap-2 align-top">
+        <CategoryIcon category={category} size={18} />
+        {category}{subcategory ? ' ›' : '?'}
       </span>
+      {subcategory && <>{' '}<span className="inline-block align-top">{subcategory}?</span></>}
     </span>
   )
 }
 
 // One payee: who, how much and why, the guess, and the answer. Laid out by the width of the
-// list and not of the window, which the menu and Ask Solon share. Two lines where there is room;
-// on a phone the name has the width, and the guess stands with the answer under it (above it
+// list and not of the window, which the menu and Ask Solon share. Where there is room the guess
+// has what the name can spare; on a phone the name has the width, and the guess stands with the answer under it (above it
 // on the narrowest, where the two do not fit side by side).
 function Row({ group, busy, disabled, locked, choosing, onAgree, onChoose }) {
   const [first] = group.items
@@ -35,16 +37,16 @@ function Row({ group, busy, disabled, locked, choosing, onAgree, onChoose }) {
       data-check-row={group.key}
       // The keyboard is put on the row itself after an answer given in the box.
       tabIndex={-1}
-      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 border-t border-rule py-3 @min-[34rem]:grid-cols-[minmax(0,1fr)_minmax(0,10rem)_auto] @min-[44rem]:grid-cols-[minmax(0,1fr)_minmax(0,11.5rem)_auto] @min-[44rem]:py-1"
+      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 border-t border-rule py-3 @min-[34rem]:grid-cols-[minmax(min-content,1fr)_fit-content(22rem)_auto] @min-[44rem]:py-1"
     >
-      <div className="min-w-0 @max-[27rem]:col-span-2">
-        <p className="break-words text-ink">{group.name}</p>
-        <p className="text-sm text-muted">
+      <div className={cx('min-w-0 @max-[27rem]:col-span-2', group.name.length > LONG_NAME ? '@min-[34rem]:min-w-48' : '@min-[34rem]:min-w-36')}>
+        <p className="text-ink [overflow-wrap:anywhere]">{group.name}</p>
+        <p className="text-sm text-muted @min-[34rem]:whitespace-nowrap">
           {group.items.length > 1
             ? <>{count(group.items.length, 'transaction')}, <Amount value={group.total} debitCredit={first.debit_credit === 'credit' ? 'credit' : undefined} /></>
             : <><Amount value={group.total} debitCredit={first.debit_credit === 'credit' ? 'credit' : undefined} />, {dayjs(first.txn_date).format('D MMM')}</>}
         </p>
-        {group.printed && <p className="break-words text-sm text-muted">{group.printed} on your statement</p>}
+        {group.printed && <p className="text-sm text-muted [overflow-wrap:anywhere]">{group.printed} on your statement</p>}
         {/* The reason is read whole, on its own line. */}
         {group.reason && <p className="text-sm text-muted">{group.reason}</p>}
       </div>
