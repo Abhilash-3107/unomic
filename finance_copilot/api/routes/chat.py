@@ -28,7 +28,10 @@ _BUSY = "Your data is busy. Try again in a moment."
 
 
 @router.get("/status")
-def get_status(conn: sqlite3.Connection = Depends(get_db)):
+def get_status(look: bool = False, conn: sqlite3.Connection = Depends(get_db)):
+    """`look` asks the model's server where the model runs. Without it nothing is asked."""
+    if look:
+        check.look_again(conn)
     return check.status(conn)
 
 
@@ -47,16 +50,24 @@ def stop_check(conn: sqlite3.Connection = Depends(get_db)):
     return check.status(conn)
 
 
+class Shown(BaseModel):
+    """The model that was on the screen."""
+
+    host: str
+    model: str
+
+
 class Settings(BaseModel):
     hide_amounts: bool | None = None
     save: bool | None = None
-    agree: bool | None = None
+    agree: Shown | None = None
     only_answers: bool | None = None
 
 
 @router.put("/settings")
 def put_settings(body: Settings, conn: sqlite3.Connection = Depends(get_db)):
-    check.change_settings(conn, hide=body.hide_amounts, keep=body.save, agree=bool(body.agree),
+    check.change_settings(conn, hide=body.hide_amounts, keep=body.save,
+                          agree=(body.agree.host, body.agree.model) if body.agree else None,
                           only_answers=body.only_answers)
     return check.status(conn)
 
@@ -170,19 +181,24 @@ class Question(BaseModel):
 def ask(conversation_id: str, body: Question, request: Request, conn: sqlite3.Connection = Depends(get_db)):
     _found(conn, conversation_id)
     now = check.status(conn)
-    if now["state"] != "ready":
+    if not now["can_answer"]:
         raise HTTPException(status_code=409, detail=now["reason"])
+    wanted = check.connected()
     provider = current_provider()
-    # Asked of the provider itself: a local Ollama can run a model elsewhere.
-    hosted = provider.hosted
+    if provider is None:  # taken away a moment ago
+        raise HTTPException(status_code=409, detail=check.NO_MODEL)
     try:
-        if hosted and not now["hosted"]:
-            raise HTTPException(status_code=409, detail=check.out_of_date(conn))
+        hosted = check.sends_away(conn, provider)
         if hosted and (host := check.host_of(provider)) not in check.agreed(conn):
             raise HTTPException(status_code=409, detail=f"Agree to send your questions to {host} first.")
         started = turn.begin(
             conn, conversation_id, body.text, provider, save=check.save(conn),
-            hide=hosted and check.hide_amounts(conn), after=body.after, mode=body.mode)
+            hide=hosted and check.hide_amounts(conn), after=body.after, mode=body.mode,
+            still=lambda: check.connected() == wanted)
+    except check.Unreachable:
+        raise HTTPException(status_code=409, detail=turn.STOPPED["unreachable"]) from None
+    except turn.Moved:
+        raise HTTPException(status_code=409, detail=turn.MOVED) from None
     except turn.Busy as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
     except store.Replaced:

@@ -126,15 +126,18 @@ def update_llm(body: LlmConfigPatch, conn: sqlite3.Connection = Depends(get_db))
     # Surface whether this save moved the vector space, so the UI can offer the
     # re-embed job (provider switch = full re-embed; single vector space).
     from finance_copilot.api.routes.annotations import runner
+    from finance_copilot.chat import check
     from finance_copilot.config import current_embedding_model
     from finance_copilot.db.queries.embeddings import ensure_vec_dimension, has_embeddings
 
+    connected_before = check.connected()
     model_before = current_embedding_model()
     address = values.get("llm_base_url")
     if address is not None and origin(address) != origin(get_llm_config(conn)["llm_base_url"]):
         remove_llm_key(conn)  # a new key in `values` is stored below
     set_llm_config(conn, values)
     conn.commit()
+    check.settings_changed(connected_before)
     out = get_llm_config(conn)
     off = settings.embedding_provider == "none"
     out["embedding_model_changed"] = not off and current_embedding_model() != model_before

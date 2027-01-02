@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, within, waitFor, cleanup, act } from '@testing-library/react'
 import { Routes, Route } from 'react-router-dom'
 import { MemoryRouter } from '../test/router.jsx'
@@ -14,6 +14,9 @@ const { mockApi, toast } = vi.hoisted(() => {
 vi.mock('../lib/api.js', () => ({ api: mockApi, ApiError: class ApiError extends Error {} }))
 vi.mock('../contexts/ToastContext.jsx', () => ({ ToastProvider: ({ children }) => children, useToast: () => toast }))
 vi.mock('react-chartjs-2', () => ({ Chart: () => <div data-testid="chart" /> }))
+
+const { jobCtx } = vi.hoisted(() => ({ jobCtx: { job: null, run: null } }))
+vi.mock('../contexts/AnnotationJobContext.jsx', () => ({ useAnnotationJob: () => jobCtx }))
 
 import { PrivacyProvider } from '../contexts/PrivacyContext.jsx'
 import { LedgerProvider } from '../contexts/LedgerContext.jsx'
@@ -88,8 +91,9 @@ function route(path) {
   return Promise.resolve({})
 }
 
-function renderMonth(entry = '/month/2026-10') {
-  return render(
+const renderMonth = (entry = '/month/2026-10') => render(tree(entry))
+function tree(entry) {
+  return (
     <PrivacyProvider>
       <LedgerProvider>
         <PeriodProvider>
@@ -106,7 +110,7 @@ function renderMonth(entry = '/month/2026-10') {
           </MonthStatesProvider>
         </PeriodProvider>
       </LedgerProvider>
-    </PrivacyProvider>,
+    </PrivacyProvider>
   )
 }
 
@@ -273,6 +277,50 @@ describe('This month', () => {
   })
 })
 
+describe('This month while categorising runs', () => {
+  const working = done => {
+    jobCtx.job = { id: 'j1', kind: 'annotate', status: 'running' }
+    jobCtx.run = { done, total: 180, left: 6, slow: false, behind: null, shown: true }
+  }
+  afterEach(() => Object.assign(jobCtx, { job: null, run: null }))
+
+  it('says that its figures are not final, and asks for nothing else until it is done', async () => {
+    working(42)
+    renderMonth()
+    expect(await screen.findByText('Categorising 42 of 180, about 6 minutes left')).toBeInTheDocument()
+    expect(screen.getByText('These figures are not final yet.')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText('Spent', { selector: 'h2' })).toBeInTheDocument())
+    expect(screen.queryByRole('link', { name: /^(Check|Categorise) (it|them)$/ })).not.toBeInTheDocument()
+    expect(screen.queryByText(/is over/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/can close once/)).not.toBeInTheDocument()
+  })
+
+  it('reads its figures again a tenth at a time, not at every transaction', async () => {
+    working(42)
+    const { rerender } = renderMonth()
+    await screen.findByText(/Categorising 42 of 180/)
+    const reads = () => mockApi.get.mock.calls.filter(([path]) => path.startsWith('/insights')).length
+    await act(async () => {})
+    const before = reads()
+    working(44)
+    rerender(tree('/month/2026-10'))
+    await act(async () => {})
+    expect(reads()).toBe(before)
+    working(55)
+    rerender(tree('/month/2026-10'))
+    await act(async () => {})
+    expect(reads()).toBeGreaterThan(before)
+  })
+
+  it('leaves a month that is settled alone', async () => {
+    working(42)
+    monthState = state('ready')
+    renderMonth()
+    await screen.findByText(/all categorised/)
+    expect(screen.queryByText(/not final/)).not.toBeInTheDocument()
+  })
+})
+
 describe('Closing a month', () => {
   const ready = (to_confirm = { done: true, count: 0 }) => state('ready', { checklist: { ...CHECKLIST_READY, to_confirm } })
 
@@ -427,6 +475,7 @@ describe('What This month says after an action', () => {
 
   it('offers to remove the file just added, after asking', async () => {
     mockApi.delete.mockResolvedValue(null)
+    jobCtx.watchJobs = vi.fn()
     after({ added: { batch: 'b', transactions: 3, transfers: 0, account: null, months: ['2026-10'], statements: [{ id: 's1', name: 'a.pdf' }], pending: 0, failed: [] } })
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
     const dialog = await screen.findByRole('dialog')
@@ -436,6 +485,9 @@ describe('What This month says after an action', () => {
     expect(mockApi.delete).not.toHaveBeenCalled()
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(mockApi.delete).toHaveBeenCalledWith('/statements/s1'))
+    // It may have been waiting to be categorised.
+    await waitFor(() => expect(jobCtx.watchJobs).toHaveBeenCalledTimes(1))
+    delete jobCtx.watchJobs
   })
 
   it('names every month added and every file left out', async () => {
@@ -490,6 +542,24 @@ describe('The month summary', () => {
     renderMonth('/month/2026-10/summary')
     const note = await screen.findByText(/in refunds and paybacks/)
     expect(note.closest('dd')).toBeNull()
+  })
+
+  it('says that the figures are not final while categorising runs', async () => {
+    Object.assign(jobCtx, { run: { done: 42, total: 180, left: 6, slow: false, behind: null, shown: true } })
+    try {
+      const { rerender } = renderMonth('/month/2026-10/summary')
+      expect(await screen.findByText('Not closed yet. Categorising is still running, so these figures are not final.')).toBeInTheDocument()
+      expect(screen.queryByText(/live figures/)).not.toBeInTheDocument()
+      // Once it is done they are read again.
+      const reads = () => mockApi.get.mock.calls.filter(([path]) => path.startsWith('/insights')).length
+      const before = reads()
+      jobCtx.run = null
+      rerender(tree('/month/2026-10/summary'))
+      expect(await screen.findByText('Not closed yet. These are live figures.')).toBeInTheDocument()
+      await waitFor(() => expect(reads()).toBeGreaterThan(before))
+    } finally {
+      jobCtx.run = null
+    }
   })
 
   it('says Not closed yet over live figures for an open month', async () => {

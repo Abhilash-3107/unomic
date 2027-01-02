@@ -3,6 +3,7 @@ import { AlertCircle } from 'lucide-react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { useAnnotationJob } from '../contexts/AnnotationJobContext.jsx'
+import { useChat } from '../contexts/ChatContext.jsx'
 import { useDemoData } from '../contexts/DemoDataContext.jsx'
 import { useLedger } from '../contexts/LedgerContext.jsx'
 import { useModelChosen } from '../contexts/ModelChosenContext.jsx'
@@ -90,6 +91,7 @@ async function inTime(answer) {
 // `stopped`: they took another way on, so a check under way stores nothing.
 function WhichAi({ stopped }) {
   const { setChosen } = useModelChosen()
+  const { refreshStatus: refreshSolon } = useChat()
   const watchJobs = useAnnotationJob()?.watchJobs
   const [health, setHealth] = useState(null)
   const [loadError, setLoadError] = useState(null)
@@ -157,6 +159,7 @@ function WhichAi({ stopped }) {
         await api.put('/config/llm', form.values())
         watchJobs?.() // a statement that waited for this starts now
       }
+      refreshSolon()
       setChosen(true) // which leads on to the Add page
     } catch (e) {
       if (mine !== check.current) return

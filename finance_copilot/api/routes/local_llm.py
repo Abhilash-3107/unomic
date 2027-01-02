@@ -133,5 +133,9 @@ def cancel_download():
 @router.delete("/model")
 def remove_model():
     """Delete the downloaded model (and any partial download)."""
+    from finance_copilot.chat import check
+
+    before = check.connected()
     removed = local_llm.remove_model()
+    check.settings_changed(before)
     return {"removed": removed}

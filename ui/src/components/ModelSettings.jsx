@@ -11,6 +11,7 @@ import { count } from '../lib/plural.js'
 import { modelIn, serviceOf } from '../lib/aiModels.js'
 import { useModelForm } from '../lib/useModelForm.js'
 import { couldnt } from '../lib/errors.js'
+import { useChat } from '../contexts/ChatContext.jsx'
 import { useAnnotationJob } from '../contexts/AnnotationJobContext.jsx'
 import { useModelChosen } from '../contexts/ModelChosenContext.jsx'
 
@@ -148,6 +149,7 @@ export default function ModelSettings() {
 
 function ModelForm() {
   const toast = useToast()
+  const { refreshStatus: refreshSolon } = useChat()
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -205,6 +207,7 @@ function ModelForm() {
       const updated = await api.put('/config/llm', payload)
       form.stored(updated)
       api.get('/health').then(setHealth).catch(() => {})
+      refreshSolon() // it may be open beside this page
       toast('AI settings saved', 'success')
       // Matching a different way means every transaction must be
       // matched again before matching works. Start it right away, in the

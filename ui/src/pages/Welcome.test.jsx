@@ -19,6 +19,9 @@ vi.mock('../contexts/DemoDataContext.jsx', () => ({ useDemoData: () => demo }))
 
 vi.mock('../contexts/AnnotationJobContext.jsx', () => ({ useAnnotationJob: () => ({ job: null, watchJobs }) }))
 
+const { refreshStatus } = vi.hoisted(() => ({ refreshStatus: vi.fn() }))
+vi.mock('../contexts/ChatContext.jsx', () => ({ useChat: () => ({ refreshStatus }) }))
+
 import FirstRunGate from '../components/FirstRunGate.jsx'
 import { ModelChosenProvider } from '../contexts/ModelChosenContext.jsx'
 import Welcome from './Welcome.jsx'
@@ -379,6 +382,29 @@ describe('which AI', () => {
     go()
     await waitFor(() => expect(at()).toBe('/add'))
     expect(watchJobs).toHaveBeenCalled()
+  })
+
+  it('tells Solon, which then answers without a reload', async () => {
+    await arrive()
+    pick(/^No AI model/)
+    go()
+    await waitFor(() => expect(at()).toBe('/add'))
+    expect(refreshStatus).toHaveBeenCalled()
+    expect(refreshStatus.mock.invocationCallOrder[0]).toBeGreaterThan(mockApi.put.mock.invocationCallOrder[0])
+  })
+
+  it('tells Solon of a model that has come, and of one that was removed', async () => {
+    const status = { extra_installed: true, model_present: false, quant: 'Q4', size: 2.7 * 1024 ** 3, preflight: { ok: true } }
+    serve({ '/local-llm/status': status, '/annotations/jobs?active=1': [{ id: 'j1', kind: 'model_download', status: 'running', processed: 30, total: 100 }],
+      '/annotations/jobs/j1': { id: 'j1', kind: 'model_download', status: 'completed' } })
+    await arrive()
+    pick(/^On this computer/)
+    pick(/^Built-in download/)
+    await screen.findByText('Downloading model… 30%')
+    server['/local-llm/status'] = { ...status, model_present: true }
+    await waitFor(() => expect(refreshStatus).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove model' }))
+    await waitFor(() => expect(refreshStatus).toHaveBeenCalledTimes(2))
   })
 })
 

@@ -23,6 +23,40 @@ test.describe('J5 no model connected', () => {
     await expect(page.getByRole('status').filter({ hasText: /^Only your rules/ })).toContainText('rules and remembered payees')
   })
 
+  test('Ask Solon opens, says that no model is connected, and leads to adding one', async ({ page, app }) => {
+    await app.loadDemo()
+    await open(page, '/month/2026-10')
+    const button = page.getByRole('button', { name: 'Ask Solon', exact: true })
+    const wide = await button.isVisible()
+    await (wide ? button : page.getByRole('link', { name: 'Ask Solon', exact: true })).click()
+    await expect(page.getByText("No AI model is connected, so Solon can't answer yet.")).toBeVisible()
+    await expect(page.getByRole('textbox', { name: 'Your message' })).toHaveCount(0)
+    const add = page.getByRole('link', { name: 'Add a model', exact: true })
+    if (wide) {
+      await expect(add).toBeFocused()
+      await page.keyboard.press('Enter')
+    } else {
+      await add.click()
+    }
+    await expect(page).toHaveURL(/#\/settings\/categorising$/)
+
+    // A model chosen here is heard of beside the page at once.
+    if (wide) {
+      await page.getByRole('radio', { name: /^On this computer/ }).check()
+      await page.getByRole('button', { name: 'Save', exact: true }).click()
+      await expect(page.getByRole('textbox', { name: 'Your message' })).toBeVisible()
+    }
+  })
+
+  test('the server takes no question without a model', async ({ app }) => {
+    const { id } = await app.api.post('/chat/conversations', { mode: 'ask' })
+    const refused = await fetch(`${app.url}/api/chat/conversations/${id}/messages`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'Hello' }),
+    })
+    expect(refused.status).toBe(409)
+    expect((await refused.json()).detail).toBe("No AI model is connected, so Solon can't answer yet.")
+  })
+
   test('Update now is disabled, with the reason, when matching is off', async ({ page, app }) => {
     await app.loadDemo()
     const { unavailable, ready, total } = await app.api.get('/embeddings/coverage')

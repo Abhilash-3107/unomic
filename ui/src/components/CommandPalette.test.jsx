@@ -174,7 +174,8 @@ describe('CommandPalette results', () => {
   async function search(term) {
     fireEvent.keyDown(window, { key: 'k', metaKey: true })
     fireEvent.change(screen.getByRole('combobox'), { target: { value: term } })
-    await waitFor(() => expect(screen.queryAllByRole('option').length).toBeGreaterThan(0))
+    // Ask Solon is there at once; what the search finds comes before it.
+    await waitFor(() => expect(screen.getAllByRole('option')[0]).not.toHaveTextContent(/^Ask Solon/))
   }
 
   beforeEach(() => {
@@ -273,10 +274,10 @@ describe('CommandPalette results', () => {
     fireEvent.keyDown(window, { key: 'k', metaKey: true })
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'swiggy' } })
     expect(await screen.findByText(/Couldn't search just now/)).toBeInTheDocument()
-    expect(screen.queryByText('No matches.')).not.toBeInTheDocument()
     mockApi.get.mockImplementation(() => Promise.resolve([]))
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(await screen.findByText('No matches.')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText(/Couldn't search just now/)).toBeNull())
+    expect(screen.getAllByRole('option').map(o => o.textContent)).toEqual(['Ask Solon: "swiggy"'])
   })
 
   it('gives focus back to what had it when it closes', () => {

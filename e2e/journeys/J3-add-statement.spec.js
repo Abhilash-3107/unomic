@@ -349,6 +349,41 @@ test.describe('J3 add a statement', () => {
     expect(jobs.map((j) => month(j.statement_id))).toEqual(['2026-10', '2026-11'])
   })
 
+  test('while it categorises, every page says how far it is, and it says once when it is done', async ({ page, app }) => {
+    app.stub.hold()
+    await chooseStatements(page, FIXTURE_PDF)
+    const line = page.getByRole('region', { name: 'Categorising' })
+    await expect(line).toContainText(/Categorising \d of 8/)
+    await expect(line).toContainText('You can look around while this runs.')
+
+    // Away from the adding screen: what is not final says so, and asks for nothing yet.
+    await page.getByRole('button', { name: 'Go to the month now' }).click()
+    await landedOnMonth(page)
+    await expect(line).toContainText('These figures are not final yet.')
+    await expect(page.getByRole('link', { name: /^(Check|Categorise) (it|them)$/ })).toHaveCount(0)
+    // One place says it: the card is for the pages that have no line.
+    const card = page.getByRole('link', { name: /Categorising your transactions/ })
+    await expect(card).toHaveCount(0)
+    await open(page, '/check')
+    await expect(line).toContainText('This list is not final yet.')
+    await open(page, '/transactions')
+    await expect(card).toContainText(/\d of 8/)
+    await expect(line).toHaveCount(0)
+
+    // A reload in the middle finds it again.
+    await page.reload()
+    await expect(card).toContainText(/\d of 8/)
+
+    app.stub.release()
+    const done = page.locator('[data-toast]')
+    await expect(done).toContainText(/Categorising is done\. \d transactions? to check\./)
+    await expect(done).toHaveCount(1)
+    await expect(card).toHaveCount(0)
+    await done.getByRole('button', { name: /^Check (it|them)$/ }).click()
+    await expect(page).toHaveURL(/#\/check$/)
+    await expect(line).toHaveCount(0)
+  })
+
   // The keyboard alone: no click, no hover, no pointer of any kind. Tab moves along the page the way a
   // person without a mouse does, and the file picker is opened with Enter.
   test('a statement is added and followed to Check with the keyboard alone', async ({ page, app }) => {

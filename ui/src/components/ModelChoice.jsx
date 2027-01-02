@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api.js'
+import { useChat } from '../contexts/ChatContext.jsx'
 import { useToast } from '../contexts/ToastContext.jsx'
 import { OLLAMA_ADDRESS, ON_THIS_COMPUTER, PROVIDERS, SERVICES, TYPED } from '../lib/aiModels.js'
 import { couldnt } from '../lib/errors.js'
@@ -14,6 +15,7 @@ const CODE = 'block overflow-x-auto rounded-control border border-border bg-grou
 // /api/local-llm; inference switches on via the provider radio above.
 function LocalAICard({ status, refresh }) {
   const toast = useToast()
+  const { refreshStatus: refreshSolon } = useChat()
   const [job, setJob] = useState(null)
 
   // A download started before the page was reloaded is still running.
@@ -33,12 +35,12 @@ function LocalAICard({ status, refresh }) {
       try {
         const j = await api.get(`/annotations/jobs/${job.job_id ?? job.id}`)
         setJob({ ...j, job_id: j.id })
-        if (j.status === 'completed') { toast('Local model ready', 'success'); refresh() }
+        if (j.status === 'completed') { toast('Local model ready', 'success'); refresh(); refreshSolon() }
         if (j.status === 'failed') { toast("Couldn't finish the download. Use Resume download to try again.", 'error'); refresh() }
       } catch { /* transient poll error; keep trying */ }
     }, 1000)
     return () => clearInterval(t)
-  }, [job, toast, refresh])
+  }, [job, toast, refresh, refreshSolon])
 
   async function startDownload() {
     try {
@@ -58,6 +60,7 @@ function LocalAICard({ status, refresh }) {
       await api.delete('/local-llm/model')
       toast('Model removed', 'info')
       refresh()
+      refreshSolon()
     } catch (e) {
       toast(couldnt('remove', e), 'error')
     }

@@ -45,6 +45,7 @@ class OllamaProvider:
         self._url = settings.ollama_url.rstrip("/")
         self._away = common.is_cloud(self.model) or not common.is_loopback(self._url)
         self._about: dict | None = None
+        self.untold = False  # Ollama did not say where the model runs
         self.context_tokens = settings.chat_num_ctx
         self.constrained = constrained
 
@@ -63,7 +64,9 @@ class OllamaProvider:
         try:
             about = self._show(time.monotonic() + _ABOUT_TIMEOUT_S)
         except (llm.LLMUnavailableError, llm.LLMTimeout):
+            self.untold = True
             return True
+        self.untold = False
         return bool(about.get("remote_host") or about.get("remote_model"))
 
     def as_sent(self, messages: list[Message], tools: list[Tool]) -> list[dict]:

@@ -42,8 +42,7 @@ export const test = base.extend({
   firstRun: [false, { option: true }],
 
   // Whether the stub's model has passed Solon's check before the test starts, so that
-  // Ask Solon is on every screen. FC_E2E_CHAT=ready runs the journeys that way; by default
-  // there is none of it.
+  // nothing is said against its answers. FC_E2E_CHAT=ready runs the journeys that way.
   chatReady: [process.env.FC_E2E_CHAT === 'ready', { option: true }],
 
   app: [

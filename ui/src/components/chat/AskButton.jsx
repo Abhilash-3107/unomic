@@ -21,10 +21,9 @@ function Ask() {
   )
 }
 
-// Only when chat can be used: nothing of it is shown otherwise. Nor while the panel is open
-// beside the page, which has its own way to close.
+// Not while the panel is open beside the page, which has its own way to close.
 export default function AskButton() {
-  const { offered, panelOpen } = useChat()
+  const { panelOpen } = useChat()
   const wide = useSideMenu()
-  return offered && !(panelOpen && wide) ? <Ask /> : null
+  return panelOpen && wide ? null : <Ask />
 }

@@ -116,6 +116,51 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
     await expect(page).toHaveURL(/#\/welcome\/ai$/)
   })
 
+  test('Solon says there is no model, leads to the choice and answers after it, and starts anew when all data is deleted', async ({ page, app }) => {
+    await app.loadDemo()
+    app.stub.chat.script = ({ question }) => ({ text: `Hello to ${question}` })
+    const box = page.getByRole('textbox', { name: 'Your message' })
+    const panel = page.locator('[data-chat-panel]')
+    const choose = async () => {
+      await page.getByRole('radio', { name: /^On this computer/ }).click()
+      await page.getByRole('button', { name: 'Continue' }).click()
+      await expect(page).toHaveURL(/#\/add$/)
+    }
+    const ask = page.getByRole('button', { name: 'Ask Solon', exact: true })
+    await open(page, '/month/2026-10')
+    test.skip(!(await ask.isVisible()), 'a narrow screen has no panel beside the page')
+
+    await ask.click()
+    await expect(panel.getByText("No AI model is connected, so Solon can't answer yet.")).toBeVisible()
+    await expect(box).toHaveCount(0)
+    await panel.getByRole('link', { name: 'Add a model' }).click()
+    await page.getByRole('link', { name: 'Choose which AI to use' }).click()
+    await expect(page).toHaveURL(/#\/welcome\/ai$/)
+    await expect(panel).toHaveCount(0)
+    await choose()
+    // No reload: it is where it was, and takes a question.
+    await box.fill('one')
+    await box.press('Enter')
+    await expect(page.getByTestId('chat-log').getByText('Hello to one')).toBeVisible()
+
+    await page.goto('/#/settings/data')
+    await page.getByRole('button', { name: 'Delete all data' }).click()
+    const again = page.waitForEvent('load')
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete everything' }).click()
+    await again
+    await page.goto('/#/month')
+    await expect(page).toHaveURL(/#\/welcome$/)
+    await expect(panel).toHaveCount(0)
+    await page.getByRole('button', { name: 'Skip' }).click()
+    await choose()
+    if (await ask.isVisible()) await ask.click()
+    await expect(box).toBeVisible()
+    await expect(page.getByText('Hello to one')).toHaveCount(0)
+    await box.fill('two')
+    await box.press('Enter')
+    await expect(page.getByTestId('chat-log').getByText('Hello to two')).toBeVisible()
+  })
+
   test('a model they turn away from while it is checked is never stored', async ({ page, app }) => {
     const statement = await uploadFixture(app.api)
     let letGo

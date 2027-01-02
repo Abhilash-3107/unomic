@@ -21,6 +21,9 @@ vi.mock('../contexts/AnnotationJobContext.jsx', () => ({
 const aiChoice = vi.hoisted(() => ({ now: null }))
 vi.mock('../contexts/ModelChosenContext.jsx', () => ({ useModelChosen: () => aiChoice.now }))
 
+const { refreshStatus } = vi.hoisted(() => ({ refreshStatus: vi.fn() }))
+vi.mock('../contexts/ChatContext.jsx', () => ({ useChat: () => ({ refreshStatus }) }))
+
 import { MemoryRouter } from '../test/router.jsx'
 import ModelSettings from './ModelSettings.jsx'
 
@@ -67,6 +70,7 @@ describe('ModelSettings', () => {
     render(<ModelSettings />)
     fireEvent.click(await screen.findByText('Test connection'))
     await waitFor(() => expect(mockApi.post).toHaveBeenCalledWith('/config/llm/test'))
+    expect(refreshStatus).toHaveBeenCalled() // Solon may be open beside it
     expect(mockApi.put.mock.invocationCallOrder[0])
       .toBeLessThan(mockApi.post.mock.invocationCallOrder[0])
   })
