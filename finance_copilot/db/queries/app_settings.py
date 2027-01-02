@@ -6,6 +6,7 @@ DEV_MODE) only seeds the initial default the first time a key is read.
 """
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 
@@ -112,6 +113,28 @@ def get_llm_config(conn: sqlite3.Connection, include_secret: bool = False) -> di
     return cfg
 
 
+# A job's model (model_now) that is none at all.
+RULES_ONLY = json.dumps({"llm_provider": "none", "embedding_provider": "none"})
+
+
+def model_now(conn: sqlite3.Connection) -> str | None:
+    """The choice of model as a job keeps it, None before the first choice. Whether there was
+    a key, never the key. Without the matching model: the stored vectors are of one model, so
+    a job uses the one there is when it runs."""
+    if not model_chosen(conn):
+        return None
+    cfg = get_llm_config(conn)
+    del cfg["local_embedding_model"]
+    return json.dumps(cfg)
+
+
+def give_waiting_jobs_a_model(conn: sqlite3.Connection) -> None:
+    """Jobs with no model yet, added before the first choice or by an older version, take the
+    one chosen now, so that a later switch leaves them alone. Caller commits."""
+    conn.execute("UPDATE annotation_jobs SET model = ? WHERE model IS NULL AND kind = 'annotate' "
+                 "AND status IN ('queued', 'running')", (model_now(conn),))
+
+
 def remove_llm_key(conn: sqlite3.Connection) -> None:
     """Forget the API key, stored and live. Stored as "" so that a key in the environment
     does not come back. Caller commits."""
@@ -148,6 +171,7 @@ def set_llm_config(conn: sqlite3.Connection, values: dict) -> None:
             continue  # blank = keep existing key
         _set(conn, key, val)
     apply_llm_config(conn)
+    give_waiting_jobs_a_model(conn)
 
 
 def model_chosen(conn: sqlite3.Connection) -> bool:

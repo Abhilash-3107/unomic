@@ -28,6 +28,7 @@ def reconcile_database(conn: sqlite3.Connection, *, after_restore: bool = False)
         KEY_FIRST,
         apply_llm_config,
         ensure_model_defaults,
+        give_waiting_jobs_a_model,
         mend_matching,
     )
     from finance_copilot.db.queries.statement_bin import purge_expired
@@ -45,6 +46,7 @@ def reconcile_database(conn: sqlite3.Connection, *, after_restore: bool = False)
     # user's provider choice from the next request.
     apply_llm_config(conn)
     mend_matching(conn)
+    give_waiting_jobs_a_model(conn)
     conn.commit()
     # The vector table must match the active embedding model's dimension.
     fit_vector_table(conn, saved=after_restore)

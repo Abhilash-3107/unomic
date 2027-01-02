@@ -302,6 +302,19 @@ describe('AnnotationJobProvider', () => {
     expect(now().ended).toMatchObject({ shown: true, ...expected })
   })
 
+  it.each([
+    ['left some', { llm_failed: 4 }, true],
+    ['left none', { llm_failed: 0, low_confidence: 0 }, false],
+  ])('keeps a switch of model apart from a model that failed, when it %s', async (_name, left, kept) => {
+    server.jobs = [job('a', { processed: 3, total: 30 })]
+    const { now } = await watching()
+    await second(3)
+    const result = { ai_active: true, llm_error: 'another choice was made', model_changed: 'other', ...left }
+    end('a', { result })
+    await second()
+    expect(now().ended).toMatchObject({ stopped: false, earlier: kept ? result : null })
+  })
+
   it('keeps following what is queued behind a run started by hand', async () => {
     const { now } = await watching()
     server.jobs = [job('a', { processed: 1, total: 2 }), job('q', { status: 'queued', total: 8 })]

@@ -375,6 +375,8 @@ def prepare_matching(conn: sqlite3.Connection) -> bool:
     not be downloaded). For the matching that is chosen now, whatever this runs in was given
     (config.trying). No label changes. Never raises: categorising goes on without it.
     Returns whether the built-in model could not be downloaded."""
+    if settings.embedding_provider == "none":
+        return False  # this run matches nothing
     with trying({}):
         if settings.embedding_provider == "none":
             return False

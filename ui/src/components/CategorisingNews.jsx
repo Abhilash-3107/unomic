@@ -4,6 +4,7 @@ import { api } from '../lib/api.js'
 import { useAddQueue } from '../contexts/AddQueueContext.jsx'
 import { useAnnotationJob } from '../contexts/AnnotationJobContext.jsx'
 import { useToast } from '../contexts/ToastContext.jsx'
+import { earlierModel } from '../lib/annotationSummary.js'
 import { milestone } from '../lib/categorising.js'
 import { useCategorising } from '../lib/useCategorising.js'
 import { count } from '../lib/plural.js'
@@ -49,9 +50,18 @@ export default function CategorisingNews() {
         { duration: 0, key: 'categorising-stopped', action: pathname === '/statements' ? undefined : open('Open Statements', '/statements') })
       return
     }
-    if (ended.stopped) {
-      toast('Your AI model stopped answering, so what it had not reached was left for you.', 'info',
-        { duration: 0, key: 'categorising-stopped', action: open('Check the model', '/settings/categorising') })
+    const switched = earlierModel(ended.earlier)
+    if (switched || ended.stopped) {
+      const again = ended.earlier?.model_changed === 'other'
+      const said = [
+        switched,
+        again && 'Use Categorise again on Statements.',
+        ended.stopped && 'Your AI model stopped answering, so what it had not reached was left for you.',
+      ]
+      const [label, to] = ended.stopped ? ['Check the model', '/settings/categorising']
+        : again ? ['Open Statements', '/statements'] : ['Check them', '/check']
+      toast(said.filter(Boolean).join(' '), 'info',
+        { duration: 0, key: 'categorising-stopped', action: pathname === to ? undefined : open(label, to) })
       return
     }
     api.get('/annotations/review-queue/counts').catch(() => null).then(counts => {

@@ -71,6 +71,22 @@ describe('CategorisingNews', () => {
   })
 
   it.each([
+    ['other', true, 'You changed your AI choice before this finished, so the earlier model was not used for the rest. Use Categorise again on Statements.', 'Open Statements'],
+    ['none', true, 'You changed your AI choice before this finished, so the earlier model was not used for the rest.', 'Check them'],
+    ['other', false, 'No AI model was in use for this, so only your rules and remembered payees were used. Use Categorise again on Statements.', 'Open Statements'],
+  ])('does not blame the model when the choice was changed (now %s, had one: %s)', async (model_changed, ai_active, said, next) => {
+    await endedOn('/transactions', over({ earlier: { model_changed, ai_active } }))
+    expect(toast).toHaveBeenCalledWith(said, 'info', expect.objectContaining({ duration: 0, action: expect.objectContaining({ label: next }) }))
+  })
+
+  it('says both when the model in use failed on another statement', async () => {
+    await endedOn('/transactions', over({ stopped: true, earlier: { model_changed: 'other', ai_active: true } }))
+    const [said, , { action }] = toast.mock.calls[0]
+    expect(said).toMatch(/^You changed your AI choice.* Your AI model stopped answering/)
+    expect(action.label).toBe('Check the model')
+  })
+
+  it.each([
     ['a run that was over in a moment', '/transactions', over({ shown: false }), [], null],
     ['the adding screen, which says it itself', '/add', over(), [{ status: 'sorted' }], null],
     ['the month that screen opened', '/month/2026-10', over(), [], { added: { categorised: true } }],
