@@ -89,6 +89,27 @@ describe('Check with more than five waiting', () => {
     expect(screen.getByText(/You can stop at any time\./)).toBeInTheDocument()
   })
 
+  it('opens the transactions of a payee under its row, newest first, and answers nothing by it', async () => {
+    queue = [
+      card('BAKERY', { txn_date: '2026-10-03', note: 'cake' }), card('BAKERY', { txn_date: '2026-10-09', amount: 40 }),
+      ...sixAndMore().slice(2),
+    ]
+    await renderCheck()
+    const count = within(row('BAKERY')).getByRole('button', { name: '2 transactions' })
+    expect(count).toHaveAttribute('aria-expanded', 'false')
+    // The keyboard starts on the answer.
+    expect(within(row('BAKERY')).getByRole('button', { name: 'Yes' })).toHaveFocus()
+    expect(screen.queryByRole('list', { name: 'Transactions of BAKERY' })).toBeNull()
+    fireEvent.click(count)
+    const lines = within(screen.getByRole('list', { name: 'Transactions of BAKERY' })).getAllByRole('listitem')
+    expect(lines.map(l => l.textContent)).toEqual(['Fri, 9 Oct₹40.00', 'Sat, 3 Octcake₹100.00'])
+    expect(within(row('BAKERY')).getByRole('button', { name: 'Yes' })).toBeInTheDocument()
+    fireEvent.click(count)
+    expect(screen.queryByRole('list', { name: 'Transactions of BAKERY' })).toBeNull()
+    // One transaction is all in its row.
+    expect(within(row('FERRY')).getAllByRole('button').map(b => b.textContent)).toEqual(['Yes', 'Change'])
+  })
+
   it('groups by payee, with the number, the total and the reason', async () => {
     await renderCheck()
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('6 transactions to check')

@@ -458,7 +458,7 @@ function Check({ month, picked }) {
       const target = typeof at === 'number'
         ? rows[Math.min(at, rows.length - 1)]
         : rows.find(row => row.dataset.checkRow === groupKeyOf(queue, at.id)) ?? rows[0]
-      target?.querySelector('button')?.focus()
+      target?.querySelector('[data-answers] button')?.focus()
       if (rows.length) listFocusRef.current = null
     } else if (queue.length === 0 && verified) {
       focusHeading()

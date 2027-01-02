@@ -173,7 +173,7 @@ Accounts:
 - Saving for 50000 trip (id acc_1), statements 2026-04-01 to 2026-04-30
 
 Categories and their subcategories:
-- Bills & Utilities: DTH, Electricity, Gas, Internet & Broadband, Mobile Recharge, Water
+- Bills & Utilities: DTH, Electricity, Gas, Internet & Broadband, Mobile Recharge, Software & Subscriptions, Water
 - Education: Books & Stationery, Online Courses, Tuition & Fees
 - Entertainment: Events & Concerts, Gaming, Movies & OTT
 - Finances: Credit Card Payment, Insurance Premium, Loan EMI, Tax Payment
@@ -207,7 +207,7 @@ Accounts:
 - Saving for AMOUNT_1 trip (id acc_1), statements 2026-04-01 to 2026-04-30
 
 Categories and their subcategories:
-- Bills & Utilities: DTH, Electricity, Gas, Internet & Broadband, Mobile Recharge, Water
+- Bills & Utilities: DTH, Electricity, Gas, Internet & Broadband, Mobile Recharge, Software & Subscriptions, Water
 - Education: Books & Stationery, Online Courses, Tuition & Fees
 - Entertainment: Events & Concerts, Gaming, Movies & OTT
 - Finances: Credit Card Payment, Insurance Premium, Loan EMI, Tax Payment

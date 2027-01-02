@@ -17,6 +17,7 @@ from finance_copilot.db.queries.common import (
 )
 from finance_copilot.db.queries.embeddings import delete_embeddings
 from finance_copilot.db.queries.payee import payee_groups, payee_labels
+from finance_copilot.db.queries.people import ids_named_in_people
 from finance_copilot.db.queries.transfers import (
     move_pair_to_survivor,
     release_transfers,
@@ -452,6 +453,9 @@ def _filter_conditions(
             "t.counterparty_key IN (SELECT counterparty_key FROM payee_names WHERE instr(fold(name), ?) > 0)",
         ]
         params += [fold(q)] * 6
+        if named := ids_named_in_people(conn, q):
+            clauses.append("t.id IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(named))
         # A numeric query also matches on amount (exact or, for a whole-rupee
         # query, the rupee part), so "1200" finds the ₹1,200 transaction.
         amount = _parse_amount_query(q)

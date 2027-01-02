@@ -6,6 +6,7 @@ vi.mock('../lib/api.js', () => ({ api: mockApi }))
 
 import WhoIsThis from './WhoIsThis.jsx'
 import { findWho, forgetAsked, leftUnanswered, personToken, whoMessage } from '../lib/who.js'
+import { announceDecided, announceUndone } from '../lib/undone.js'
 import { LOOKUP_MS } from '../lib/inTime.js'
 
 const PEER = { category: 'Transfers', subcategory: 'Peer Transfer' }
@@ -41,6 +42,16 @@ describe('what is asked', () => {
     expect(await findWho('t3', PEER)).not.toBeNull()
     forgetAsked()
     mockApi.get.mockResolvedValue(NEW)
+    expect(await findWho('t1', PEER)).not.toBeNull()
+  })
+
+  it('asks again once the answer it was left unanswered with is undone', async () => {
+    mockApi.get.mockResolvedValue(NEW)
+    leftUnanswered(await findWho('t1', PEER))
+    announceUndone({ ids: ['c9'], transactions: ['t9'] })
+    announceDecided(['t1'])
+    expect(await findWho('t1', PEER)).toBeNull()
+    announceUndone({ ids: ['c1'], transactions: ['t1', 't2'] })
     expect(await findWho('t1', PEER)).not.toBeNull()
   })
 

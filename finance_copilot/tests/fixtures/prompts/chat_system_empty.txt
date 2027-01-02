@@ -5,7 +5,7 @@ Today is 2026-05-05. Amounts are in Indian rupees (INR). A financial year runs f
 There are no transactions yet.
 
 Categories and their subcategories:
-- Bills & Utilities: DTH, Electricity, Gas, Internet & Broadband, Mobile Recharge, Water
+- Bills & Utilities: DTH, Electricity, Gas, Internet & Broadband, Mobile Recharge, Software & Subscriptions, Water
 - Education: Books & Stationery, Online Courses, Tuition & Fees
 - Entertainment: Events & Concerts, Gaming, Movies & OTT
 - Finances: Credit Card Payment, Insurance Premium, Loan EMI, Tax Payment

@@ -24,6 +24,7 @@ from finance_copilot.db.queries.common import dump_string_list
 from finance_copilot.db.queries.months import ids_touching_closed
 from finance_copilot.db.queries.people import (
     MIN_MATCH_LENGTH,
+    clear_payee_names,
     create_person,
     delete_person,
     find_duplicate_person,
@@ -140,6 +141,7 @@ class UpdatePerson:
         saved = _categorise(conn, current, inp.person_id, change)
         was = current["name"]
         if name != was:
+            clear_payee_names(conn, inp.person_id)
             change.summary = f"Renamed {in_summary(was)} to {in_summary(name)}{_with(saved.updated)}"
         else:
             change.summary = f"Changed {in_summary(was)} in People{_with(saved.updated)}"
@@ -217,6 +219,7 @@ class NamePayee:
         for token in dict.fromkeys(person_payee(r) for r in rows):
             if token is not None:
                 give_payee(conn, person_id, token)
+        clear_payee_names(conn, person_id)
 
         category, subcategory = relationship_category(relationship)
         frozen = ids_touching_closed(conn, ids)

@@ -23,7 +23,7 @@ function setWide(wide) {
 }
 const open = async name => fireEvent.click(await screen.findByRole('button', { name: `Open ${name}` }))
 const detailOf = name => screen.getByRole('dialog', { name })
-const openMatching = () => fireEvent.click(screen.getByRole('button', { name: 'Matching and relationship' }))
+const openMatching = () => fireEvent.click(screen.getByRole('button', { name: 'Edit person' }))
 
 function renderPeople(path = '/people') {
   return render(
@@ -109,12 +109,32 @@ describe('People', () => {
     expect(within(dialog).getByText(/^owes you/)).toHaveTextContent('owes you ₹440')
     expect(dialog).toHaveTextContent('Sent ₹500 and received ₹200 across 3 transactions in your statements, all time.')
     expect(dialog).not.toHaveTextContent(/balance counts/i)
-    // Matching and relationship wait below until asked for.
+    // Name, matching and relationship wait below until asked for.
     expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('combobox')).not.toBeInTheDocument()
     // Deleting is not one of them: it stays where it can be seen.
     expect(within(dialog).getByRole('button', { name: 'Delete Meena' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'View 3 transactions' })).toBeInTheDocument()
+  })
+
+  it('renames a person, and keeps the old name when the new one is blank or refused', async () => {
+    mockApi.patch.mockResolvedValue({ ...PEOPLE[0], name: 'Mimi', change_id: 'c1' })
+    renderPeople()
+    await open('Meena')
+    openMatching()
+    const field = screen.getByRole('textbox', { name: 'Name for Meena' })
+    expect(field).toHaveValue('Meena')
+    fireEvent.change(field, { target: { value: '  ' } })
+    fireEvent.blur(field)
+    expect(field).toHaveValue('Meena')
+    expect(mockApi.patch).not.toHaveBeenCalled()
+    mockApi.get.mockResolvedValue([{ ...PEOPLE[0], name: 'Mimi' }, PEOPLE[1]])
+    fireEvent.change(field, { target: { value: ' Mimi ' } })
+    await act(async () => { fireEvent.blur(field) })
+    expect(mockApi.patch).toHaveBeenCalledWith('/people/p1', { name: 'Mimi' })
+    expect(detailOf('Mimi')).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Name for Mimi' })).toHaveValue('Mimi')
+    expect(screen.getByRole('button', { name: 'Open Mimi', hidden: true })).toBeInTheDocument()
   })
 
   it('takes one payee off a person, and reads the totals again', async () => {
@@ -130,7 +150,7 @@ describe('People', () => {
     expect(mockApi.get).toHaveBeenCalledTimes(2)
     expect(screen.queryByRole('button', { name: 'Remove kiran from Kiran' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Remove kiran7@okaxis from Kiran' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Matching and relationship' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Edit person' })).toHaveFocus()
   })
 
   it('lists a name that is only a tag read-only, with its balance and no way to edit or delete it', async () => {
@@ -407,7 +427,7 @@ describe('People', () => {
     mockApi.get.mockResolvedValue([{ ...PEOPLE[0], upi: null, payees: ['meena verma'] }])
     renderPeople()
     await open('Meena')
-    fireEvent.click(screen.getByRole('button', { name: 'Matching and relationship' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit person' }))
     expect(screen.getByText('meena verma')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'View 3 transactions' }))
     expect(await screen.findByText('Transactions Page')).toBeInTheDocument()

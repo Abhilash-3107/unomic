@@ -4,7 +4,7 @@
 
 ### Before you upgrade
 
-The app adds two columns to its tables on the first start (migrations 056 and 057).
+The app adds two columns to its tables and one category on the first start (migrations 056 to 058).
 Your transactions, balances and categories stay as they are, and so does the AI model you use.
 
 ### First start
@@ -21,12 +21,16 @@ Your transactions, balances and categories stay as they are, and so does the AI 
 ### Checking and editing
 
 - A group of payments to one payee in Check shows the days it covers.
-- A payment to OpenAI or Anthropic is suggested as Bills & Utilities, and waits in Check.
+  Press "2 transactions" to see each one under it, with its day, note and amount.
+- Software, apps and AI tools have a category: Bills & Utilities > Software & Subscriptions.
+  OpenAI, Anthropic, GitHub, Figma, Canva, Notion, Midjourney and Adobe are recognised.
 - "Change" in Check opens a small box at the row: pick a category and it is saved, in two clicks.
 - A category can be changed the same way in the Transactions list.
 - After Peer Transfer, or a yes to such a guess, Unomic asks who it is.
   One press, or your own word such as "sister", adds the person to People and categorises the guesses on that payee's other transactions, and one Undo takes it all back.
   The answer counts for exactly that payee, which can be taken off the person again in People.
+- A person in People can be renamed under Edit person.
+  Their transactions show that name everywhere, and the line from your bank stays as it is.
 - A person in People can be matched by a name of several words, and adding one categorises what is already there.
 - The transaction panel starts with payee, amount and category, and keeps the rest under More.
 

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import dayjs from 'dayjs'
 import Amount from '../Amount.jsx'
 import CategoryBox from '../CategoryBox.jsx'
@@ -8,20 +8,22 @@ import { cx } from '../ui/cx.js'
 import { count } from '../../lib/plural.js'
 
 const SHOWN = 8
+// Of a payee's own transactions, opened under its row.
+const LINES = 10
 // A payee name of more letters than this keeps more of the row beside a long category.
 const LONG_NAME = 24
 
 // The category a row agrees to, always whole: it is what Yes saves. On one line where it
-// fits, else the subcategory goes under it.
+// fits, else the subcategory goes under it, with the mark between them.
 function RowCategory({ category, subcategory, saved }) {
   const mark = saved ? '' : '?'
   return (
     <span className="min-w-0 flex-1 @min-[34rem]:text-right">
       <span className="inline-flex items-center gap-2 align-top">
         <CategoryIcon category={category} size={18} />
-        {category}{subcategory ? ' ›' : mark}
+        {category}{subcategory ? '' : mark}
       </span>
-      {subcategory && <>{' '}<span className="inline-block align-top">{subcategory}{mark}</span></>}
+      {subcategory && <>{' '}<span className="inline-block align-top">{`› ${subcategory}${mark}`}</span></>}
     </span>
   )
 }
@@ -34,12 +36,33 @@ function daysOf(items) {
   return `${from.format(from.isSame(to, 'month') ? 'D' : 'D MMM')} to ${to.format('D MMM')}`
 }
 
+// The transactions of a row, newest first: the day, with its weekday to remember it by, what
+// was noted on it, and the amount. No width of its own, which the row's columns would give way to.
+function Lines({ id, group }) {
+  const newest = [...group.items].sort((a, b) => b.txn_date.localeCompare(a.txn_date))
+  const older = newest.length - LINES
+  return (
+    <ul id={id} aria-label={`Transactions of ${group.name}`} className="order-last col-span-full my-2 w-0 min-w-full space-y-1.5 border-l border-rule pl-3 text-sm text-muted">
+      {newest.slice(0, LINES).map(item => (
+        <li key={item.transaction_id} className="flex max-w-md items-baseline gap-3">
+          <span className="w-24 shrink-0">{dayjs(item.txn_date).format('ddd, D MMM')}</span>
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{item.note}</span>
+          <Amount value={Math.abs(item.amount)} debitCredit={item.debit_credit === 'credit' ? 'credit' : undefined} />
+        </li>
+      ))}
+      {older > 0 && <li>and {older} older</li>}
+    </ul>
+  )
+}
+
 // One payee: who, how much and why, the guess, and the answer. Laid out by the width of the
 // list and not of the window, which the menu and Ask Solon share. Where there is room the guess
 // has what the name can spare; on a phone the name has the width, and the guess stands with the answer under it (above it
 // on the narrowest, where the two do not fit side by side).
 function Row({ group, saved, busy, disabled, locked, choosing, onAgree, onChoose }) {
   const [first] = group.items
+  const [open, setOpen] = useState(false)
+  const lines = useId()
   return (
     <li
       aria-label={group.name}
@@ -52,7 +75,20 @@ function Row({ group, saved, busy, disabled, locked, choosing, onAgree, onChoose
         <p className="text-ink [overflow-wrap:anywhere]">{group.name}</p>
         <p className="text-sm text-muted @min-[34rem]:whitespace-nowrap">
           {group.items.length > 1
-            && <>{count(group.items.length, 'transaction')}, </>}
+            && (
+              <>
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  aria-controls={open ? lines : undefined}
+                  onClick={() => setOpen(o => !o)}
+                  // The words are one line high: what a finger can press is more.
+                  className="relative rounded-control underline decoration-rule underline-offset-4 after:absolute after:-inset-x-1 after:-inset-y-3 hover:text-ink hover:decoration-current aria-expanded:text-ink"
+                >
+                  {count(group.items.length, 'transaction')}
+                </button>,{' '}
+              </>
+            )}
           <Amount value={group.total} debitCredit={first.debit_credit === 'credit' ? 'credit' : undefined} />, <span className="whitespace-nowrap">{daysOf(group.items)}</span>
         </p>
         {group.printed && <p className="text-sm text-muted [overflow-wrap:anywhere]">{group.printed} on your statement</p>}
@@ -64,7 +100,7 @@ function Row({ group, saved, busy, disabled, locked, choosing, onAgree, onChoose
           ? <RowCategory saved={Boolean(saved)} {...(saved ?? { category: group.category, subcategory: first.subcategory })} />
           : <span className="flex-1 text-muted @min-[34rem]:text-right">No category</span>}
       </p>
-      <div className="flex shrink-0 items-center gap-1">
+      <div data-answers className="flex shrink-0 items-center gap-1">
         {group.canAgree && !saved && <Button onClick={onAgree} loading={busy} disabled={disabled}>Yes</Button>}
         <Button
           variant="ghost"
@@ -77,6 +113,7 @@ function Row({ group, saved, busy, disabled, locked, choosing, onAgree, onChoose
           {group.category ? 'Change' : 'Choose'}
         </Button>
       </div>
+      {open && group.items.length > 1 && <Lines id={lines} group={group} />}
     </li>
   )
 }

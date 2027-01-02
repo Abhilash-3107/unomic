@@ -71,30 +71,33 @@ export default function People({ view = 'people' }) {
   )
 }
 
-// What finds this person in statements. Saved on leaving the field or on Enter; Escape puts
-// the saved text back. Inside a dialog the dialog takes Escape first, so it asks through
-// `revertRef`, which answers whether there was something to put back.
-function MatchField({ person, onSave, revertRef }) {
-  const [draft, setDraft] = useState(person.upi ?? '')
-  useEffect(() => { setDraft(person.upi ?? '') }, [person.upi])
+// A line of text about a person. Saved on leaving the field or on Enter; Escape puts the saved
+// text back. Inside a dialog the dialog takes Escape first, so it asks through `reverts`, by
+// label, which answer whether there was something to put back.
+function SavedField({ label, hint, name, value, onSave, reverts, required = false, ...input }) {
+  const [draft, setDraft] = useState(value)
+  useEffect(() => { setDraft(value) }, [value])
   const cancelled = useRef(false)
+  const field = useRef(null)
   function commit() {
     if (cancelled.current) { cancelled.current = false; return }
-    if ((draft.trim() || null) !== (person.upi ?? null)) onSave(draft.trim() || null)
+    const text = draft.trim()
+    if (text === value || (required && !text)) setDraft(value)
+    else onSave(text)
   }
-  const input = useRef(null)
   function revert(at) {
-    if (at !== input.current || draft === (person.upi ?? '')) return false
+    if (at !== field.current || draft === value) return false
     cancelled.current = true
-    setDraft(person.upi ?? '')
+    setDraft(value)
     at.blur()
     return true
   }
-  if (revertRef) revertRef.current = revert
+  reverts.current[label] = revert
   return (
-    <Field label="Statement match" hint="The text that finds them in your statements">
+    <Field label={label} hint={hint}>
       <Input
-        ref={input}
+        {...input}
+        ref={field}
         value={draft}
         onChange={e => setDraft(e.target.value)}
         onBlur={commit}
@@ -105,16 +108,15 @@ function MatchField({ person, onSave, revertRef }) {
             e.stopPropagation()
           }
         }}
-        aria-label={`Statement match for ${person.name}`}
-        placeholder="Name or payment ID as it appears"
+        aria-label={`${label} for ${name}`}
       />
     </Field>
   )
 }
 
 // One person: the balance and the groups it is made of, the all-time totals, and below them,
-// closed until asked for, how they are matched and what they are to you.
-function PersonDetail({ person, onPayments, onRemovePayee, onMatch, onRelationship, onDelete, onLeave, revertRef }) {
+// closed until asked for, what they are called, what they are to you and how they are matched.
+function PersonDetail({ person, onPayments, onRemovePayee, onRename, onMatch, onRelationship, onDelete, onLeave, reverts }) {
   const [settings, setSettings] = useState(false)
   const settingsButton = useRef(null)
   const [removing, setRemoving] = useState(null)
@@ -158,10 +160,20 @@ function PersonDetail({ person, onPayments, onRemovePayee, onMatch, onRelationsh
           )}
           <div className="border-t border-rule pt-3">
             <Button ref={settingsButton} variant="ghost" className="-ml-3" aria-expanded={settings} onClick={() => setSettings(o => !o)}>
-              Matching and relationship
+              Edit person
             </Button>
             {settings && (
               <div className="mt-2 space-y-3">
+                <SavedField
+                  label="Name"
+                  hint="What the app calls them. Your statements stay as they are."
+                  name={person.name}
+                  value={person.name}
+                  onSave={val => onRename(person, val)}
+                  reverts={reverts}
+                  maxLength={80}
+                  required
+                />
                 {person.payees?.length > 0 && (
                   <div>
                     <h3 className="text-sm font-medium text-ink">Known by</h3>
@@ -185,7 +197,15 @@ function PersonDetail({ person, onPayments, onRemovePayee, onMatch, onRelationsh
                     </ul>
                   </div>
                 )}
-                <MatchField person={person} onSave={val => onMatch(person, val)} revertRef={revertRef} />
+                <SavedField
+                  label="Statement match"
+                  hint="The text that finds them in your statements"
+                  name={person.name}
+                  value={person.upi ?? ''}
+                  onSave={val => onMatch(person, val || null)}
+                  reverts={reverts}
+                  placeholder="Name or payment ID as it appears"
+                />
                 <Field label="Relationship">
                   <Select
                     value={person.relationship ?? ''}
@@ -282,10 +302,10 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
     }
   }
 
-  // Where focus goes once a deleted person has left the list, and the field Escape may revert.
+  // Where focus goes once a deleted person has left the list, and the fields Escape may revert.
   const focusAfterDelete = useRef(null)
   const searchRef = useRef(null)
-  const revertMatch = useRef(null)
+  const reverts = useRef({})
 
   useEffect(() => {
     const target = focusAfterDelete.current
@@ -300,7 +320,7 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
   function dismissPerson() {
     const at = document.activeElement
     if (at instanceof HTMLElement && at.matches('input, select') && at.closest('dialog')) {
-      if (!revertMatch.current?.(at)) at.blur()
+      if (!Object.values(reverts.current).some(revert => revert(at))) at.blur()
       return
     }
     setChosenId(null)
@@ -334,6 +354,19 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
     } catch (e) {
       toast(couldnt('remove', e), 'error')
       return false
+    }
+  }
+
+  // The list is in the order of its names, so it is read again, with this person still chosen.
+  async function commitName(p, name) {
+    try {
+      const updated = await api.patch(`/people/${p.id}`, { name })
+      setChosenId(p.id)
+      setPeople(ps => ps.map(x => x.id === p.id ? { ...x, name: updated.name } : x))
+      reload()
+      say(`Renamed to ${shortName(updated.name)}`, updated.change_id)
+    } catch (e) {
+      toast(e.status && e.status < 500 ? e.message : couldnt('save', e), 'error')
     }
   }
 
@@ -372,10 +405,11 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
   const detail = person && (
     <PersonDetail
       key={person.id}
-      revertRef={revertMatch}
+      reverts={reverts}
       person={person}
       onPayments={p => { setChosenId(null); viewTransactions(p) }}
       onRemovePayee={removePayee}
+      onRename={commitName}
       onMatch={commitMatch}
       onRelationship={commitRelationship}
       onDelete={setDeleteTarget}

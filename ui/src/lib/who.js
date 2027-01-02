@@ -4,6 +4,7 @@ import { inTime } from './inTime.js'
 import { count } from './plural.js'
 import { readStored, writeStored } from './storage.js'
 import { shortName } from './text.js'
+import { UNDONE_EVENT } from './undone.js'
 
 // "Who is this?": asked once about a payee the person just said is someone they know.
 
@@ -12,7 +13,8 @@ export const asksWho = label => label?.category === 'Transfers' && PEOPLE_LABELS
 export const isFamily = label => asksWho(label) && label.subcategory === 'Family'
 
 // The payees it was asked about and left unanswered, for this browser. Kept as numbers worked
-// out from the payee, so that no name stays behind here.
+// out from the payee, so that no name stays behind here, each with the transaction it was
+// asked about ("1ab2c:01HX...").
 const ASKED_KEY = 'fc_who_asked'
 const ASKED_MAX = 1000
 function numberOf(text) {
@@ -23,17 +25,25 @@ function numberOf(text) {
   }
   return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`
 }
-const askedBefore = () => (readStored(ASKED_KEY) ?? '').split(' ').filter(Boolean)
-export function leftUnanswered({ payee }) {
-  const asked = askedBefore()
-  const number = numberOf(payee)
-  if (!asked.includes(number)) writeStored(ASKED_KEY, [...asked, number].slice(-ASKED_MAX).join(' '))
+const askedBefore = () => (readStored(ASKED_KEY) ?? '').split(' ').map(entry => entry.split(':')).filter(([, id]) => id)
+const keepAsked = asked => writeStored(ASKED_KEY, asked.slice(-ASKED_MAX).map(entry => entry.join(':')).join(' ') || null)
+const wasAsked = payee => askedBefore().some(([number]) => number === numberOf(payee))
+export function leftUnanswered({ payee, transactionId }) {
+  if (!wasAsked(payee)) keepAsked([...askedBefore(), [numberOf(payee), transactionId]])
 }
+// The answer it came with is undone, wherever that was asked for: so is leaving it unanswered.
+window.addEventListener(UNDONE_EVENT, ({ detail }) => {
+  if (detail.decided) return
+  const asked = askedBefore()
+  const left = asked.filter(([, id]) => !detail.transactions.includes(id))
+  if (left.length < asked.length) keepAsked(left)
+})
 /** After "Delete all data". */
 export const forgetAsked = () => writeStored(ASKED_KEY, null)
 
 /**
- * What to ask about a transaction just put in `label`: { payee, name, existing, namesake },
+ * What to ask about a transaction just put in `label`: { payee, name, existing, namesake,
+ * transactionId },
  * or null when there is nothing to ask. It is no transfer to a person, its line names nobody,
  * the payee is known already, or it was asked before. Only an offer hangs on it, so a failure,
  * or an answer that is too long in coming, is null too.
@@ -42,7 +52,7 @@ export async function findWho(transactionId, label) {
   if (!asksWho(label)) return null
   const found = await inTime(api.get(`/people/suggest?${new URLSearchParams({ transaction_id: transactionId })}`))
   if (!found?.payee || found.existing?.relationship) return null
-  return askedBefore().includes(numberOf(found.payee)) ? null : found
+  return wasAsked(found.payee) ? null : { ...found, transactionId }
 }
 
 /** Save the answer: who it is, and the category that fits them, as one change. Refused, with

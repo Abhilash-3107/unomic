@@ -1281,6 +1281,30 @@
       "reason": "Migration 057 keeps the exact payees a person was said to be in Who is this?."
     },
     {
+      "id": "stored-migration-058",
+      "scope": "stored",
+      "path": "schema.appliedMigrations[058_software_category]",
+      "kinds": [
+        "added"
+      ],
+      "to": "058_software_category",
+      "reason": "Migration 058 adds one subcategory, Software & Subscriptions, under Bills & Utilities."
+    },
+    {
+      "id": "stored-category-software",
+      "scope": "stored",
+      "path": "categories[cat_bills_software]",
+      "kinds": [
+        "added"
+      ],
+      "to": {
+        "id": "cat_bills_software",
+        "name": "Software & Subscriptions",
+        "parent_id": "cat_bills_utilities"
+      },
+      "reason": "Software, apps and AI tools have a category of their own. No stored label moves to it."
+    },
+    {
       "id": "stored-chat-tables-empty",
       "scope": "stored",
       "path": [

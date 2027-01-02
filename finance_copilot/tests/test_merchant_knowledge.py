@@ -305,8 +305,9 @@ class TestSelfTransferGate:
     ("PCI/1234/OPENAI/+14150000000/15:52", "OpenAI"),
     ("UPI/OPENAI LLC/HDFC/132000000001/UPI", "OpenAI"),
     ("PCI/1234/ANTHROPIC/+14150000000/10:05", "Anthropic"),
+    ("PCI/1234/NOTION LABS, INC/+14150000000/10:05", "Notion"),
+    ("PCI/1234/GITHUB, INC./+14150000000/10:05", "GitHub"),
 ])
-def test_an_ai_subscription_is_a_guess_to_confirm(line, merchant):
+def test_software_has_its_own_category(line, merchant):
     ann = _rule(line)
-    assert (ann.category, ann.merchant) == ("Bills & Utilities", merchant)
-    assert ann.confidence < 0.7
+    assert (ann.category, ann.subcategory, ann.merchant) == ("Bills & Utilities", "Software & Subscriptions", merchant)

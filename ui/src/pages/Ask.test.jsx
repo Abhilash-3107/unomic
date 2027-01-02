@@ -34,6 +34,12 @@ function Search() {
 const ai = vi.hoisted(() => ({ chosen: true }))
 vi.mock('../contexts/ModelChosenContext.jsx', () => ({ useModelChosen: () => ai }))
 
+// Ask Solon in the menu (Sidebar.jsx, tested in chat/entry.test.jsx), which opens it with no words.
+function FromMenu() {
+  const openAsk = useOpenAsk()
+  return <button type="button" onClick={() => openAsk()}>Ask Solon</button>
+}
+
 function app(path = '/ask') {
   return render(
     <PrivacyProvider>
@@ -46,7 +52,7 @@ function app(path = '/ask') {
             <RecentChats />
             <Routes>
               <Route path="/ask/:id?" element={<Ask />} />
-              <Route path="/month" element={<main id="main" tabIndex={-1}><PageHeader title="December" /></main>} />
+              <Route path="/month" element={<main id="main" tabIndex={-1}><PageHeader title="December" /><FromMenu /></main>} />
               <Route path="/settings/categorising" element={<p>Model settings</p>} />
               <Route path="/welcome/ai" element={<p>Which AI</p>} />
             </Routes>
@@ -766,7 +772,6 @@ describe('the side panel', () => {
     await open(chatServer())
     const panel = screen.getByRole('complementary', { name: 'Ask Solon' })
     expect(within(panel).getByRole('textbox', { name: 'Your message' })).toHaveFocus()
-    expect(button()).toBeNull()
     await userEvent.click(within(panel).getByRole('button', { name: 'Close' }))
     expect(screen.queryByRole('complementary')).toBeNull()
     expect(button()).toHaveFocus()
@@ -792,15 +797,6 @@ describe('the side panel', () => {
     passing.remove()
     await userEvent.type(await box(), '{Escape}')
     expect(screen.getByRole('main')).toHaveFocus()
-  })
-
-  it('leaves the button on a narrow window, where nothing is beside the page', async () => {
-    await open(chatServer())
-    expect(button()).toBeNull()
-    wide = false
-    await userEvent.click(screen.getByRole('link', { name: 'Go to chat' }))
-    await userEvent.click(screen.getByRole('link', { name: 'Go to the month' }))
-    expect(button()).toBeInTheDocument()
   })
 
   it('goes full screen with the same conversation while it is being written', async () => {

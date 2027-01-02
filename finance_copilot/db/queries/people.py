@@ -10,6 +10,7 @@ from functools import lru_cache
 
 import ulid
 
+from finance_copilot.db.connection import fold
 from finance_copilot.db.queries.common import dump_string_list, parse_string_list
 from finance_copilot.parsers.line import (
     CUT_LETTERS,
@@ -507,6 +508,44 @@ def ids_with_person(conn: sqlite3.Connection, person: str) -> list[str]:
         return matched_transaction_ids(conn, person)
     rows = conn.execute("SELECT id, raw_description, counterparty_key, upi_meta FROM transactions").fetchall()
     return [r["id"] for r in rows_by_person(conn, rows, only=person)[person]]
+
+
+def names_by_payee(conn: sqlite3.Connection, containing: str = "") -> dict[str, str]:
+    """{exact match: the name in People} for every payee that is surely one person: the ones
+    they were said to be, and the address or the whole printed name typed as their match.
+    Part of a name finds someone else's payments too, so it names nobody. `containing`: only
+    the people with this in their name."""
+    names: dict[str, str] = {}
+    for person, token in match_entries(conn):
+        if fold(containing) in fold(person["name"]):
+            names.setdefault(token if token.startswith(_EXACT) else _EXACT + token, person["name"])
+    return names
+
+
+def name_in_people(names: dict[str, str], txn: dict) -> str | None:
+    """What People calls a transaction's payee, of names_by_payee. The address decides first."""
+    if not names:
+        return None
+    exact = _exact_matches(txn_vpa(txn.get("upi_meta")), txn.get("counterparty_key"), txn.get("raw_description") or "")
+    return next((names[token] for token in sorted(exact, key=lambda t: "@" not in t) if token in names), None)
+
+
+def key_in_people(names: dict[str, str], counterparty_key: str) -> str | None:
+    return names.get(_EXACT + counterparty_key.lower())
+
+
+def ids_named_in_people(conn: sqlite3.Connection, containing: str) -> list[str]:
+    """Transactions shown under a name in People that has this text in it."""
+    names = names_by_payee(conn, containing)
+    return matched_transaction_ids(conn, *names) if names else []
+
+
+def clear_payee_names(conn: sqlite3.Connection, person_id: str) -> None:
+    """Take off the names given to a person's payees elsewhere: the one just given to the
+    person is newer, and is what those transactions are to be called."""
+    conn.execute(
+        "DELETE FROM payee_names WHERE ? || lower(counterparty_key) IN "
+        "(SELECT j.value FROM people p, json_each(p.payees) j WHERE p.id = ?)", (_EXACT, person_id))
 
 
 def rows_by_person(conn: sqlite3.Connection, rows: list[sqlite3.Row], only: str | None = None) -> dict[str, list[sqlite3.Row]]:

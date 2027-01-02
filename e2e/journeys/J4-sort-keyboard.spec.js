@@ -1345,6 +1345,24 @@ test.describe('J4 Who is this?', () => {
     await expect(page.getByText(/is in People as your sister\. \d+ transactions? (is|are) now Family\./)).toBeVisible()
   })
 
+  test('a person renamed in People has the new name on their transactions, and the bank line stays', async ({ page, app }) => {
+    const [first] = await strangerIn(app)
+    const theirs = async () => (await app.api.get('/transactions?limit=500')).filter((t) => t.counterparty_key === first.counterparty_key)
+    const lines = (await theirs()).map((t) => t.raw_description)
+    await app.api.post('/people/who', { transaction_ids: [first.id], name: 'Rahul Mehta', relationship: 'friend', known_id: null })
+    await open(page, '/people')
+    await page.getByRole('button', { name: 'Open Rahul Mehta' }).click()
+    await page.getByRole('button', { name: 'Edit person' }).click()
+    await page.getByRole('textbox', { name: 'Name for Rahul Mehta' }).fill('Chhotu')
+    await page.keyboard.press('Enter')
+    await expect(page.getByText('Renamed to Chhotu')).toBeVisible()
+    await expect(page.getByRole('textbox', { name: 'Name for Chhotu' })).toHaveValue('Chhotu')
+    expect(new Set((await theirs()).map((t) => t.payee))).toEqual(new Set(['Chhotu']))
+    expect((await theirs()).map((t) => t.raw_description)).toEqual(lines)
+    await open(page, `/transactions?month=${first.txn_date.slice(0, 7)}&q=chhotu`)
+    await expect(page.locator(`[data-category-of="${first.id}"]`)).toBeVisible()
+  })
+
   test('someone else in People is changed only once the question has said so, and a payee can be taken off again', async ({ page, app, tolerate }) => {
     await tolerate(/\/api\/people\/who/, 409)
     const [first] = await strangerIn(app)
@@ -1377,12 +1395,27 @@ test.describe('J4 Who is this?', () => {
 
     await open(page, '/people')
     await page.getByRole('button', { name: 'Open Asha' }).click()
-    await page.getByRole('button', { name: 'Matching and relationship' }).click()
+    await page.getByRole('button', { name: 'Edit person' }).click()
     await page.getByRole('button', { name: `Remove ${payee} from Asha` }).click()
     await expect(page.getByRole('button', { name: `Remove ${payee} from Asha` })).toHaveCount(0)
     expect((await asha()).stats.matched).toBe(0)
     await page.getByRole('button', { name: 'Undo', exact: true }).last().click()
     await expect(page.getByRole('button', { name: `Remove ${payee} from Asha` })).toBeVisible()
+  })
+
+  test('the question is asked again once the answer it was skipped on is undone', async ({ page, app }) => {
+    const [first] = await strangerIn(app)
+    await open(page, `/transactions?month=${first.txn_date.slice(0, 7)}`)
+    const pick = async () => {
+      await page.locator(`[data-category-of="${first.id}"]`).click()
+      await choices(page).getByRole('option', { name: 'Transfers > Peer Transfer', exact: true }).last().click()
+      await expect(question(page)).toBeVisible()
+    }
+    await pick()
+    await question(page).getByRole('button', { name: 'Skip' }).click()
+    await page.getByRole('button', { name: 'Undo', exact: true }).first().click()
+    await expect(page.locator(`[data-category-of="${first.id}"]`)).not.toContainText('Peer Transfer')
+    await pick()
   })
 
   test('the question is skipped with one press and not asked again about the same payee', async ({ page, app }) => {
