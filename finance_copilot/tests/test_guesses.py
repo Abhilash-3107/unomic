@@ -8,7 +8,7 @@ from test_month_state import guess, statement
 
 from finance_copilot.db.queries.insights import summarize_insights
 from finance_copilot.db.queries.months import close_month, month_state
-from finance_copilot.db.queries.transactions import list_transactions
+from finance_copilot.db.queries.transactions import get_transaction_row, list_transactions
 
 
 @pytest.fixture(autouse=True)
@@ -91,9 +91,12 @@ def test_listed_rows_say_which_are_guesses_and_a_closed_month_has_none(conn):
     unsure = guess(conn, "k10", "2026-10-03", 40)
     flags = {r["id"]: r["guess"] for r in list_transactions(conn, month="2026-10", include_annotation=True)}
     assert flags == {sure: False, unsure: True}
+    # Read on its own, a payment says the same: the list keeps its mark after an undo.
+    assert [get_transaction_row(conn, i)["guess"] for i in (sure, unsure)] == [False, True]
     close_month(conn, "2026-10")
     flags = {r["id"]: r["guess"] for r in list_transactions(conn, month="2026-10", include_annotation=True)}
     assert flags == {sure: False, unsure: False}
+    assert get_transaction_row(conn, unsure)["guess"] is False
     figures = summarize_insights(conn, "2026-10")
     assert figures["guesses"] == {"count": 0, "set_aside": 0, "money_out": 0.0}
     assert rows(figures)["Shopping"]["guess"] == 0.0 and rows(figures)["Shopping"]["net"] == 140.0

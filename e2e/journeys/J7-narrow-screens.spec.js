@@ -300,9 +300,11 @@ test.describe('J7 narrow screens', () => {
     expect(search.x + search.width, 'the search box ends inside the window').toBeLessThanOrEqual(width)
     // Wide enough to read what is typed into it.
     expect(search.width).toBeGreaterThanOrEqual(Math.min(160, width / 2))
-    // Whatever opens the filters is not pushed out of the window either.
-    const refresh = await page.getByRole('button', { name: 'Refresh' }).boundingBox()
-    expect(refresh.x + refresh.width, 'the refresh button ends inside the window').toBeLessThanOrEqual(width)
+    // What opens the filters is not pushed out of the window either.
+    const filter = await page.getByRole('button', { name: /^Filter(,|$)/ }).boundingBox()
+    expect(filter.x + filter.width, 'the filter button ends inside the window').toBeLessThanOrEqual(width)
+    // The list reads itself again, so there is no button for it.
+    await expect(page.getByRole('button', { name: 'Refresh' })).toHaveCount(0)
     await noSidewaysScroll(page)
   })
 

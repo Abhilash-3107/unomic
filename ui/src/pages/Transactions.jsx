@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, Fragment } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, Fragment } from 'react'
 import { useSearchParams, useLocation } from 'react-router-dom'
-import { RefreshCw, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { useToast } from '../contexts/ToastContext.jsx'
 import { useLedger } from '../contexts/LedgerContext.jsx'
@@ -12,7 +12,7 @@ import AnnotationPanel from '../components/AnnotationPanel.jsx'
 import Amount from '../components/Amount.jsx'
 import { usePrivacy } from '../contexts/PrivacyContext.jsx'
 import {
-  Button, Checkbox, Drawer, EmptyState, Field, IconButton, InlineError, Input, Page, PageHeader, SearchInput, Select, Skeleton,
+  Button, Checkbox, Drawer, EmptyState, Field, InlineError, Input, Page, PageHeader, SearchInput, Select, Skeleton,
 } from '../components/ui'
 import { useMediaQuery } from '../lib/useMediaQuery.js'
 import { sourceFilterOptions } from '../lib/sources.js'
@@ -21,13 +21,18 @@ import { couldnt } from '../lib/errors.js'
 import { count } from '../lib/plural.js'
 import { useMonthStates } from '../contexts/MonthStatesContext.jsx'
 import { useLoad } from '../lib/useLoad.js'
-import { useOnUndone } from '../lib/undone.js'
+import { useAutoRefresh } from '../lib/useAutoRefresh.js'
+import { inOrder, mergeRows } from '../lib/mergeRows.js'
 import { useChangeMessage } from '../lib/undo.js'
 import { closedMessage, monthName, monthOf, monthTitle } from '../lib/months.js'
 import { shortName } from '../lib/text.js'
 import { categoryName } from '../lib/categoryName.js'
 
 const PAGE_SIZE = 500
+// The most the server gives at once.
+const MOST_ROWS = 1000
+// A list read again re-reads the rows in use that left it, up to this many.
+const REREAD = 20
 
 // A filter that takes several values: a checklist under its name, in the filter sheet.
 function MultiFilter({ label, options, selected, onChange }) {
@@ -106,6 +111,30 @@ function unpairMessage({ to_sort: waiting = [], account_labels: labels = {} }) {
 
 const NO_SOURCES = new Set()
 
+const fieldsOf = full => Object.fromEntries([...NAME_FIELDS, ...LABEL_FIELDS].map(f => [f, full[f]]))
+
+// Where the rows in sight stand in the window, so that a list read again can be put back
+// under the person's eyes. Nothing to keep at the top, where new rows are to be seen.
+function placeOfRows() {
+  const scroller = document.querySelector('[data-txn-id]')?.closest('main')
+  if (!scroller?.scrollTop) return null
+  const { top, bottom } = scroller.getBoundingClientRect()
+  const rows = []
+  for (const el of scroller.querySelectorAll('[data-txn-id]')) {
+    const at = el.getBoundingClientRect().top
+    if (at > bottom) break
+    if (at >= top) rows.push([el.dataset.txnId, at])
+  }
+  return { scroller, rows }
+}
+function putBack({ scroller, rows }) {
+  for (const [id, was] of rows) {
+    const el = scroller.querySelector(`[data-txn-id="${CSS.escape(id)}"]`)
+    if (!el) continue
+    scroller.scrollTop += el.getBoundingClientRect().top - was
+    return
+  }
+}
 
 export default function Transactions() {
   const toast = useToast()
@@ -184,6 +213,12 @@ export default function Transactions() {
   activeIdRef.current = activeTxn?.id ?? null
   const loadRef = useRef(0)
   const facetsRef = useRef(0)
+  // What is being read or changed here, for a list read again by itself to keep clear of:
+  // the two reads the person waits for, and a count of the edits put into the rows.
+  const reading = useRef({ list: false, more: false })
+  const edits = useRef(0)
+  // The last row the server gave, which is where the next page goes on.
+  const lastRead = useRef(null)
 
   // Stable serializations of the Set filters, for effect deps and API params.
   const sourceCsv = [...sourceFilter].sort().join(',')
@@ -215,16 +250,24 @@ export default function Transactions() {
   // The count on the "Best guesses" button, for what the other filters show. A failed count
   // leaves the button out; the list says what failed.
   const guessRef = useRef(0)
-  const loadGuessCount = useCallback(async () => {
+  const loadGuessCount = useCallback(async ({ quiet = false } = {}) => {
     const id = ++guessRef.current
     const params = buildScopeParams()
     params.set('guess', 'true')
     const totals = await api.get(`/transactions/summary?${params}`).catch(() => null)
-    if (id === guessRef.current) setGuessCount(totals?.count ?? 0)
+    if (id === guessRef.current && (totals || !quiet)) setGuessCount(totals?.count ?? 0)
   }, [buildScopeParams])
-  // For what finishes after the filters have moved on (a save, an undo from a toast).
-  const guessCountLatest = useRef(loadGuessCount)
-  guessCountLatest.current = loadGuessCount
+  // The figures above the list after an edit here, which leaves the rows where they stand.
+  // Through a ref, for what finishes after the filters have moved on (a save, an undo from a
+  // toast). One that cannot be read stays as it is until the list is read again.
+  async function loadFigures() {
+    loadGuessCount({ quiet: true })
+    const id = loadRef.current
+    const totals = await api.get(`/transactions/summary?${buildScopeParams()}`).catch(() => null)
+    if (totals && id === loadRef.current) setSummary(totals)
+  }
+  const figuresLatest = useRef(loadFigures)
+  figuresLatest.current = loadFigures
 
   const buildFilterParams = useCallback(() => {
     const params = buildScopeParams()
@@ -237,6 +280,7 @@ export default function Transactions() {
 
   const loadTransactions = useCallback(async () => {
     const id = ++loadRef.current
+    reading.current.list = true
     setLoading(true)
     setLoadError(null)
     try {
@@ -248,33 +292,143 @@ export default function Transactions() {
       setSummary(totals)
       setTransactions(txns)
       setAnnotationMap(buildAnnotationMap(txns))
+      lastRead.current = txns.at(-1) ?? null
       setHasMore(txns.length === PAGE_SIZE)
       setSelected(new Set()) // a fresh result set invalidates the old selection
     } catch (e) {
       if (id === loadRef.current) setLoadError(e)
     } finally {
-      if (id === loadRef.current) setLoading(false)
+      if (id === loadRef.current) {
+        reading.current.list = false
+        setLoading(false)
+      }
     }
   }, [buildFilterParams, buildScopeParams])
 
   async function loadMore() {
-    const last = transactions.at(-1)
+    const last = lastRead.current
     if (!last) return
+    const id = loadRef.current
+    reading.current.more = true
     setLoadingMore(true)
     setMoreError(null)
     try {
       const params = buildFilterParams()
       params.set('after', last.id)
       const more = await api.get(`/transactions?${params}`)
-      setTransactions(prev => [...prev, ...more])
+      if (id !== loadRef.current) return // another list is on the screen by now
+      lastRead.current = more.at(-1) ?? last
+      setTransactions(prev => {
+        // A row in use can be here already, from before it left the part that was read.
+        const had = new Set(prev.map(t => t.id))
+        return [...prev, ...more.filter(t => !had.has(t.id))]
+      })
       setAnnotationMap(prev => ({ ...prev, ...buildAnnotationMap(more) }))
       setHasMore(more.length === PAGE_SIZE)
     } catch (e) {
-      setMoreError(e)
+      if (id === loadRef.current) setMoreError(e)
     } finally {
+      reading.current.more = false
       setLoadingMore(false)
     }
   }
+
+  const listNow = useRef(transactions)
+  listNow.current = transactions
+  const selectedNow = useRef(selected)
+  selectedNow.current = selected
+  function inUse() {
+    const focused = document.activeElement?.closest('tr')?.querySelector('[data-txn-id]')?.dataset.txnId
+    return new Set([...selectedNow.current, activeIdRef.current, focused].filter(Boolean))
+  }
+  // Counts the lists read again that changed something, for what is worked out from them.
+  const [stamp, setStamp] = useState(0)
+  const place = useRef(null)
+  useLayoutEffect(() => {
+    if (!place.current) return
+    putBack(place.current)
+    place.current = null
+  }, [transactions])
+
+  // The list as it is now, behind the one on the screen: the same filters, as far down as the
+  // person has read. What is in use stays where it is, whether or not it still fits the
+  // filters: the open transaction, the rows ticked, the row the keyboard is on. An open
+  // transaction's panel is not touched, so nothing half-typed in it is lost.
+  async function readAgain() {
+    if (!ready) return true // the first read is still to come
+    if (reading.current.list || reading.current.more) return 'later'
+    const id = loadRef.current
+    const edit = edits.current
+    const overtaken = () => id !== loadRef.current
+    const disturbed = () => reading.current.more || edit !== edits.current
+    const compare = inOrder(sort, order)
+    const end = lastRead.current
+
+    async function readRows() {
+      const rows = []
+      for (;;) {
+        const limit = Math.min(MOST_ROWS, Math.max(PAGE_SIZE, listNow.current.length - rows.length))
+        const params = buildFilterParams()
+        params.set('limit', limit)
+        if (rows.length) params.set('after', rows.at(-1).id)
+        const page = await api.get(`/transactions?${params}`)
+        rows.push(...page)
+        const more = page.length === limit
+        // Down to the row the list ended at, so that new rows on top push none out below.
+        if (!more || overtaken() || (rows.length >= PAGE_SIZE && (!end || compare(rows.at(-1), end) >= 0))) return { rows, more }
+      }
+    }
+
+    let read, totals, found
+    try {
+      [read, totals] = await Promise.all([
+        readRows(),
+        api.get(`/transactions/summary?${buildScopeParams()}`),
+      ])
+      const there = new Set(read.rows.map(t => t.id))
+      const gone = [...inUse()].filter(txnId => !there.has(txnId) && listNow.current.some(t => t.id === txnId))
+      found = new Map(await Promise.all(gone.slice(0, REREAD).map(async txnId => [
+        txnId,
+        // Not there any more is an answer; anything else leaves the row as it was.
+        await api.get(`/transactions/${txnId}`).catch(e => (e?.status === 404 ? 'removed' : null)),
+      ])))
+    } catch {
+      return overtaken() || disturbed() ? 'later' : false
+    }
+    if (overtaken()) return true // the person asked for another list, which is newer
+    if (disturbed()) return 'later'
+
+    const shown = listNow.current
+    const merged = mergeRows(
+      shown,
+      read.rows,
+      { held: new Set([...inUse()].filter(txnId => found.get(txnId) !== 'removed')), compare },
+    )
+    let changed = false
+    const next = merged.map(t => {
+      const full = found.get(t.id)
+      if (!full || Object.entries(fieldsOf(full)).every(([f, v]) => JSON.stringify(v) === JSON.stringify(t[f]))) return t
+      changed = true
+      return { ...t, ...fieldsOf(full) }
+    })
+    lastRead.current = read.rows.at(-1) ?? null
+    if (changed || merged !== shown) {
+      place.current = placeOfRows()
+      setTransactions(next)
+      setAnnotationMap(buildAnnotationMap(next))
+      const ids = new Set(next.map(t => t.id))
+      setSelected(prev => ([...prev].every(txnId => ids.has(txnId)) ? prev : new Set([...prev].filter(txnId => ids.has(txnId)))))
+      setStamp(n => n + 1)
+    }
+    setSummary(prev => (JSON.stringify(prev) === JSON.stringify(totals) ? prev : totals))
+    setHasMore(read.more)
+    setLoadError(null)
+    loadFacets({ quiet: true })
+    loadGuessCount({ quiet: true })
+    if (uncategorisedMonth) reloadElsewhere()
+    return true
+  }
+  useAutoRefresh(readAgain, { onChanged: patchUndone })
 
   useEffect(() => { if (ready) loadTransactions() }, [ready, loadTransactions])
   useEffect(() => { if (ready) loadGuessCount() }, [ready, loadGuessCount])
@@ -353,7 +507,7 @@ export default function Transactions() {
   // Filter dropdown options come from a scope-wide facets query, not from the
   // loaded page, so options that first appear beyond the current page (or that
   // an active filter would hide) are still offered.
-  const loadFacets = useCallback(async () => {
+  const loadFacets = useCallback(async ({ quiet = false } = {}) => {
     const id = ++facetsRef.current
     const params = new URLSearchParams()
     if (accountId) params.set('account_id', accountId)
@@ -365,7 +519,7 @@ export default function Transactions() {
       setFacetsError(null)
     } catch (e) {
       // The dropdowns keep their previous options; the bar says so, with Retry.
-      if (id === facetsRef.current) setFacetsError(e)
+      if (id === facetsRef.current && !quiet) setFacetsError(e)
     }
   }, [accountId, month])
 
@@ -635,6 +789,7 @@ export default function Transactions() {
       // A person's own answer is never a guess.
       guess: false,
     }
+    edits.current++
     setAnnotationMap(prev => ({ ...prev, [txnId]: ann }))
     setTransactions(prev => prev.map(t =>
       t.id === txnId ? { ...t, ...ann, id: t.id, annotation_id: saved.id } : t
@@ -645,7 +800,7 @@ export default function Transactions() {
     const partner = transactions.find(t => t.id === txnId)?.transfer?.transaction_id
     if (partner && saved.category !== 'Self Transfers') refreshPayments([partner])
     loadFacets() // a manual save can introduce a category new to this scope
-    guessCountLatest.current()
+    figuresLatest.current()
     refreshName(txnId) // and a new merchant can change what the row is called
   }
 
@@ -655,7 +810,7 @@ export default function Transactions() {
   async function refreshPayments(ids) {
     const found = (await Promise.all(ids.map(id => api.get(`/transactions/${id}`).catch(() => null)))).filter(Boolean)
     const byId = new Map(found.map(full => [full.id, full]))
-    const fieldsOf = full => Object.fromEntries([...NAME_FIELDS, ...LABEL_FIELDS].map(f => [f, full[f]]))
+    edits.current++
     setTransactions(prev => prev.map(t => (byId.has(t.id) ? { ...t, ...fieldsOf(byId.get(t.id)) } : t)))
     setAnnotationMap(prev => {
       const next = { ...prev }
@@ -668,22 +823,18 @@ export default function Transactions() {
     const open = byId.get(activeIdRef.current)
     if (open) showRecord(open)
     loadFacets()
-    guessCountLatest.current()
+    figuresLatest.current()
   }
 
   // After any undo. A few rows that are all on screen are patched where they stand; anything
   // else (a deleted statement coming back, a bulk change) is read again with the filters.
-  useOnUndone(({ transactions: ids }) => {
+  function patchUndone({ transactions: ids }) {
     const loaded = new Set(transactions.map(t => t.id))
-    if (ids.length > 0 && ids.length <= 20 && ids.every(id => loaded.has(id))) {
-      refreshPayments(ids)
-      return
-    }
-    loadTransactions()
-    loadFacets()
-    guessCountLatest.current()
-    if (ids.includes(activeIdRef.current)) refreshPayments([activeIdRef.current])
-  })
+    const here = ids.length > 0 && ids.length <= 20 && ids.every(id => loaded.has(id))
+    if (here) refreshPayments(ids)
+    else if (ids.includes(activeIdRef.current)) refreshPayments([activeIdRef.current])
+    return here
+  }
 
   // "Yes, that's right" from a guess's own panel: the single confirm, which can be taken back.
   async function confirmGuess(txn, annotation) {
@@ -717,6 +868,7 @@ export default function Transactions() {
   async function refreshName(txnId) {
     try {
       const fields = nameFields(await api.get(`/transactions/${txnId}`))
+      edits.current++
       setTransactions(prev => prev.map(t => (t.id === txnId ? { ...t, ...fields } : t)))
     } catch (_) {
       // The row keeps its old name until the next load.
@@ -729,6 +881,7 @@ export default function Transactions() {
   // payee are re-read together; a payment's own name changes only its row.
   async function applyRename(updated, scope) {
     const fields = nameFields(updated)
+    edits.current++
     setActiveTxn(prev => ({ ...prev, ...fields }))
     setTransactions(prev => prev.map(t => (t.id === updated.id ? { ...t, ...fields } : t)))
     if (scope !== 'payee' || !updated.counterparty_key) return
@@ -737,6 +890,7 @@ export default function Transactions() {
         payee_key: updated.counterparty_key, include: 'annotation', limit: 1000,
       })}`)
       const byId = new Map(rows.map(r => [r.id, nameFields(r)]))
+      edits.current++
       setTransactions(prev => prev.map(t => (byId.has(t.id) ? { ...t, ...byId.get(t.id) } : t)))
     } catch (_) {
       // The rows keep their old names until the next load.
@@ -763,7 +917,7 @@ export default function Transactions() {
     () => api.get(`/months/${month}`).then(m => m?.checklist?.uncategorised?.other_months ?? []),
     [month],
   )
-  const { data: elsewhere } = useLoad(loadElsewhere, { enabled: ready && uncategorisedMonth })
+  const { data: elsewhere, reload: reloadElsewhere } = useLoad(loadElsewhere, { enabled: ready && uncategorisedMonth })
 
   function clearSheetFilters() {
     setSourceFilter(new Set())
@@ -777,21 +931,40 @@ export default function Transactions() {
   // accounts, and both are in "out" here, one click from it. So a month with nothing but the
   // account narrowing it says how much of "out" they are. The server has Spent and invested;
   // the rest of "out" is the moves.
-  const [notSpent, setNotSpent] = useState(null)
-  useEffect(() => {
-    setNotSpent(null)
+  // With one category as well, it is the figure pressed on This month that the list has to
+  // add up to, and that one is after refunds: say what came off.
+  const [beside, setBeside] = useState(null)
+  const besideOf = (() => {
     const params = buildScopeParams()
-    if (!summary || !month || [...params.keys()].some(key => key !== 'month' && key !== 'account_id')) return
+    const narrowed = [...params.keys()].filter(key => key !== 'month' && key !== 'account_id')
+    // Nothing is ever taken off what has no category.
+    const one = narrowed.length === 0 || (narrowed.length === 1 && categoryFilter.size === 1 && !categoryFilter.has('Uncategorized'))
+    return month && one ? params.toString() : null
+  })()
+  useEffect(() => {
+    if (!summary || !besideOf) return
     let stale = false
+    const params = new URLSearchParams(besideOf)
+    const category = params.get('category')
+    params.delete('category')
     api.get(`/insights?${params}`).then(figures => {
-      if (stale || figures?.month !== month || !figures.verdict) return
+      if (stale) return
+      if (figures?.month !== month || !figures.verdict) { setBeside(null); return }
       const { money_out: spent, invested } = figures.verdict
-      setNotSpent({ invested, moved: summary.money_out - spent - invested })
-    }).catch(() => {}) // the line stands without it
+      const row = figures.categories?.find(c => c.category === category)
+      setBeside({
+        of: besideOf,
+        ...(category
+          ? { back: row ? Math.round(row.gross) - Math.round(row.net) : 0 }
+          : { invested, moved: summary.money_out - spent - invested }),
+      })
+    }).catch(() => { if (!stale) setBeside(null) }) // the line stands without it
     return () => { stale = true }
-  }, [summary, month, buildScopeParams])
+  }, [summary, stamp, month, besideOf])
+  const notSpent = beside?.of === besideOf ? beside : null
   const also = [['invested', 'invested'], ['moved', 'moved between your accounts']]
     .filter(([key]) => Math.round(notSpent?.[key] ?? 0) > 0)
+  const cameBack = notSpent?.back > 0 && <><Amount value={notSpent.back} decimals={0} /> refunded or paid back</>
 
   // On a phone those two go under the line, quieter: in the middle of it they push "in"
   // out of sight among the figures.
@@ -805,8 +978,10 @@ export default function Transactions() {
       {count(summary.count, 'transaction')}
       {' · '}<Amount value={summary.money_out} decimals={0} /> out
       {!stacked && also.length > 0 && <>, including {notSpentWords}</>}
+      {!stacked && cameBack && <>, less {cameBack}</>}
       {' · '}<Amount value={summary.money_in} decimals={0} /> in
       {stacked && also.length > 0 && <span className="block text-sm">Out includes {notSpentWords}</span>}
+      {stacked && cameBack && <span className="block text-sm">Less {cameBack}</span>}
     </span>
   ) : (
     <span>{`${transactions.length}${hasMore ? '+' : ''} ${transactions.length === 1 ? 'transaction' : 'transactions'}`}</span>
@@ -883,8 +1058,6 @@ export default function Transactions() {
       <PageHeader
         title="Transactions"
         subtitle={summaryLine}
-        actions={<IconButton icon={RefreshCw} label="Refresh" onClick={() => { loadTransactions(); loadGuessCount() }} loading={busy} className="ml-auto" />}
-        className="max-sm:flex-nowrap max-sm:[&>div:last-child]:w-auto"
       />
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
