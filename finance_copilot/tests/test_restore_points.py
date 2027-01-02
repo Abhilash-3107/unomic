@@ -12,6 +12,7 @@ import pytest
 from test_data_routes import CANARY, _restore, _seed_txn, _txn_ids, file_db  # noqa: F401
 
 from finance_copilot.changes import replacing
+from finance_copilot.config import settings
 from finance_copilot.db import restore_points
 from finance_copilot.db.connection import get_connection
 from finance_copilot.db.lifecycle import reconcile_database
@@ -191,8 +192,9 @@ class TestNoPointNoAction:
         lambda c: c.post("/api/data/delete-all"),
         lambda c: c.post("/api/embeddings/reembed"),
     ], ids=["statement", "everything", "matching"])
-    def test_the_action_does_not_run(self, file_db, no_room, call):  # noqa: F811
+    def test_the_action_does_not_run(self, file_db, no_room, call, monkeypatch):  # noqa: F811
         client, conn, tmp = file_db
+        monkeypatch.setattr(settings, "embedding_provider", "local")
         _seed_txn(conn, "t1")
         conn.execute("INSERT INTO embedding_meta (id, transaction_id, model_version) VALUES ('e', 't1', 'm')")
         conn.commit()
@@ -350,6 +352,7 @@ class TestMatchingMemory:
         from finance_copilot.api.routes import embeddings
 
         client, conn, _ = file_db
+        monkeypatch.setattr(settings, "embedding_provider", "local")
         monkeypatch.setattr(embeddings, "_run_reembed_job", lambda job_id: None)
         self._with_vector(conn, 768)
         assert client.post("/api/embeddings/reembed").status_code == 202
@@ -359,16 +362,17 @@ class TestMatchingMemory:
         from finance_copilot.api.routes import embeddings
 
         client, _, _ = file_db
+        monkeypatch.setattr(settings, "embedding_provider", "local")
         monkeypatch.setattr(embeddings, "_run_reembed_job", lambda job_id: None)
         assert client.post("/api/embeddings/reembed").status_code == 202
         assert _points(client) == []
 
     def test_clearing_it_at_startup_for_another_model_saves_one(self, file_db):  # noqa: F811
-        from finance_copilot.db.lifecycle import _fit_vector_table
+        from finance_copilot.db.lifecycle import fit_vector_table
 
         client, conn, tmp = file_db
         self._with_vector(conn, 16)
-        _fit_vector_table(conn, after_restore=False)
+        fit_vector_table(conn)
         assert conn.execute("SELECT COUNT(*) FROM embedding_meta").fetchone()[0] == 0
         (point,) = _points(client)
         assert point["reason"] == "clear_matching"
@@ -380,13 +384,13 @@ class TestMatchingMemory:
         import threading
 
         from finance_copilot.api.routes.embeddings import refresh_stale_embeddings_in_background
-        from finance_copilot.db.lifecycle import _fit_vector_table
+        from finance_copilot.db.lifecycle import fit_vector_table
 
         _, conn, _ = file_db
         self._with_vector(conn, 16)
         conn.execute("INSERT INTO annotations (id, transaction_id, category, source) VALUES ('a', 't1', 'Shopping', 'manual')")
         conn.commit()
-        _fit_vector_table(conn, after_restore=False)
+        fit_vector_table(conn)
         refresh_stale_embeddings_in_background()
         for thread in threading.enumerate():
             if thread.name == "embedding-refresh":

@@ -18,7 +18,7 @@ import Modal from '../components/Modal.jsx'
 import NameField, { isFieldEnter } from '../components/NameField.jsx'
 import { Button, Card, CardHeader, InlineError, Input, Page, PageHeader, Pill, Skeleton } from '../components/ui'
 import { formatStoredTime, statementReach, statementSpan } from '../lib/dates.js'
-import { annotationSummary, summaryDuration } from '../lib/annotationSummary.js'
+import { annotationSummary, earlierModel, summaryDuration } from '../lib/annotationSummary.js'
 import { monthName, monthTitle } from '../lib/months.js'
 import { count } from '../lib/plural.js'
 import { couldnt } from '../lib/errors.js'
@@ -80,7 +80,7 @@ export default function Upload() {
   const { refresh: refreshDemoData } = useDemoData()
   // job is non-null while any run is tracked (here, another page, or
   // re-attached after a reload): one run at a time, so every Categorise again waits.
-  const { job, startAnnotation } = useAnnotationJob()
+  const { job, startAnnotation, watchJobs } = useAnnotationJob()
   // The app-wide accounts and months (the account filter and the period picker read
   // them): told when anything here changes a statement or its account's name.
   const { reload: reloadAppStatements } = useLedger()
@@ -153,6 +153,7 @@ export default function Upload() {
     if (!deleteTarget) return
     try {
       const gone = await api.delete(`/statements/${deleteTarget.id}`)
+      watchJobs()
       const files = chosen?.statements ?? []
       const at = files.findIndex(s => s.id === deleteTarget.id)
       focusAfterDelete.current = { gone: deleteTarget.id, next: (files[at + 1] ?? files[at - 1])?.id }
@@ -402,6 +403,7 @@ export default function Upload() {
   // Which stage sorted how many (rules, history, the AI) is an internal: dev mode only.
   const sortedByRun = lastResult && (lastResult.rule_matched ?? 0) + (lastResult.learned_rule_annotated ?? 0)
     + (lastResult.rag_direct_annotated ?? 0) + (lastResult.rag_prompted_annotated ?? 0) + (lastResult.llm_annotated ?? 0)
+  const earlier = earlierModel(lastResult)
   const resultPills = lastResult && (devMode ? [
     { label: 'Processed', value: lastResult.total_processed },
     { label: 'Matched by rules', value: lastResult.rule_matched },
@@ -441,7 +443,10 @@ export default function Upload() {
               </Pill>
             ))}
           </div>
-          {lastResult.llm_error && (
+          {earlier && (
+            <p className="mt-3 text-sm text-muted">{earlier}{lastResult.model_changed === 'other' && ' Use Categorise again for the rest.'}</p>
+          )}
+          {lastResult.llm_error && !earlier && (
             <p className="mt-3 text-sm text-warning">
               Your AI model stopped answering, so this run stopped using it.
               Check it in{' '}
@@ -449,7 +454,7 @@ export default function Upload() {
               and use Categorise again for what&apos;s left.
             </p>
           )}
-          {lastResult.ai_active === false && (
+          {lastResult.ai_active === false && !earlier && (
             <p className="mt-3 text-sm text-muted">
               No AI model is connected, so only your rules and remembered payees did the work above. Connect one in{' '}
               <Link to="/settings/categorising" className={LINK}>Settings › Categorising</Link>{' '}

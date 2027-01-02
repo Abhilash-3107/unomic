@@ -79,7 +79,7 @@ def tools(origin: str, mode: str = "change", *, only: Collection[str] | None = N
 
 
 def _has(origin: str, found: actions.Action) -> bool:
-    return origin == "chat" or not found.chat_only
+    return not found.app_only and (origin == "chat" or not found.chat_only)
 
 
 def _check_offered(only: Collection[str] | None) -> None:

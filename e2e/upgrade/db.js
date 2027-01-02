@@ -48,6 +48,8 @@ added = [
         ("transactions", "user_note"),
         ("annotation_jobs", "transaction_ids"),
         ("annotation_jobs", "attempts"),
+        ("annotation_jobs", "model"),
+        ("people", "payees"),
         ("statements", "account_id"),
         ("statements", "printed_start"),
         ("statements", "printed_end"),
@@ -181,15 +183,20 @@ if table("assistant_permissions"):
     access["permissions"] = [list(row) for row in conn.execute("SELECT action, origin FROM assistant_permissions ORDER BY id")]
 
 # What Solon keeps beside its tables: the settings the person has made for it (their agreement
-# to an online model among them), and how many answers hold a record of what was sent.
+# to a cloud hosted model among them), and how many answers hold a record of what was sent.
 ask_ai = {"settings": [], "traces": 0}
 if table("app_settings"):
     ask_ai["settings"] = [row[0] for row in conn.execute("SELECT key FROM app_settings WHERE key LIKE 'chat!_%' ESCAPE '!' ORDER BY key")]
 if tables["chat_messages"] is not None:
     ask_ai["traces"] = conn.execute("SELECT COUNT(*) FROM chat_messages WHERE trace_json IS NOT NULL").fetchone()[0]
 
+# Who the user is.
+you = {}
+if table("app_settings"):
+    you = dict(conn.execute("SELECT key, value FROM app_settings WHERE key = 'your_name'").fetchall())
+
 lock = {row["id"]: attempts(row["id"]) for row in closed}
-print(json.dumps({"askAi": ask_ai, "assistant": access, "changeSets": changes, "statementBin": binned, "closedMonths": closed, "monthEvents": events, "lock": lock, "annotationRows": ids, "snoozedAt": snoozed, "schema": schema, "feedbackStats": feedback, "matchingVectors": vectors}, sort_keys=True))
+print(json.dumps({"you": you, "askAi": ask_ai, "assistant": access, "changeSets": changes, "statementBin": binned, "closedMonths": closed, "monthEvents": events, "lock": lock, "annotationRows": ids, "snoozedAt": snoozed, "schema": schema, "feedbackStats": feedback, "matchingVectors": vectors}, sort_keys=True))
 `
 
 /** @param {string} dataDir the folder that holds finance.db; the server using it must be stopped */

@@ -10,11 +10,13 @@ import sqlite3
 from collections.abc import Callable
 from datetime import date
 
-from finance_copilot.actions.registry import clean_text
+from finance_copilot.actions.registry import clean_text, quoted
 from finance_copilot.assistant.conduct import CONDUCT
 from finance_copilot.db.queries.accounts import list_accounts
+from finance_copilot.db.queries.app_settings import get_your_name
 from finance_copilot.db.queries.categories import get_category_tree
 from finance_copilot.db.queries.coverage import statement_spans
+from finance_copilot.db.queries.people import first_name
 from finance_copilot.db.queries.transactions import payment_months
 from finance_copilot.prompts import load
 
@@ -48,8 +50,15 @@ def facts(conn: sqlite3.Connection, today: date, *, answers_only: bool = False) 
     categories = [
         [clean_name(top["name"]), [clean_name(c["name"]) for c in tree if c["parent_id"] == top["id"]]]
         for top in tree if top["parent_id"] is None]
+    name = clean_name(first_name(get_your_name(conn)))
     return {"today": today.isoformat(), "months": [months[0], months[-1]] if months else None,
-            "accounts": accounts, "categories": categories, "answers_only": answers_only}
+            "accounts": accounts, "categories": categories, "answers_only": answers_only,
+            **({"name": name} if name else {})}
+
+
+def name_line(found: dict, hide: Callable[[str], str] = str) -> str:
+    """What to call the person, as a paragraph of its own; empty when they have not said."""
+    return f"\n\nThe person's name is {quoted(hide(found['name']))}." if found.get("name") else ""
 
 
 def _account(account: dict, hide: Callable[[str], str]) -> str:
@@ -60,7 +69,7 @@ def _account(account: dict, hide: Callable[[str], str]) -> str:
 def system_text(start: dict, hide: Callable[[str], str] = str) -> str:
     """The system message for a conversation that started with `start`. `hide` is given
     each name the person or a bank wrote, as it is put in."""
-    parts = [_INTRO.format(today=start["today"])]
+    parts = [_INTRO.format(today=start["today"]) + name_line(start, hide)]
     if not start["months"]:
         parts.append("There are no transactions yet.")
     else:
@@ -90,6 +99,9 @@ def note(before: dict, now: dict, hide: Callable[[str], str] = str) -> str:
     said = []
     if now["today"] != before["today"]:
         said.append(f"Today is now {now['today']}.")
+    if now.get("name") != before.get("name"):
+        said.append(f"The person's name is now {quoted(hide(now['name']))}." if now.get("name")
+                    else "The person no longer gives a name.")
     if now["months"] != before["months"]:
         said.append(f"Transactions now run from month {now['months'][0]} to {now['months'][1]}."
                     if now["months"] else "There are no transactions now.")

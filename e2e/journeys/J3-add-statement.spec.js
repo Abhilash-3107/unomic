@@ -1,11 +1,13 @@
 // J3 - Add statements. Drop the fixture statements, see them categorised by themselves,
 // land on their month, and follow the way on to Check. A run with something to say
 // (a refused file, no model) stays on the adding screen with a line per file.
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
 import { test, expect } from '../fixtures.js'
-import { chooseStatements, figureNear, goTo, landedOnMonth, open, skipToPayment, withFilters } from '../lib/ui.js'
+import { chooseStatements, figureNear, goTo, landedOnMonth, open, openDetails, skipToPayment, waitForRows, withFilters } from '../lib/ui.js'
 import {
   FIXTURE_PDF, FIXTURE_PDF_NOV, FIXTURE_PDF_OTHER_BANK, FIXTURE_PDF_OVERLAP, FIXTURE_PDF_TRANSFER_IN, FIXTURE_PDF_TRANSFER_OUT,
+  lockedPdf,
 } from '../lib/statement.js'
 
 const asUpload = (name, path) => ({ name, mimeType: 'application/pdf', buffer: readFileSync(path) })
@@ -26,6 +28,18 @@ const note = (page, title) => page.getByRole('status').filter({ hasText: title }
 // The fixture header has no bank name, so its account reads "Bank" and the last digits of its number.
 // The statements of the month on screen: its rows are the ones with a menu.
 const statementRows = (page) => page.getByRole('list', { name: /^Statements in / }).getByRole('listitem').filter({ hasText: 'Bank ··0000' })
+
+// Every file under a folder with what is in it. SQLite takes its side files away when the last
+// connection closes: when one goes between being listed and being read, all are read again.
+function filesIn(folder, tries = 10) {
+  try {
+    return readdirSync(folder, { recursive: true, withFileTypes: true }).filter(f => f.isFile())
+      .map(f => path.join(f.parentPath, f.name)).map(name => ({ name, bytes: readFileSync(name) }))
+  } catch (error) {
+    if (error.code !== 'ENOENT' || tries === 1) throw error
+    return filesIn(folder, tries - 1)
+  }
+}
 
 test.describe('J3 add a statement', () => {
   test('the screen says what it takes before the first statement', async ({ page }) => {
@@ -107,6 +121,140 @@ test.describe('J3 add a statement', () => {
     await expect(page.getByText(/again\.pdf was not added\./)).toBeVisible()
     await expect.poll(async () => (await app.api.get('/statements')).length).toBe(2)
     await expect(page.getByRole('status').filter({ hasText: /^\d+ transactions added, across October and November/ })).toBeVisible()
+  })
+
+  test('a locked PDF asks for its password in a pop-up, and the password is kept nowhere', async ({ page, app, tolerate }) => {
+    await tolerate(/\/api\/statements\/upload/, 422)
+    const printed = []
+    page.on('console', message => printed.push(message.text()))
+    await chooseStatements(page, [
+      { ...asUpload('oct.pdf', FIXTURE_PDF), buffer: lockedPdf(FIXTURE_PDF, 'MARKED-right-7193') },
+      asUpload('nov.pdf', FIXTURE_PDF_NOV),
+    ])
+    const popup = page.getByRole('dialog', { name: 'This PDF is locked' })
+    const password = popup.getByLabel('Password for oct.pdf')
+    await expect(password).toBeFocused()
+    // It is a question: the other file is in, and nothing says that something failed.
+    expect(await app.api.get('/statements')).toHaveLength(1)
+    await expect(fileRow(page, 'oct.pdf')).toContainText('Locked. It needs its password.')
+    await expect(page.getByText(/Couldn't read/)).toHaveCount(0)
+
+    await password.fill('MARKED-wrong-4402')
+    await popup.getByRole('button', { name: 'Open' }).click()
+    await expect(popup.getByRole('alert').filter({ hasText: "That password didn't unlock this PDF. Check it and try again." })).toBeVisible()
+    await expect(password).toBeFocused()
+    await password.pressSequentially('MARKED-right-7193')
+    await password.press('Enter')
+    await expect(popup).toHaveCount(0)
+    await landedOnMonth(page)
+    await expect(note(page, '16 transactions added')).toBeVisible()
+    expect(await app.api.get('/statements')).toHaveLength(2)
+
+    // The data folder (the ledger, its restore points, anything left behind), what the
+    // server printed, and all the browser keeps.
+    const files = filesIn(app.dataDir)
+    expect(files.some(f => f.name.endsWith('finance.db'))).toBe(true)
+    expect(files.filter(f => f.name.endsWith('.pdf'))).toEqual([])
+    expect(files.filter(f => f.bytes.includes('MARKED-')).map(f => f.name)).toEqual([])
+    expect(app.serverLog()).toContain('auto_annotate done') // it is the log of this run
+    expect(app.serverLog()).not.toContain('MARKED-')
+    expect(printed.join()).not.toContain('MARKED-')
+    const kept = await page.context().storageState({ indexedDB: true })
+    const onPage = await page.evaluate(async () => [
+      { ...sessionStorage }, history.state, location.href, document.documentElement.outerHTML, await caches.keys(),
+    ])
+    expect(JSON.stringify([kept, onPage])).not.toContain('MARKED-')
+  })
+
+  test('locked files found on another page are opened from there by keyboard, after an open dialog', async ({ page, app, tolerate }) => {
+    await tolerate(/\/api\/statements\/upload/, 422)
+    let release
+    const held = new Promise((resolve) => { release = resolve })
+    await page.route('**/api/statements/upload', async (route) => { await held; await route.continue() })
+    await chooseStatements(page, [
+      { ...asUpload('oct.pdf', FIXTURE_PDF), buffer: lockedPdf(FIXTURE_PDF, 'sesame') },
+      { ...asUpload('nov.pdf', FIXTURE_PDF_NOV), buffer: lockedPdf(FIXTURE_PDF_NOV, 'sesame') },
+      { ...asUpload('other.pdf', FIXTURE_PDF_OTHER_BANK), buffer: lockedPdf(FIXTURE_PDF_OTHER_BANK, 'barley') },
+    ])
+    await goTo(page, 'Transactions')
+    await page.keyboard.press('ControlOrMeta+k')
+    const palette = page.getByRole('dialog')
+    await expect(palette).toHaveCount(1)
+    const answered = page.waitForResponse(r => r.url().endsWith('/statements/upload') && r.request().postData()?.includes('other.pdf'))
+    release()
+    await answered
+    const popup = page.getByRole('dialog', { name: 'This PDF is locked' })
+    await expect(page.getByText('3 files need you')).toBeAttached()
+    await expect(popup).toHaveCount(0)
+    await page.keyboard.press('Escape')
+
+    // One password for the two that share it; the third asks for its own.
+    await expect(popup.getByLabel('Password for oct.pdf')).toBeFocused()
+    await expect(popup).toContainText('We also try it on your 2 other locked files.')
+    await page.keyboard.type('sesame')
+    await page.keyboard.press('Enter')
+    await expect(popup.getByLabel('Password for other.pdf')).toBeFocused()
+    await expect(popup).toContainText("The password you gave didn't open this one.")
+    await expect(popup.getByText(/didn't unlock/)).toHaveCount(0)
+    expect(await app.api.get('/statements')).toHaveLength(2)
+
+    // Tab stays in the pop-up, and leaving the file out ends the matter.
+    for (const name of ['Leave it out', 'Open', 'Close']) {
+      await page.keyboard.press('Tab')
+      await expect(popup.getByRole('button', { name })).toBeFocused()
+    }
+    await popup.getByRole('button', { name: 'Leave it out' }).press('Enter')
+    await expect(popup).toHaveCount(0)
+    await expect(page).toHaveURL(/#\/transactions/)
+    await expect(page.getByText(/files? needs? you/)).toHaveCount(0)
+    expect(await app.api.get('/statements')).toHaveLength(2)
+  })
+
+  test('a locked file does not take over what is being typed, and set aside it holds nothing up', async ({ page, app, tolerate }) => {
+    await tolerate(/\/api\/statements\/upload/, 422)
+    await addAndLand(page, FIXTURE_PDF)
+    let release
+    const held = new Promise((resolve) => { release = resolve })
+    await page.route('**/api/statements/upload', async (route) => { await held; await route.continue() })
+    await chooseStatements(page, [
+      asUpload('other.pdf', FIXTURE_PDF_OTHER_BANK),
+      { ...asUpload('nov.pdf', FIXTURE_PDF_NOV), buffer: lockedPdf(FIXTURE_PDF_NOV, 'sesame') },
+    ])
+    await goTo(page, 'Transactions')
+    const search = page.getByPlaceholder('Search transactions')
+    await search.pressSequentially('coffee w')
+    const refused = page.waitForResponse(r => r.url().endsWith('/statements/upload') && r.status() === 422)
+    release()
+    // Typing goes on over the moment the file turns out to be locked, and past it.
+    let locked = false
+    refused.then(() => { locked = true })
+    let typed = 'coffee w'
+    for (let after = 0; after < 8; after += locked ? 1 : 0) {
+      await page.keyboard.type('a')
+      typed += 'a'
+      await new Promise(resolve => setTimeout(resolve, 120))
+    }
+    await page.keyboard.press('Enter')
+    await expect(search).toHaveValue(typed)
+    const popup = page.getByRole('dialog', { name: 'This PDF is locked' })
+    await expect(popup).toHaveCount(0)
+    await expect(popup.getByLabel('Password for nov.pdf')).toBeFocused()
+    await expect(popup.getByLabel('Password for nov.pdf')).toHaveValue('')
+
+    // Set aside here, it is asked about again where the card leads, and the way on is there.
+    await page.keyboard.press('Escape')
+    await expect(popup).toHaveCount(0)
+    await page.getByRole('link', { name: /1 file needs you/ }).click()
+    await expect(popup.getByLabel('Password for nov.pdf')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'See the month' }).click()
+    await landedOnMonth(page)
+    await expect(page.getByText(/nov\.pdf is locked and needs its password\./)).toBeVisible()
+    await page.getByRole('link', { name: 'Enter it' }).click()
+    await expect(popup.getByLabel('Password for nov.pdf')).toBeFocused()
+    await page.keyboard.type('sesame')
+    await page.keyboard.press('Enter')
+    await expect.poll(async () => (await app.api.get('/statements')).length).toBe(3)
   })
 
   test('categorising starts by itself when the statement lands', async ({ page, app }) => {
@@ -210,6 +358,74 @@ test.describe('J3 add a statement', () => {
     const statements = await app.api.get('/statements')
     const month = (id) => statements.find((s) => s.id === id).statement_month
     expect(jobs.map((j) => month(j.statement_id))).toEqual(['2026-10', '2026-11'])
+  })
+
+  test('while it categorises, every page says how far it is, and it says once when it is done', async ({ page, app }) => {
+    app.stub.hold()
+    await chooseStatements(page, FIXTURE_PDF)
+    const line = page.getByRole('region', { name: 'Categorising' })
+    await expect(line).toContainText(/Categorising \d of 8/)
+    await expect(line).toContainText('You can look around while this runs.')
+
+    // Away from the adding screen: what is not final says so, and asks for nothing yet.
+    await page.getByRole('button', { name: 'Go to the month now' }).click()
+    await landedOnMonth(page)
+    await expect(line).toContainText('These figures are not final yet.')
+    await expect(page.getByRole('link', { name: /^(Check|Categorise) (it|them)$/ })).toHaveCount(0)
+    // One place says it: the card is for the pages that have no line.
+    const card = page.getByRole('link', { name: /Categorising your transactions/ })
+    await expect(card).toHaveCount(0)
+    await open(page, '/check')
+    await expect(line).toContainText('This list is not final yet.')
+    await open(page, '/transactions')
+    await expect(card).toContainText(/\d of 8/)
+    await expect(line).toHaveCount(0)
+
+    // A reload in the middle finds it again.
+    await page.reload()
+    await expect(card).toContainText(/\d of 8/)
+
+    app.stub.release()
+    const done = page.locator('[data-toast]')
+    await expect(done).toContainText(/Categorising is done\. \d transactions? to check\./)
+    await expect(done).toHaveCount(1)
+    await expect(card).toHaveCount(0)
+    await done.getByRole('button', { name: /^Check (it|them)$/ }).click()
+    await expect(page).toHaveURL(/#\/check$/)
+    await expect(line).toHaveCount(0)
+  })
+
+  // There is no button to refresh the list: it follows the run, and what a person is in the
+  // middle of stays as it is.
+  test('the list of transactions follows categorising by itself, around what is open in it', async ({ page, app }) => {
+    app.stub.hold()
+    await chooseStatements(page, FIXTURE_PDF)
+    await expect(page.getByRole('region', { name: 'Categorising' })).toContainText(/Categorising \d of 8/)
+    await open(page, '/transactions?category=Uncategorized')
+    await waitForRows(page)
+    const rows = page.getByRole('row').filter({ has: page.locator('[data-txn-id]') })
+    const waiting = await rows.count()
+    expect(waiting).toBeGreaterThan(2)
+
+    const row = rows.filter({ hasText: /BMRCL/ }).first()
+    const id = await row.locator('[data-txn-id]').getAttribute('data-txn-id')
+    await row.focus()
+    await page.keyboard.press('Enter')
+    const panel = page.getByRole('dialog')
+    await panel.getByRole('button', { name: 'Rename' }).click()
+    await panel.getByRole('textbox', { name: 'Name' }).fill('Half a na')
+
+    app.stub.release()
+    await expect.poll(() => rows.count(), { message: 'rows with a category leave the list' }).toBeLessThan(waiting)
+    await expect(panel.getByRole('textbox', { name: 'Name' })).toHaveValue('Half a na')
+    await expect(panel.getByRole('textbox', { name: 'Name' })).toBeFocused()
+    // Its own row has its category by now, and waits under the panel for the focus.
+    const own = page.getByRole('row').filter({ has: page.locator(`[data-txn-id="${id}"]`) })
+    await expect(own).toContainText('Transport')
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
+    await expect(panel).toBeHidden()
+    await expect(own).toBeFocused()
   })
 
   // The keyboard alone: no click, no hover, no pointer of any kind. Tab moves along the page the way a
@@ -568,9 +784,15 @@ test.describe('J3 a transfer between your own accounts', () => {
     await page.getByRole('row').filter({ hasText: 'Moved to Axis ··1234' }).click()
 
     const panel = page.getByRole('dialog').filter({ hasText: 'As printed on the statement' })
-    await expect(panel).toContainText('Paired with the transaction on 15 Oct in Axis ··1234. Not counted as spending or income.')
+    await openDetails(page)
+    await expect(panel.getByText('Paired with the transaction on 15 Oct in Axis ··1234. Not counted as spending or income.')).toBeVisible()
+    // Half a tag, long enough to wrap if it became a chip: leaving the field must move nothing,
+    // or the first click below lands beside what it was aimed at.
+    await panel.getByRole('textbox', { name: 'Tags' }).fill('a longer tag text that wraps onto another line of the box')
     await panel.getByRole('button', { name: 'Unpair' }).click()
     await expect(panel.getByRole('button', { name: 'Unpair' })).toHaveCount(0)
+    // The button went with the pair: the keyboard stays in the panel, on something in sight.
+    await expect(panel.getByRole('button', { name: /^More/ })).toBeFocused()
     await expect(panel).toContainText('Categorise this transaction')
     const toast = page.getByRole('status').filter({ hasText: 'Unpaired. Both transactions are waiting in Check.' })
     await expect(toast).toBeVisible()
@@ -750,6 +972,7 @@ test.describe('J3 the months', () => {
       await expect(listed.filter({ hasText: account }).first(), `a row names ${account}`).toBeVisible()
     }
     await page.getByRole('table', { name: 'Transactions' }).locator('tbody tr').first().click()
+    await openDetails(page)
     await expect(page.getByRole('dialog').getByText('Balance after this')).toBeVisible()
   })
 })

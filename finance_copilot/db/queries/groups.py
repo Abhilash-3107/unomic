@@ -6,7 +6,12 @@ import sqlite3
 import ulid
 
 from finance_copilot.db.queries.common import dump_string_list, parse_string_list
-from finance_copilot.db.queries.people import list_people, people_transaction_stats, search_people
+from finance_copilot.db.queries.people import (
+    list_people,
+    payees_shown,
+    people_transaction_stats,
+    search_people,
+)
 
 
 def _with_parsed_lists(row: dict, fields: tuple[str, ...]) -> dict:
@@ -371,6 +376,7 @@ def people_with_standing(conn: sqlite3.Connection, query: str = "") -> list[dict
     balances = person_balances(conn)
     empty = {"matched": 0, "sent": 0, "received": 0}
     for p in people:
+        p["payees"] = payees_shown(p)
         p["stats"] = stats.get(p["id"], empty)
         owed = balances.get(p["id"])
         p["balance"] = owed["balance"] if owed else 0
@@ -382,7 +388,7 @@ def people_with_standing(conn: sqlite3.Connection, query: str = "") -> list[dict
         if key in listed or (wanted and wanted not in owed["name"].casefold()):
             continue
         people.append({
-            "id": f"tag:{key}", "name": owed["name"], "upi": None, "relationship": None,
+            "id": f"tag:{key}", "name": owed["name"], "upi": None, "payees": [], "relationship": None,
             "stats": dict(empty),
             "balance": owed["balance"], "balance_by_group": owed["by_group"], "tag_only": True,
         })

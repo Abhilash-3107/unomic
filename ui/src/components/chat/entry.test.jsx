@@ -3,7 +3,7 @@ import { render, screen, within, waitFor, fireEvent, act } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { useLocation } from 'react-router-dom'
 import { MemoryRouter } from '../../test/router.jsx'
-import { chatServer, READY } from '../../test/chatServer.js'
+import { chatServer, NO_MODEL, READY } from '../../test/chatServer.js'
 import { PrivacyProvider } from '../../contexts/PrivacyContext.jsx'
 import { ToastProvider } from '../../contexts/ToastContext.jsx'
 import { LedgerProvider } from '../../contexts/LedgerContext.jsx'
@@ -11,6 +11,7 @@ import { ChatProvider } from '../../contexts/ChatContext.jsx'
 import Sidebar from '../Sidebar.jsx'
 import BottomBar from '../BottomBar.jsx'
 import CommandPalette from '../CommandPalette.jsx'
+import { SEEN_MS } from '../ApprovalPrompt.jsx'
 import ChatPanel from './ChatPanel.jsx'
 import { Drawer } from '../ui'
 
@@ -47,19 +48,44 @@ const palette = () => fireEvent.keyDown(window, { key: 'k', metaKey: true })
 const options = () => within(screen.getByRole('listbox')).getAllByRole('option').map(o => o.textContent)
 
 describe('the menu', () => {
-  it('has Ask Solon after Transactions when chat is ready, and recent chats only on its screen', async () => {
+  it('has Ask Solon after Transactions, and recent chats only on its screen', async () => {
     chatServer({ conversations: [{ id: 'a', title: 'Food', updated_at: '' }] })
     await app(<Sidebar />)
     expect(links('Main')).toEqual(['This month', 'Transactions', 'Ask Solon', 'Statements', 'Money Map', 'People', 'Settings'])
     expect(screen.queryByTestId('recent')).toBeNull()
-    await userEvent.click(screen.getByRole('link', { name: 'Ask Solon' }))
+    fireEvent.click(screen.getByRole('link', { name: 'Ask Solon' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Open full' }))
     expect(within(screen.getByTestId('recent')).getByRole('link', { name: 'Food' })).toHaveAttribute('href', '/ask/a')
   })
 
-  it.each(['no_model', 'not_checked', 'checking', 'not_passed'])('has no trace of it when the state is %s', async state => {
-    chatServer({ status: { ...READY, state, reason: 'x' } })
+  it('opens Solon beside the page, and closing it gives the keyboard back to the menu', async () => {
+    chatServer()
+    await app(<Sidebar />)
+    const link = screen.getByRole('link', { name: 'Ask Solon' })
+    await userEvent.click(link)
+    expect(screen.getByRole('complementary', { name: 'Ask Solon' })).toBeInTheDocument()
+    expect(screen.getByTestId('where')).toHaveTextContent('/month')
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('complementary', { name: 'Ask Solon' })).toBeNull()
+    expect(link).toHaveFocus()
+  })
+
+  it('leaves a press that asks for a new tab to the browser', async () => {
+    chatServer()
+    await app(<Sidebar />)
+    const link = screen.getByRole('link', { name: 'Ask Solon' })
+    expect(link).toHaveAttribute('href', '/ask')
+    let taken
+    window.addEventListener('click', event => { taken = event.defaultPrevented; event.preventDefault() }, { once: true })
+    fireEvent.click(link, { metaKey: true })
+    expect(taken).toBe(false)
+    expect(screen.queryByRole('complementary', { name: 'Ask Solon' })).toBeNull()
+  })
+
+  it.each(['no_model', 'not_checked', 'checking', 'not_passed'])('has it when the state is %s', async state => {
+    chatServer({ status: state === 'no_model' ? NO_MODEL : { ...READY, state } })
     await app(<><Sidebar /><BottomBar /></>)
-    expect(screen.queryByText('Ask Solon')).toBeNull()
+    expect(screen.getAllByRole('link', { name: 'Ask Solon' })).toHaveLength(2)
   })
 
   it('has it in the bar along the bottom in place of Money Map, which moves to More', async () => {
@@ -129,17 +155,24 @@ describe('Cmd K', () => {
     await userEvent.keyboard('how much on food{Enter}')
     expect(server.turns).toHaveLength(0)
     expect(await screen.findByRole('textbox', { name: 'Your question' })).toHaveValue('how much on food')
+    await act(async () => { await new Promise(r => setTimeout(r, SEEN_MS + 20)) })
     await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }))
     await waitFor(() => expect(server.turns).toHaveLength(1))
     expect(server.sent('POST /chat/conversations/c1/messages')[0].body).toEqual({ text: 'how much on food', mode: 'ask' })
   })
 
-  it('does not offer it when chat cannot be used, or over a dialog', async () => {
-    chatServer({ status: { ...READY, state: 'not_passed' } })
+  it('opens it with no model, and keeps the words until there is one', async () => {
+    const server = chatServer({ status: NO_MODEL })
     await app(<CommandPalette />)
     palette()
-    await userEvent.keyboard('food')
-    expect(screen.queryByText(/^Ask Solon/)).toBeNull()
+    await userEvent.keyboard('how much on food{Enter}')
+    const panel = await screen.findByRole('complementary', { name: 'Ask Solon' })
+    expect(await within(panel).findByText(NO_MODEL.reason)).toBeInTheDocument()
+    expect(server.sent('POST /chat/conversations')).toHaveLength(0)
+    server.status = { ...READY }
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(await within(panel).findByRole('textbox', { name: 'Your message' })).toHaveValue('how much on food')
+    expect(server.turns).toHaveLength(0)
   })
 
   it('does not offer it over a dialog, which the panel would be behind', async () => {

@@ -64,6 +64,7 @@ async def lifespan(app: FastAPI):
     from finance_copilot.clock import today
     from finance_copilot.db.lifecycle import reconcile_database
     from finance_copilot.db.restore_points import remove_left_uploads
+    from finance_copilot.pipeline.intake import remove_left_copies
 
     today()  # a malformed FC_TODAY should stop the app here, not on the first demo load
     # Before anything touches the ledger or its jobs: a second copy on this
@@ -81,6 +82,7 @@ async def lifespan(app: FastAPI):
         finally:
             conn.close()
         remove_left_uploads()
+        remove_left_copies()
         # Sorting jobs wait in the database; this one thread runs them in turn,
         # starting with any a previous run left queued.
         from finance_copilot.api.routes.annotations import runner
@@ -218,7 +220,7 @@ def health():
     """Check Ollama availability and which models are loaded vs pulled."""
     ollama_ok = False
     loaded: list[str] = []
-    pulled: list[str] = []
+    pulled: list[str] | None = None  # when Ollama does not say
 
     try:
         ps = httpx.get(f"{settings.ollama_url}/api/ps", timeout=3.0)
@@ -239,7 +241,7 @@ def health():
     def _model_status(name: str) -> dict:
         # Ollama names may include tags like "qwen3.5:7b" - match prefix too
         is_loaded = any(m == name or m.startswith(name + ":") for m in loaded)
-        is_pulled = any(m == name or m.startswith(name + ":") for m in pulled)
+        is_pulled = any(m == name or m.startswith(name + ":") for m in pulled or [])
         if is_loaded:
             status = "running"
         elif is_pulled:
@@ -263,26 +265,25 @@ def health():
         )
     else:
         ai_message = ""
-    from finance_copilot.pipeline.embed import local_embeddings_installed
+    from finance_copilot.pipeline.embed import local_embeddings_installed, matching_problem
 
-    # False only on a Python where fastembed could not be installed.
-    local_embeddings_available = local_embeddings_installed()
-    if settings.embedding_provider == "local":
-        # In-process; weights download on first embed.
-        embeddings_status = "ok" if local_embeddings_available else "unavailable"
-    elif settings.embedding_provider == "none":
+    problem = matching_problem(pulled)
+    if settings.embedding_provider == "none":
         embeddings_status = "off"
     else:
-        embeddings_status = "ok" if ollama_ok else "unavailable"
+        embeddings_status = "unavailable" if problem else "ok"
 
     return {
         "version": app_version(),
         "llm_provider": provider,
         "ai_message": ai_message,
         "embedding_provider": settings.embedding_provider,
+        # Whether similar transactions can be matched, and why not, for a person to act on.
         "embeddings": embeddings_status,
-        # Settings disables the Built-in embeddings option when this is false.
-        "local_embeddings_available": local_embeddings_available,
+        "embeddings_message": problem or "",
+        # False only on a Python where fastembed could not be installed: Settings then
+        # disables the Built-in option.
+        "local_embeddings_available": local_embeddings_installed(),
         "ollama": "ok" if ollama_ok else "unavailable",
         "chat_model": _model_status(settings.ollama_model),
         "embedding_model": _model_status(settings.ollama_embedding_model),

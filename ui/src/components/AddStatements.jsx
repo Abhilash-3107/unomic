@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, AlertTriangle, FileText, FileUp, X } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../lib/api.js'
-import { IN_FLIGHT, addReport, useAddQueue } from '../contexts/AddQueueContext.jsx'
+import { addReport, useAddQueue } from '../contexts/AddQueueContext.jsx'
 import { useAnnotationJob } from '../contexts/AnnotationJobContext.jsx'
 import { useDemoData } from '../contexts/DemoDataContext.jsx'
 import { useLedger } from '../contexts/LedgerContext.jsx'
@@ -11,32 +11,34 @@ import { usePeriod } from '../contexts/PeriodContext.jsx'
 import { useToast } from '../contexts/ToastContext.jsx'
 import { useChangeMessage } from '../lib/undo.js'
 import { useOnUndone } from '../lib/undone.js'
+import CategorisingLine from './CategorisingLine.jsx'
 import ImportMapping from './ImportMapping.jsx'
+import ModelLine from './ModelLine.jsx'
 import LiveCategorising from './LiveCategorising.jsx'
 import NameField from './NameField.jsx'
 import Steps from './Steps.jsx'
-import { Button, Card, IconButton, Input, Page, PageHeader } from './ui'
+import { Button, Card, IconButton, Page, PageHeader } from './ui'
 import { cx } from './ui/cx.js'
+import { earlierModel } from '../lib/annotationSummary.js'
 import { statementSpan } from '../lib/dates.js'
 import { monthName } from '../lib/months.js'
 import { count } from '../lib/plural.js'
 import { couldnt } from '../lib/errors.js'
 import { shortName } from '../lib/text.js'
+import { useCategorising } from '../lib/useCategorising.js'
 
 // Adding statements, the first two of the three steps: choose or drop the files, which are
 // sent one by one, watch each transaction get its category, and land on the month.
 // Anything the person has to hear first (a warning, a file left out, no model) keeps them
 // here, with the way on.
 
-// How long without a transaction being decided before the screen says it is still at work.
-const STILL_WORKING_MS = 20_000
-
 // A link inside a sentence: underlined, so it does not lean on colour to be found.
 const LINK = 'rounded-control text-ink underline underline-offset-2 hover:text-muted'
 
-// One line per file in a drop: what went in, then how categorising is going. The
-// states are ready (chosen, not sent), uploading, sorting, sorted, needs (the file
-// asks a question) and failed (it did not go in: the reason is shown and it can be retried).
+// One line per file in a drop: what went in, then how categorising is going (how far it is
+// stands once, above the list). The states are ready (chosen, not sent), uploading, sorting,
+// sorted, needs (the file asks a question), locked (a PDF that waits for its password) and
+// failed (it did not go in: the reason is shown and it can be retried).
 function balanceLine(check) {
   if (!check || check.checked === 0) return 'No running balance in this file, so it could not be checked'
   return check.balanced
@@ -61,9 +63,7 @@ function sortLine(entry) {
     return `Categorising stopped${reason ? ` (${reason})` : ''}. Use Categorise again on Statements.`
   }
   if (!entry.job) return 'Getting started…'
-  if (entry.job.status === 'queued') return 'Waiting to categorise'
-  const { processed = 0, total = 0 } = entry.job
-  return total ? `Categorising ${processed} of ${total}` : 'Categorising'
+  return entry.job.status === 'queued' ? 'Waiting to categorise' : 'Categorising'
 }
 
 // Where the statement went: into an account the ledger already had, or a new
@@ -121,7 +121,7 @@ function AccountLine({ statement, label, onName, accountNamed }) {
   )
 }
 
-function FileRow({ entry, onRemove, accountLabel, accountNamed, onNameAccount, onAnswer, rowRef }) {
+function FileRow({ entry, onRemove, accountLabel, accountNamed, onNameAccount, onAnswer, onUnlock, rowRef }) {
   const { file, status, statement } = entry
   const added = statement && (
     <>
@@ -141,6 +141,14 @@ function FileRow({ entry, onRemove, accountLabel, accountNamed, onNameAccount, o
         <span className="break-all text-sm text-ink">{file.name}</span>
         {status === 'ready' && <p className="mt-0.5 text-sm text-muted">Waiting</p>}
         {status === 'uploading' && !entry.ask && <p className="mt-0.5 text-sm text-muted">Reading the statement…</p>}
+        {status === 'locked' && (
+          <p className="mt-0.5 text-sm text-muted">
+            Locked. It needs its password.{' '}
+            <button type="button" aria-label={`Enter the password for ${file.name}`} onClick={() => onUnlock(entry.id)} className={LINK}>
+              Enter it
+            </button>
+          </p>
+        )}
         {status === 'failed' && <p className="mt-0.5 text-sm text-negative">{entry.message}</p>}
         {entry.ask && (status === 'needs' || status === 'uploading') && (
           <ImportMapping
@@ -185,18 +193,20 @@ export default function AddStatements() {
   const say = useChangeMessage()
   const navigate = useNavigate()
   const { removable, hosted, refresh: refreshDemoData } = useDemoData()
-  const { job } = useAnnotationJob()
+  const { job, ended } = useAnnotationJob()
+  const categorising = useCategorising()
   const { setMonth } = usePeriod()
   const { reload: reloadMonths } = useMonthStates()
   // The app-wide accounts and months: told when a statement lands or an account is named.
   const { months = [], reload: reloadLedger } = useLedger()
   // The files of this drop, one entry each, and the ones refused up front. They are sent
   // by the queue, which outlives this page.
-  const { entries, refused, password, batch, setPassword, addFiles, removeEntry: dropEntry, retry, sendEntry, markSeen, tidy } = useAddQueue()
+  const { entries, refused, batch, addFiles, removeEntry: dropEntry, retry, sendEntry, markSeen, tidy, askPassword } = useAddQueue()
   const [accounts, setAccounts] = useState([])
   const [dragOver, setDragOver] = useState(false)
   const [seeding, setSeeding] = useState(false)
-  const [live, setLive] = useState({ month: null, found: 0, done: 0 })
+  // The month most of what is being categorised belongs to, once known.
+  const [liveMonth, setLiveMonth] = useState(null)
   const mounted = useRef(true)
   // Where focus goes when a file row is taken away (Escape on its form, Leave it out,
   // Remove): the next row, or the drop zone's file picker. Never the page.
@@ -288,7 +298,14 @@ export default function AddStatements() {
   }
 
   // Reached again after a reload: the queue is gone, the server is still categorising.
-  const resumed = entries.length === 0 && job?.kind === 'annotate' && job.statement_id ? job : null
+  const atWork = entries.length === 0 && job?.kind === 'annotate' && job.statement_id ? job : null
+  // Kept as it was from the end of the run until the month opens. Progress that went because
+  // the app stopped answering is not an end: it comes back with the app.
+  const lastAtWork = useRef(null)
+  const endedBefore = useRef(ended)
+  if (atWork) lastAtWork.current = atWork
+  const landing = lastAtWork.current !== null && !job && entries.length === 0 && ended !== endedBefore.current
+  const resumed = atWork ?? (landing ? lastAtWork.current : null)
 
   const accountLabels = new Map(accounts.map(a => [a.id, a.account_label]))
   const namedAccounts = new Set(accounts.filter(a => a.name).map(a => a.id))
@@ -297,22 +314,26 @@ export default function AddStatements() {
   const statementIds = added.map(e => e.statement.id)
   const asking = entries.some(e => e.ask)
   const working = resumed ? true : !asking && entries.some(e => ['ready', 'uploading', 'sorting'].includes(e.status))
-  const settled = entries.length > 0 && !entries.some(e => IN_FLIGHT.includes(e.status))
+  // A file that waits for an answer does not hold up the way on for the others.
+  const settled = entries.length > 0 && !entries.some(e => ['ready', 'uploading', 'sorting'].includes(e.status))
   const sortedEntries = entries.filter(e => e.status === 'sorted')
   const needYou = sortedEntries.reduce((t, e) => t + (e.outcome?.needYou ?? 0), 0)
-  const noModel = needYou > 0 && sortedEntries.some(e => e.result.ai_active === false)
-  const modelError = sortedEntries.map(e => e.result.llm_error).find(Boolean) ?? null
+  // What a switch of model left is told apart from what the model in use could not do.
+  const switched = sortedEntries.filter(e => earlierModel(e.result))
+  const others = sortedEntries.filter(e => !switched.includes(e))
+  const earlier = switched.find(e => e.outcome?.needYou > 0)?.result ?? null
+  const leftByOthers = others.reduce((t, e) => t + (e.outcome?.needYou ?? 0), 0)
+  const noModel = leftByOthers > 0 && others.some(e => e.result.ai_active === false)
+  const modelError = others.map(e => e.result.llm_error).find(Boolean) ?? null
   // Something the person has to hear before moving on keeps them here.
-  const quiet = settled && refused.length === 0 && !noModel && !modelError && entries.every(e =>
+  const quiet = settled && refused.length === 0 && !noModel && !modelError && !earlier && entries.every(e =>
     e.status === 'sorted' && !e.statement.warnings?.length && e.statement.balance_check?.balanced !== false)
-
-  // After a reload the queue is gone: the statement being categorised is all that is known.
-  const resumedStatement = useRef(null)
 
   // The month the statements belong to: the one holding most of what they brought.
   async function monthAdded() {
-    const reloaded = entries.length === 0 ? resumedStatement.current : null
-    if (reloaded && live.month) return live.month
+    // After a reload the statement being categorised is all that is known.
+    const reloaded = entries.length === 0 ? lastAtWork.current?.statement_id : null
+    if (reloaded && liveMonth) return liveMonth
     try {
       const ids = reloaded ? [reloaded] : statementIds
       const lists = await Promise.all(ids.map(id => api.get(`/transactions?statement_id=${id}&limit=1000`)))
@@ -339,7 +360,7 @@ export default function AddStatements() {
       replace: true,
       // Nothing is said to have been added where the files that brought it are not known.
       state: entries.length === 0 ? null : {
-        added: { batch, ...addReport(entries, refused), account: account ? { id: account.account_id, label: account.account_label } : null },
+        added: { batch, ...addReport(entries, refused), categorised: quiet, account: account ? { id: account.account_id, label: account.account_label } : null },
       },
     })
   }
@@ -348,23 +369,17 @@ export default function AddStatements() {
   const watched = useRef(false)
   if (working) watched.current = true
   useEffect(() => { if (quiet && watched.current) goToMonth() }, [quiet]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (resumed) { resumedStatement.current = resumed.statement_id; return }
-    if (resumedStatement.current && !job && entries.length === 0) goToMonth()
-  }, [resumed, job]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (landing) goToMonth() }, [landing]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const hasData = months.length > 0
   // Changes whenever a job says it has got further, so the rows are read again.
   const progress = resumed ? `${resumed.processed}` : entries.map(e => `${e.status}:${e.job?.processed ?? 0}`).join()
-  // Nothing has moved for a while: a model can be slow, and the screen should say so.
-  const [stalled, setStalled] = useState(false)
-  useEffect(() => {
-    setStalled(false)
-    if (!working) return undefined
-    const timer = setTimeout(() => setStalled(true), STILL_WORKING_MS)
-    return () => clearTimeout(timer)
-  }, [working, progress])
-  // One count, the job's own, everywhere on this screen.
+  // Categorising is watched from when it is known to take more than a moment until the files
+  // say how it went. Without a model it is over at once, and nothing comes and goes for it.
+  const underway = useRef(false)
+  underway.current = working && (underway.current || categorising !== null)
+  const watching = underway.current
+  // What the files brought, and once categorising is over, how much of it was reached.
   const found = resumed ? resumed.total : added.reduce((t, e) => t + (e.statement.rows_added ?? e.statement.transaction_count ?? 0), 0)
   const done = resumed ? resumed.processed : added.reduce((t, e) => t + (
     // A run that stopped has done what it had reached, not the whole file.
@@ -372,14 +387,13 @@ export default function AddStatements() {
   const step = statementIds.length === 0 && !resumed ? 0 : 1
   const title = step === 0
     ? 'Add your bank statement'
-    : working ? `Categorising${live.month ? ` ${monthName(live.month)}` : ''}` : 'Statement added'
+    : watching ? `Categorising${liveMonth ? ` ${monthName(liveMonth)}` : ''}` : 'Statement added'
   const notes = step === 0
     ? ['PDF, CSV or Excel, the whole month', 'Every transaction gets a category', 'Whenever you like']
-    : [found ? `${count(found, 'transaction')} found` : 'Added', found ? `${done} of ${found} done` : '', 'Whenever you like']
+    : [found ? `${count(found, 'transaction')} found` : 'Added', working ? (watching ? 'In progress' : '') : found ? `${done} of ${found} done` : '', 'Whenever you like']
   const empty = entries.length === 0 && !resumed
   const failed = entries.filter(e => e.status === 'failed')
   const retryable = failed.filter(e => e.retry)
-  const lockable = retryable.some(e => /\.pdf$/i.test(e.file.name))
 
   return (
     <Page>
@@ -411,11 +425,9 @@ export default function AddStatements() {
           </div>
         )}
 
-        {working && (statementIds.length > 0 || resumed) && (
-          <LiveCategorising statementIds={resumed ? [resumed.statement_id] : statementIds} progress={progress} onCounts={setLive} />
-        )}
-        {working && stalled && (
-          <p role="status" className="text-muted">Still working. A model can take a while over each transaction.</p>
+        {!empty && <CategorisingLine note="You can look around while this runs." hold={watching} />}
+        {watching && step === 1 && (
+          <LiveCategorising statementIds={resumed ? [resumed.statement_id] : statementIds} progress={progress} onMonth={setLiveMonth} />
         )}
 
         {entries.length > 0 && (
@@ -429,8 +441,9 @@ export default function AddStatements() {
                   accountNamed={namedAccounts.has(entry.statement?.account_id)}
                   onNameAccount={nameAccount}
                   onAnswer={answerEntry}
+                  onUnlock={askPassword}
                   rowRef={el => { if (el) rowRefs.current[entry.id] = el; else delete rowRefs.current[entry.id] }}
-                  onRemove={['failed', 'needs'].includes(entry.status) || (entry.status === 'ready' && entry.id !== waiting?.id)
+                  onRemove={['failed', 'needs', 'locked'].includes(entry.status) || (entry.status === 'ready' && entry.id !== waiting?.id)
                     ? () => removeEntry(entry.id)
                     : null}
                 />
@@ -440,25 +453,16 @@ export default function AddStatements() {
         )}
 
         {retryable.length > 0 && (
-          <div className="flex flex-wrap items-center gap-3">
-            {lockable && (
-              <div className="w-72 max-w-full">
-                <Input
-                  type="password"
-                  aria-label="Password (if a PDF is locked)"
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                  onKeyDown={e => { if (e.key === 'Enter') retry() }}
-                  placeholder="Password (if a PDF is locked)"
-                />
-              </div>
-            )}
-            <Button variant={added.length ? 'secondary' : 'primary'} onClick={retry}>Try again</Button>
-          </div>
+          <Button className="self-start" variant={added.length ? 'secondary' : 'primary'} onClick={retry}>Try again</Button>
         )}
 
         {settled && !quiet && added.length > 0 && (
           <div role="status" className="space-y-3">
+            {earlier && (
+              <p className="text-muted">
+                {earlierModel(earlier)}{earlier.model_changed === 'other' && ' Use Categorise again on Statements for the rest.'}
+              </p>
+            )}
             {modelError && (
               <p className="text-warning">
                 Your AI model stopped answering, so what it had not reached was left for you. Check it in{' '}
@@ -468,7 +472,7 @@ export default function AddStatements() {
             {noModel && (
               <p className="text-muted">
                 No model is connected, so only your rules and remembered payees were used.{' '}
-                {needYou === 1 ? '1 transaction is' : `${needYou} transactions are`} left for you to categorise. You can connect one in{' '}
+                {leftByOthers === 1 ? '1 transaction is' : `${leftByOthers} transactions are`} left for you to categorise. You can connect one in{' '}
                 <Link to="/settings/categorising" className={LINK}>Settings › Categorising</Link>.
               </p>
             )}
@@ -523,6 +527,9 @@ export default function AddStatements() {
           />
         </label>
 
+        {/* Said before a file goes in; what is said at the end speaks for itself. */}
+        {!hosted && !noModel && !modelError && !earlier && <ModelLine />}
+
         {empty && !hosted && !removable && (
           <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-1">
             <details className="min-w-0 text-muted">
@@ -531,7 +538,7 @@ export default function AddStatements() {
                 <li>Statements from any bank, when the PDF has a running-balance column. Not scans or photos.</li>
                 <li>Any date range, a mid-month download included. Transactions you already have are skipped, so statements can overlap.</li>
                 <li>Spreadsheets (CSV, XLSX, XLS) from any bank. A new layout asks what each column is, and the next file like it goes in by itself.</li>
-                <li>Password-protected PDFs: you are asked for the password if a file needs it.</li>
+                <li>Password-protected PDFs. You are asked for the password, which is never stored.</li>
               </ul>
             </details>
             {!hasData && <Button variant="ghost" className="max-sm:-ml-4" onClick={loadDemoData} loading={seeding}>Try it with sample data</Button>}

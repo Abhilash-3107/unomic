@@ -8,9 +8,10 @@ import IconButton from './IconButton.jsx'
  * ToastStack draws the toasts. State lives in ToastContext (useToast); this is the
  * part that is on the screen.
  *
- * toasts: [{ id, message, type: 'info' | 'success' | 'error', duration, action?: { label, onClick } }]
+ * toasts: [{ id, message, type: 'info' | 'success' | 'error', duration, action?: { label, onClick }, also? }]
+ * `also` is a second action, like the first, drawn before it.
  * onDismiss(id): called by the Dismiss button and when `duration` runs out.
- * onAction(toast): called by the action button.
+ * onAction(toast, action): called by an action button.
  *
  * Two live regions, always mounted: role="status" holds every toast but errors, and
  * role="alert" holds errors. They are never added or removed with a toast, because a
@@ -24,7 +25,7 @@ import IconButton from './IconButton.jsx'
 const ICON = { success: CheckCircle2, error: AlertCircle }
 
 function Toast({ toast, onDismiss, onAction }) {
-  const { id, message, type, duration, action } = toast
+  const { id, message, type, duration, action, also } = toast
   const [hover, setHover] = useState(false)
   const [focus, setFocus] = useState(false)
   const dismiss = useRef(onDismiss)
@@ -40,9 +41,9 @@ function Toast({ toast, onDismiss, onAction }) {
     if (!event.currentTarget.contains(event.relatedTarget)) cameFrom.current = event.relatedTarget
   }
 
-  function act(event) {
+  function act(event, chosen) {
     const held = event.currentTarget.closest('[data-toast]').contains(document.activeElement)
-    onAction(toast)
+    onAction(toast, chosen)
     if (!held) return
     const back = cameFrom.current?.isConnected ? cameFrom.current : document.querySelector('h1')
     if (back?.tagName === 'H1') back.setAttribute('tabindex', '-1')
@@ -64,19 +65,25 @@ function Toast({ toast, onDismiss, onAction }) {
       onMouseLeave={() => setHover(false)}
       onFocus={focused}
       onBlur={() => setFocus(false)}
-      className="pointer-events-auto flex max-w-[min(32rem,calc(100vw-2rem))] items-center gap-3 rounded-panel bg-ink py-2 pl-4 pr-2 text-sm text-ground shadow-toast animate-fade"
+      className={`pointer-events-auto flex items-center gap-3 rounded-panel bg-ink py-2 pl-4 pr-2 text-sm text-ground shadow-toast animate-fade ${also ? 'max-w-[min(48rem,calc(100vw-2rem))] max-sm:flex-wrap' : 'max-w-[min(32rem,calc(100vw-2rem))]'}`}
     >
       {Icon && <Icon size={16} aria-hidden="true" className="shrink-0" />}
-      <span id={messageId} className="min-w-0 break-words">{message}</span>
+      <span id={messageId} className={`min-w-0 break-words ${also ? 'max-sm:flex-1' : ''}`}>{message}</span>
       {action && (
-        <button
-          type="button"
-          onClick={act}
-          aria-describedby={messageId}
-          className="shrink-0 rounded-control px-1 font-medium underline underline-offset-4 focus-visible:outline-ground"
-        >
-          {action.label}
-        </button>
+        // Two get a line of their own under the message on a phone.
+        <span className={`flex shrink-0 items-center gap-3 ${also ? 'max-sm:order-last max-sm:w-full max-sm:gap-6 max-sm:pb-1 max-sm:pl-6' : ''}`}>
+          {[also, action].filter(Boolean).map(one => (
+            <button
+              key={one.label}
+              type="button"
+              onClick={event => act(event, one)}
+              aria-describedby={messageId}
+              className={`rounded-control px-1 font-medium underline underline-offset-4 focus-visible:outline-ground ${also ? 'max-sm:min-h-11' : ''}`}
+            >
+              {one.label}
+            </button>
+          ))}
+        </span>
       )}
       <IconButton icon={X} label="Dismiss notification" size="sm" variant="inverse" onClick={() => onDismiss(id)} />
     </div>

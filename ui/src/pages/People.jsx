@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router-dom'
-import { Plus, Trash2 } from 'lucide-react'
+import { flushSync } from 'react-dom'
+import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { count } from '../lib/plural.js'
 import { useToast } from '../contexts/ToastContext.jsx'
@@ -16,6 +17,8 @@ import {
 import { useMediaQuery } from '../lib/useMediaQuery.js'
 import { useLoad } from '../lib/useLoad.js'
 import { couldnt } from '../lib/errors.js'
+import { SEARCH_FROM } from '../lib/listSearch.js'
+import { personToken } from '../lib/who.js'
 import { shortName } from '../lib/text.js'
 
 // Curated relationship choices. Family ones (dad/mom/…) make this person's
@@ -43,48 +46,59 @@ function ViewSwitch() {
 // pressed; only the body below it changes. A view reports the subtitle it knows (a count).
 export default function People({ view = 'people' }) {
   const [subtitle, setSubtitle] = useState(null)
-  const [adding, setAdding] = useState(false)
+  // The view whose form is open, so one view's form never opens on the other.
+  const [adding, setAdding] = useState(null)
+  useEffect(() => setAdding(null), [view])
+  const addButton = useRef(null)
   const groups = view === 'groups'
+  const form = { addOpen: adding === view, onCloseAdd: () => setAdding(null), addButton }
   return (
     <Page>
       <PageHeader
         title="People"
         documentTitle={groups ? 'Groups' : 'People'}
         subtitle={subtitle}
-        actions={groups ? null : <Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>Add person</Button>}
+        actions={(
+          <Button ref={addButton} variant="primary" icon={Plus} onClick={() => setAdding(view)}>
+            {groups ? 'New group' : 'Add person'}
+          </Button>
+        )}
       />
       <ViewSwitch />
       {groups
-        ? <Groups onSubtitle={setSubtitle} />
-        : <PeopleList onSubtitle={setSubtitle} addOpen={adding} onCloseAdd={() => setAdding(false)} />}
+        ? <Groups onSubtitle={setSubtitle} {...form} />
+        : <PeopleList onSubtitle={setSubtitle} {...form} />}
     </Page>
   )
 }
 
-// What finds this person in statements. Saved on leaving the field or on Enter; Escape puts
-// the saved text back. Inside a dialog the dialog takes Escape first, so it asks through
-// `revertRef`, which answers whether there was something to put back.
-function MatchField({ person, onSave, revertRef }) {
-  const [draft, setDraft] = useState(person.upi ?? '')
-  useEffect(() => { setDraft(person.upi ?? '') }, [person.upi])
+// A line of text about a person. Saved on leaving the field or on Enter; Escape puts the saved
+// text back. Inside a dialog the dialog takes Escape first, so it asks through `reverts`, by
+// label, which answer whether there was something to put back.
+function SavedField({ label, hint, name, value, onSave, reverts, ...input }) {
+  const [draft, setDraft] = useState(value)
+  useEffect(() => { setDraft(value) }, [value])
   const cancelled = useRef(false)
+  const field = useRef(null)
   function commit() {
     if (cancelled.current) { cancelled.current = false; return }
-    if ((draft.trim() || null) !== (person.upi ?? null)) onSave(draft.trim() || null)
+    const text = draft.trim()
+    if (text === value) setDraft(value)
+    else onSave(text)
   }
-  const input = useRef(null)
   function revert(at) {
-    if (at !== input.current || draft === (person.upi ?? '')) return false
+    if (at !== field.current || draft === value) return false
     cancelled.current = true
-    setDraft(person.upi ?? '')
+    setDraft(value)
     at.blur()
     return true
   }
-  if (revertRef) revertRef.current = revert
+  reverts.current[label] = revert
   return (
-    <Field label="Statement match" hint="The text that finds them in your statements">
+    <Field label={label} hint={hint}>
       <Input
-        ref={input}
+        {...input}
+        ref={field}
         value={draft}
         onChange={e => setDraft(e.target.value)}
         onBlur={commit}
@@ -95,23 +109,84 @@ function MatchField({ person, onSave, revertRef }) {
             e.stopPropagation()
           }
         }}
-        aria-label={`Statement match for ${person.name}`}
-        placeholder="Name or payment ID as it appears"
+        aria-label={`${label} for ${name}`}
       />
     </Field>
   )
 }
 
+// What the app calls them, and nothing more: how they are found in a statement stays.
+function RenamePerson({ person, onSave, onClose, reverts }) {
+  const [draft, setDraft] = useState(person.name)
+  const [saving, setSaving] = useState(false)
+  const field = useRef(null)
+  useEffect(() => { field.current.focus(); field.current.select() }, [])
+  // The dialog takes Escape first and asks here (see SavedField).
+  useEffect(() => {
+    const asked = reverts.current
+    asked.rename = at => {
+      if (at !== field.current) return false
+      onClose()
+      return true
+    }
+    return () => { delete asked.rename }
+  })
+  async function save(event) {
+    event.preventDefault()
+    const name = draft.trim()
+    if (saving || !name) return
+    setSaving(true)
+    // Refused, the words stay to be changed.
+    if (name === person.name || await onSave(person, name)) onClose()
+    else setSaving(false)
+  }
+  return (
+    <form
+      aria-label={`Rename ${person.name}`}
+      onSubmit={save}
+      onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose() } }}
+    >
+      <Field label="Name" hint="What the app calls them. How we find them in your statements stays the same.">
+        <Input ref={field} value={draft} maxLength={80} autoComplete="off" onChange={e => setDraft(e.target.value)} />
+      </Field>
+      <div className="mt-2 flex gap-2">
+        <Button type="submit" variant="primary" size="sm" loading={saving} disabled={!draft.trim()}>Save</Button>
+        <Button variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
+      </div>
+    </form>
+  )
+}
+
 // One person: the balance and the groups it is made of, the all-time totals, and below them,
-// closed until asked for, how they are matched and what they are to you.
-function PersonDetail({ person, onPayments, onMatch, onRelationship, onDelete, onLeave, revertRef }) {
+// closed until asked for, what they are to you and how they are matched.
+function PersonDetail({ person, onPayments, onRemovePayee, onRename, onMatch, onRelationship, onDelete, onLeave, reverts }) {
   const [settings, setSettings] = useState(false)
+  const settingsButton = useRef(null)
+  const [renaming, setRenaming] = useState(false)
+  const renameButton = useRef(null)
+  function endRename() {
+    flushSync(() => setRenaming(false))
+    renameButton.current?.focus()
+  }
+  const [removing, setRemoving] = useState(null)
+  async function removePayee(payee) {
+    setRemoving(payee)
+    // Its button goes with it, and the keyboard would be nowhere.
+    if (await onRemovePayee(person, payee)) settingsButton.current?.focus()
+    setRemoving(null)
+  }
   const stats = person.stats ?? {}
   const parts = person.balance_by_group ?? []
   const matched = stats.matched ?? 0
   return (
     <div className="space-y-4">
-      <p className="text-lg"><Balance name={person.name} balance={person.balance} /></p>
+      {renaming && <RenamePerson person={person} onSave={onRename} onClose={endRename} reverts={reverts} />}
+      <div className="flex items-start justify-between gap-3">
+        <p className="min-w-0 text-lg"><Balance name={person.name} balance={person.balance} /></p>
+        {!person.tag_only && !renaming && (
+          <Button ref={renameButton} size="sm" variant="ghost" icon={Pencil} className="-mr-3" aria-label={`Rename ${person.name}`} onClick={() => setRenaming(true)}>Rename</Button>
+        )}
+      </div>
       {parts.length > 0 && (
         <section aria-label="What the balance is made of">
           <h3 className="text-sm font-medium text-ink">Made up of</h3>
@@ -139,12 +214,43 @@ function PersonDetail({ person, onPayments, onMatch, onRelationship, onDelete, o
             <Button onClick={() => onPayments(person)}>View {count(matched, 'transaction')}</Button>
           )}
           <div className="border-t border-rule pt-3">
-            <Button variant="ghost" className="-ml-3" aria-expanded={settings} onClick={() => setSettings(o => !o)}>
+            <Button ref={settingsButton} variant="ghost" className="-ml-3" aria-expanded={settings} onClick={() => setSettings(o => !o)}>
               Matching and relationship
             </Button>
             {settings && (
               <div className="mt-2 space-y-3">
-                <MatchField person={person} onSave={val => onMatch(person, val)} revertRef={revertRef} />
+                {person.payees?.length > 0 && (
+                  <div>
+                    <h3 className="text-sm font-medium text-ink">Known by</h3>
+                    <ul>
+                      {person.payees.map(payee => (
+                        <li key={payee} className="flex items-center justify-between gap-3">
+                          <span className="min-w-0 text-sm text-muted [overflow-wrap:anywhere]">{payee}</span>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="-mr-3"
+                            aria-label={`Remove ${payee} from ${person.name}`}
+                            loading={removing === payee}
+                            disabled={removing !== null && removing !== payee}
+                            onClick={() => removePayee(payee)}
+                          >
+                            Remove
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <SavedField
+                  label="Statement match"
+                  hint="The text that finds them in your statements"
+                  name={person.name}
+                  value={person.upi ?? ''}
+                  onSave={val => onMatch(person, val || null)}
+                  reverts={reverts}
+                  placeholder="Name or payment ID as it appears"
+                />
                 <Field label="Relationship">
                   <Select
                     value={person.relationship ?? ''}
@@ -183,7 +289,7 @@ function Total({ label, value }) {
   )
 }
 
-function PeopleList({ onSubtitle, addOpen, onCloseAdd }) {
+function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
   const toast = useToast()
   const say = useChangeMessage()
   const navigate = useNavigate()
@@ -201,16 +307,21 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd }) {
   // Every person is asked for once, so the totals do not follow the search box.
   const { data, error, reload, setData } = useLoad(useCallback(() => api.get('/people'), []))
   const people = data ?? []
-  const wanted = search.trim().toLowerCase()
+  const searchable = people.length >= SEARCH_FROM
+  const wanted = searchable ? search.trim().toLowerCase() : ''
+  // A search goes with its box, so a list that grows again is not found still filtered.
+  useEffect(() => { if (!searchable) setSearch('') }, [searchable])
   const shown = wanted
-    ? people.filter(p => [p.name, p.upi].some(v => v?.toLowerCase().includes(wanted)))
+    ? people.filter(p => [p.name, p.upi, ...(p.payees ?? [])].some(v => v?.toLowerCase().includes(wanted)))
     : people
   const person = shown.find(p => p.id === chosenId) ?? (wide ? shown[0] : null) ?? null
   const owed = people.filter(p => !isSettled(p.balance) && p.balance > 0).reduce((sum, p) => sum + p.balance, 0)
   const owing = people.filter(p => !isSettled(p.balance) && p.balance < 0).reduce((sum, p) => sum - p.balance, 0)
+  const somethingOwed = owed > 0 || owing > 0
   const total = data?.length
   useEffect(() => {
-    onSubtitle?.(total == null ? null : count(total, 'person', 'people'))
+    // An empty list says so itself.
+    onSubtitle?.(total ? count(total, 'person', 'people') : null)
   }, [total, onSubtitle])
   const setPeople = update => setData(prev => update(prev ?? []))
 
@@ -224,28 +335,29 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd }) {
       setNewName('')
       setNewUpi('')
       setNewRel('')
+      setSearch('')
       onCloseAdd()
       reload()
       say(`Added ${shortName(made?.name ?? newName.trim())}`, made?.change_id)
     } catch (e) {
       // Shown in the dialog beside the fields that caused it, e.g. a duplicate.
-      setCreateError(e.message)
+      setCreateError(e.status && e.status < 500 ? e.message : couldnt('add them', e))
     } finally {
       setCreating(false)
     }
   }
 
-  // Where focus goes once a deleted person has left the list, and the field Escape may revert.
+  // Where focus goes once a deleted person has left the list, and the fields Escape may revert.
   const focusAfterDelete = useRef(null)
   const searchRef = useRef(null)
-  const revertMatch = useRef(null)
+  const reverts = useRef({})
 
   useEffect(() => {
     const target = focusAfterDelete.current
     if (!target || people.some(p => p.id === target.gone)) return
     focusAfterDelete.current = null
     const next = [...document.querySelectorAll('[data-person]')].find(el => el.dataset.person === target.next)
-    ;(next ?? searchRef.current)?.focus()
+    ;(next ?? searchRef.current ?? addButton.current)?.focus()
   })
 
   // Escape in a field of the person's dialog leaves the field, putting back what was typed
@@ -253,7 +365,7 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd }) {
   function dismissPerson() {
     const at = document.activeElement
     if (at instanceof HTMLElement && at.matches('input, select') && at.closest('dialog')) {
-      if (!revertMatch.current?.(at)) at.blur()
+      if (!Object.values(reverts.current).some(revert => revert(at))) at.blur()
       return
     }
     setChosenId(null)
@@ -274,6 +386,34 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd }) {
       setChosenId(wide ? next ?? null : null)
     } catch (e) {
       toast(couldnt('delete', e), 'error')
+    }
+  }
+
+  // True once it is off them. Their totals change with it, so they are read again.
+  async function removePayee(p, payee) {
+    try {
+      const updated = await api.patch(`/people/${p.id}`, { remove_payee: payee })
+      say(`Removed ${shortName(payee)} from ${shortName(p.name)}`, updated.change_id)
+      reload()
+      return true
+    } catch (e) {
+      toast(couldnt('remove', e), 'error')
+      return false
+    }
+  }
+
+  // True once it is saved. The list is in the order of its names, so it is read again, with this person still chosen.
+  async function commitName(p, name) {
+    try {
+      const updated = await api.patch(`/people/${p.id}`, { name })
+      setChosenId(p.id)
+      setPeople(ps => ps.map(x => x.id === p.id ? { ...x, name: updated.name } : x))
+      reload()
+      say(`Renamed to ${shortName(updated.name)}`, updated.change_id)
+      return true
+    } catch (e) {
+      toast(e.status && e.status < 500 ? e.message : couldnt('save', e), 'error')
+      return false
     }
   }
 
@@ -302,19 +442,21 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd }) {
   // Click-through: filter the transaction list to this person's matched rows.
   // Carries the display name in navigation state so the chip reads as a name.
   function viewTransactions(p) {
-    if (!p.upi) {
+    if (!personToken(p)) {
       toast('Add a statement match first so we can find their transactions', 'info')
       return
     }
-    navigate(txnFilterPath({ person: p.upi }), { state: { personName: p.name } })
+    navigate(txnFilterPath({ person: personToken(p) }), { state: { personName: p.name } })
   }
 
   const detail = person && (
     <PersonDetail
       key={person.id}
-      revertRef={revertMatch}
+      reverts={reverts}
       person={person}
       onPayments={p => { setChosenId(null); viewTransactions(p) }}
+      onRemovePayee={removePayee}
+      onRename={commitName}
       onMatch={commitMatch}
       onRelationship={commitRelationship}
       onDelete={setDeleteTarget}
@@ -331,21 +473,28 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd }) {
     body = (
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,min(24rem,50%))]">
         <Card>
-          <div className="mb-4 flex flex-wrap gap-x-10 gap-y-3">
-            <Total label="You are owed" value={owed} />
-            <Total label="You owe" value={owing} />
-          </div>
-          <p className="mb-3 text-sm text-muted">Balances count the transactions you put in groups, all time.</p>
-          <SearchInput
-            ref={searchRef}
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            onClear={() => setSearch('')}
-            aria-label="Search people"
-            placeholder="Search people…"
-          />
+          {somethingOwed && (
+            <>
+              <div className="mb-4 flex flex-wrap gap-x-10 gap-y-3">
+                {owed > 0 && <Total label="You are owed" value={owed} />}
+                {owing > 0 && <Total label="You owe" value={owing} />}
+              </div>
+              <p className="mb-3 text-sm text-muted">Balances count the transactions you put in groups, all time.</p>
+            </>
+          )}
+          {searchable && (
+            <SearchInput
+              ref={searchRef}
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              onClear={() => setSearch('')}
+              aria-label="Search people"
+              placeholder="Search people…"
+              className="mb-2"
+            />
+          )}
           {shown.length === 0 && <p className="py-4 text-base text-muted">No one matches.</p>}
-          <ul aria-label="People" className="mt-2">
+          <ul aria-label="People">
             {shown.map(p => (
               <li key={p.id} className="border-b border-rule">
                 <button
@@ -389,7 +538,9 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd }) {
   }
 
   // Closed, the add dialog keeps what was typed and forgets the refusal.
+  // Not while it saves: the answer would then close, and empty, whatever form had been opened since.
   function closeAdd() {
+    if (creating) return
     setCreateError('')
     onCloseAdd()
   }
@@ -408,7 +559,7 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd }) {
         onClose={closeAdd}
         footer={(
           <>
-            <Button onClick={closeAdd}>Cancel</Button>
+            <Button onClick={closeAdd} disabled={creating}>Cancel</Button>
             <Button type="submit" form="add-person" variant="primary" icon={Plus} loading={creating} disabled={!newName.trim()}>
               {creating ? 'Adding…' : 'Add person'}
             </Button>

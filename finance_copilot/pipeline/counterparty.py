@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 
 from finance_copilot.config import settings
 from finance_copilot.db.queries.common import TEACHES_SQL
+from finance_copilot.db.queries.people import move_person_payee
 from finance_copilot.parsers.description import ParsedDescription, parse_description
 
 # Sources whose labels are trustworthy enough to seed a counterparty prior at full
@@ -155,9 +156,10 @@ def rekey_counterparty(conn: sqlite3.Connection, old_key: str, new_key: str) -> 
 
 def move_payee_name(conn: sqlite3.Connection, old_key: str, new_key: str) -> None:
     """A name the user gave a payee follows the payee to its new key; when the
-    new key already has one, that one stays. Caller commits."""
+    new key already has one, that one stays. So does who it is in People. Caller commits."""
     conn.execute("UPDATE OR IGNORE payee_names SET counterparty_key = ? WHERE counterparty_key = ?", (new_key, old_key))
     conn.execute("DELETE FROM payee_names WHERE counterparty_key = ?", (old_key,))
+    move_person_payee(conn, old_key, new_key)
 
 
 def _label_weight(source: str | None) -> float:

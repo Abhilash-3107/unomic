@@ -58,6 +58,7 @@ function serverEnv(dataDir, port, modelUrl, today) {
     PORT: String(port),
     HOST: '127.0.0.1',
     RELOAD: '0',
+    PYTHONFAULTHANDLER: '1', // a crash in native code prints where it was
     // A checkout reads its own .env, which would override the settings below.
     FC_IGNORE_DOTENV: '1',
     FC_DEMO_MODE: '0',
@@ -139,22 +140,28 @@ class ServerExited extends Error {
 }
 
 export function killTree(child) {
-  if (child.exitCode !== null) return Promise.resolve()
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
   return new Promise((resolve) => {
-    child.once('exit', resolve)
+    // Once it has ended, its number can belong to another program: nothing is sent to it then.
+    let force = null
+    child.once('exit', () => {
+      clearTimeout(force)
+      resolve()
+    })
     try {
       process.kill(-child.pid, 'SIGTERM')
     } catch {
       resolve()
       return
     }
-    setTimeout(() => {
+    force = setTimeout(() => {
       try {
         process.kill(-child.pid, 'SIGKILL')
       } catch {
         // already gone
       }
-    }, 3000).unref()
+    }, 3000)
+    force.unref()
   })
 }
 
@@ -178,6 +185,8 @@ export async function startServer(dataDir, modelUrl, { launch = serverCommand, t
     })
     child.stdout.on('data', (d) => chunks.push(String(d)))
     child.stderr.on('data', (d) => chunks.push(String(d)))
+    // Said in the log, so that an app that stops by itself during a test is told from a slow one.
+    child.once('exit', (code, signal) => chunks.push(`\n--- the app ended: ${signal ?? `code ${code}`} ---\n`))
     try {
       await waitUntilServing(child, url, port, log, timeoutMs)
       return { child, url, log, chunks }

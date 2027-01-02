@@ -13,9 +13,11 @@ from finance_copilot.db.queries.common import (
     effective_subcategory_sql,
     unsorted_sql,
     waiting_on_pair_sql,
+    waiting_reason_sql,
 )
 from finance_copilot.db.queries.embeddings import delete_embeddings
 from finance_copilot.db.queries.payee import payee_groups, payee_labels
+from finance_copilot.db.queries.people import ids_named_in_people
 from finance_copilot.db.queries.transfers import (
     move_pair_to_survivor,
     release_transfers,
@@ -401,6 +403,7 @@ def _filter_conditions(
     account_id: str | None = None,
     account_ids: list[str] | None = None,
     guess: bool = False,
+    ids: list[str] | None = None,
 ) -> tuple[list[str], list]:
     """The one WHERE clause for payments, over transactions `t` LEFT JOINed to annotations
     `a`: the list, its summary, the grouped totals and the actions all build it here, so a
@@ -414,6 +417,7 @@ def _filter_conditions(
     text            a substring of the note (the user's or the UPI note) or the printed line
     payee_keys      the grouping keys insights rows carry (payee.payee_groups)
     guess           only the best guesses waiting to be checked (annotations.guess_condition)
+    ids             these transactions
     person_token    a person's match text (db/queries/people.py)
     start, end      first and last day, both included, as ISO dates
     direction       "in" (credits) or "out" (debits)
@@ -428,6 +432,10 @@ def _filter_conditions(
 
     if unannotated:
         conditions.append("a.id IS NULL")
+
+    if ids is not None:
+        conditions.append("t.id IN (SELECT value FROM json_each(?))")
+        params.append(json.dumps(ids))
 
     if guess:
         is_guess, guess_params = _guess_sql(conn)
@@ -445,6 +453,9 @@ def _filter_conditions(
             "t.counterparty_key IN (SELECT counterparty_key FROM payee_names WHERE instr(fold(name), ?) > 0)",
         ]
         params += [fold(q)] * 6
+        if named := ids_named_in_people(conn, q):
+            clauses.append("t.id IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(named))
         # A numeric query also matches on amount (exact or, for a whole-rupee
         # query, the rupee part), so "1200" finds the ₹1,200 transaction.
         amount = _parse_amount_query(q)
@@ -522,9 +533,9 @@ def _filter_conditions(
         # counterparty_key), not a stored FK, so resolve to ids the same way the
         # People page and the pipeline do, then filter on them. An empty match
         # forces an empty result rather than matching everything.
-        from finance_copilot.db.queries.people import matched_transaction_ids
+        from finance_copilot.db.queries.people import ids_with_person
 
-        ids = matched_transaction_ids(conn, person_token)
+        ids = ids_with_person(conn, person_token)
         if ids:
             conditions.append("t.id IN (SELECT value FROM json_each(?))")
             params.append(json.dumps(list(ids)))
@@ -585,6 +596,7 @@ def list_transactions(
     such row also says `waiting_on_pair`: its category is a guess held back because
     the payment could be a move between the user's accounts (common.waiting_on_pair_sql),
     so the money figures file it under Uncategorized while `category` keeps the guess,
+    with `waiting_reason`, in words, when it waits for another reason than a pair,
     and `guess`: it is a best guess waiting to be checked (annotations.guess_condition).
     after/limit give keyset pagination: pass the last row's id to get the next
     page in (txn_date, id) order.
@@ -595,7 +607,7 @@ def list_transactions(
         is_guess, select_params = _guess_sql(conn)
         columns += f""", a.id AS annotation_id, a.merchant, a.category, a.subcategory,
                    a.tags, a.confidence, a.source, a.original_source, a.annotated_at,
-                   {waiting_on_pair_sql('a')} AS waiting_on_pair,
+                   {waiting_on_pair_sql('a')} AS waiting_on_pair, {waiting_reason_sql('a')} AS waiting_reason,
                    {is_guess} AS guess"""
     query = f"SELECT {columns} FROM transactions t LEFT JOIN annotations a ON a.transaction_id = t.id"
     conditions, params = _filter_conditions(conn, **filters)
@@ -634,18 +646,20 @@ def list_transactions(
 
 def get_transaction_row(conn: sqlite3.Connection, transaction_id: str) -> dict | None:
     """One payment in list_transactions' shape with its annotation, plus the reasoning trace."""
+    is_guess, params = _guess_sql(conn)
     row = conn.execute(
         f"""
         SELECT t.*, a.id AS annotation_id, a.merchant, a.category, a.subcategory,
                a.tags, a.confidence, a.source, a.annotated_at, a.reasoning,
-               {waiting_on_pair_sql('a')} AS waiting_on_pair
+               {waiting_on_pair_sql('a')} AS waiting_on_pair, {waiting_reason_sql('a')} AS waiting_reason,
+               {is_guess} AS guess
         FROM transactions t
         LEFT JOIN annotations a ON a.transaction_id = t.id
         WHERE t.id = ?
         """,
-        (transaction_id,),
+        (*params, transaction_id),
     ).fetchone()
-    return {**dict(row), "waiting_on_pair": bool(row["waiting_on_pair"])} if row else None
+    return {**dict(row), **{f: bool(row[f]) for f in ("waiting_on_pair", "guess")}} if row else None
 
 
 def summarize_transactions(conn: sqlite3.Connection, **filters) -> dict:

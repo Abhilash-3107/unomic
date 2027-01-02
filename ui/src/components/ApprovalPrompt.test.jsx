@@ -26,6 +26,7 @@ const refusal = (status, message) => Object.assign(new Error(message), { status 
 let served
 // A second passes between one look at the clock and the next, so each button has been seen.
 let clock = 0
+afterEach(() => { vi.useRealTimers() })
 beforeEach(() => {
   vi.restoreAllMocks()
   vi.clearAllMocks()
@@ -559,6 +560,8 @@ describe('Hide amounts', () => {
   ]
 
   it('writes every digit of a name and of free text as a dot, and says when that hides the difference', async () => {
+    // Dates of this year are written without it, whatever the year the tests run in.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-25T10:00:00Z') })
     localStorage.setItem('fc_privacy_hidden', '1')
     served = detail({ rows: [row('t1', 'Flat 45000', { facts })] })
     show()

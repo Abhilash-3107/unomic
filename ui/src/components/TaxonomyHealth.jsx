@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { GitMerge, ArrowRight, X } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { useToast } from '../contexts/ToastContext.jsx'
@@ -12,12 +12,20 @@ import { shortName } from '../lib/text.js'
 // thing, and transactions carrying a subcategory name that no longer exists.
 // Every fix is the user's call; GET /categories/tidy-up only suggests, a merge
 // takes a second click, and "Keep both" remembers a deliberate distinction.
-export default function TaxonomyHealth({ health, categories, onChanged }) {
+export default function TaxonomyHealth({ health, categories, onChanged, after }) {
   const toast = useToast()
   const say = useChangeMessage()
   const [busy, setBusy] = useState(null)
   const [targets, setTargets] = useState({})
   const [confirming, setConfirming] = useState(null)
+  // An answered suggestion takes its buttons with it: the one now in its place gets the
+  // focus, or `after` when none is left.
+  const list = useRef(null)
+  const [answered, setAnswered] = useState(null)
+  useEffect(() => {
+    if (!answered) return
+    ;(list.current?.querySelector(`[data-tidy="${answered.at}"]`) ?? after?.current)?.focus()
+  }, [answered, after])
 
   // A malformed payload (not the {duplicates, orphans} shape) reads as tidy.
   const duplicates = Array.isArray(health?.duplicates) ? health.duplicates : []
@@ -26,7 +34,7 @@ export default function TaxonomyHealth({ health, categories, onChanged }) {
 
   const pairKey = d => `${d.keep.id}|${d.merge.id}`
 
-  async function merge(d) {
+  async function merge(d, at) {
     if (confirming !== pairKey(d)) { setConfirming(pairKey(d)); return }
     setConfirming(null)
     setBusy(pairKey(d))
@@ -34,6 +42,7 @@ export default function TaxonomyHealth({ health, categories, onChanged }) {
       const { moved, change_id: change } = await api.post(`/categories/subcategories/${d.merge.id}/merge`, { target_id: d.keep.id })
       say(`Merged "${shortName(d.merge.name)}" into "${shortName(d.keep.name)}" - ${count(moved, 'transaction')} moved`, change, { type: 'info' })
       await onChanged()
+      setAnswered({ at })
     } catch (e) {
       toast(couldnt('merge', e), 'error')
     } finally {
@@ -41,12 +50,13 @@ export default function TaxonomyHealth({ health, categories, onChanged }) {
     }
   }
 
-  async function keepBoth(d) {
+  async function keepBoth(d, at) {
     setBusy(pairKey(d))
     try {
       const kept = await api.post('/categories/tidy-up/dismiss', { keep_id: d.keep.id, merge_id: d.merge.id })
       say(`Keeping "${shortName(d.merge.name)}" and "${shortName(d.keep.name)}" separate`, kept?.change_id, { type: 'info' })
       await onChanged()
+      setAnswered({ at })
     } catch (e) {
       toast(couldnt('save', e), 'error')
     } finally {
@@ -54,7 +64,7 @@ export default function TaxonomyHealth({ health, categories, onChanged }) {
     }
   }
 
-  async function mapOrphan(o) {
+  async function mapOrphan(o, at) {
     const key = `${o.category_id}|${o.subcategory}`
     const target = targets[key] ?? o.suggestion?.id
     if (!target) return
@@ -66,6 +76,7 @@ export default function TaxonomyHealth({ health, categories, onChanged }) {
       const into = categories.find(c => c.id === target)?.name
       say(`Moved ${count(moved, 'transaction')} to "${shortName(into)}"`, change, { type: 'info' })
       await onChanged()
+      setAnswered({ at })
     } catch (e) {
       toast(couldnt('move', e), 'error')
     } finally {
@@ -81,8 +92,8 @@ export default function TaxonomyHealth({ health, categories, onChanged }) {
           Splitting one kind of spending across two subcategories makes your totals harder to read.
         </p>
       </div>
-      <ul className="divide-y divide-rule border-t border-border">
-        {duplicates.map(d => (
+      <ul ref={list} className="divide-y divide-rule border-t border-border">
+        {duplicates.map((d, i) => (
           <li key={pairKey(d)} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 text-sm">
             <span className="min-w-56 flex-1 text-ink">
               <span className="text-muted">{d.category} › </span>
@@ -94,19 +105,21 @@ export default function TaxonomyHealth({ health, categories, onChanged }) {
               size="sm"
               variant={confirming === pairKey(d) ? 'danger' : 'secondary'}
               icon={GitMerge}
-              onClick={() => merge(d)}
+              data-tidy={i}
+              onClick={() => merge(d, i)}
               disabled={busy === pairKey(d)}
             >
               {confirming === pairKey(d)
                 ? `Move ${count(d.merge.uses, 'transaction')} and delete "${d.merge.name}"?`
                 : `Merge into "${d.keep.name}"`}
             </Button>
-            <Button size="sm" variant="ghost" icon={X} onClick={() => keepBoth(d)} disabled={busy === pairKey(d)}>
+            <Button size="sm" variant="ghost" icon={X} onClick={() => keepBoth(d, i)} disabled={busy === pairKey(d)}>
               Keep both
             </Button>
           </li>
         ))}
-        {orphans.map(o => {
+        {orphans.map((o, j) => {
+          const at = duplicates.length + j
           const key = `${o.category_id}|${o.subcategory}`
           const options = categories.filter(c => c.parent_id === o.category_id)
           const value = targets[key] ?? o.suggestion?.id ?? ''
@@ -120,6 +133,7 @@ export default function TaxonomyHealth({ health, categories, onChanged }) {
                 <ArrowRight size={16} aria-hidden="true" className="text-muted" />
                 <div className="w-44">
                   <Select
+                    data-tidy={at}
                     aria-label={`Move "${o.subcategory}" to`}
                     value={value}
                     onChange={e => setTargets(t => ({ ...t, [key]: e.target.value }))}
@@ -128,7 +142,7 @@ export default function TaxonomyHealth({ health, categories, onChanged }) {
                     {options.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                   </Select>
                 </div>
-                <Button size="sm" onClick={() => mapOrphan(o)} disabled={!value || busy === key}>
+                <Button size="sm" onClick={() => mapOrphan(o, at)} disabled={!value || busy === key}>
                   Move
                 </Button>
               </div>

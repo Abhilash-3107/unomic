@@ -23,7 +23,8 @@
     "backup",
     "restore",
     "export",
-    "delete"
+    "delete",
+    "your name"
   ],
   "/settings/appearance": [
     "theme",

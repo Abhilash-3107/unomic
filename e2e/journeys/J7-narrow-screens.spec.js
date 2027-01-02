@@ -4,7 +4,7 @@
 // others (the checkbox, the search box, the menu) are where a person expects them.
 // The checks hold at every width, so they run in every project.
 import { test, expect } from '../fixtures.js'
-import { fewWaiting, goTo, open, openEveryTotal, openMore, sectionOf } from '../lib/ui.js'
+import { fewWaiting, goTo, lendToSomeone, open, openEveryTotal, openMore, openSettingsView, sectionOf, waitForRows } from '../lib/ui.js'
 import { loadLongLedger } from '../lib/longLedger.js'
 import { readyChat } from '../lib/chat.js'
 
@@ -30,6 +30,64 @@ test.describe('J7 narrow screens', () => {
     await expect.poll(() => page.getByRole('main').evaluate((el) => el.scrollWidth - el.clientWidth), 'main scrolls sideways by').toBe(0)
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 'the page scrolls sideways by').toBe(0)
   }
+
+  test('Back from a category of This month is at the place it was pressed', async ({ page }) => {
+    await open(page, '/month/2026-10')
+    const spent = page.getByRole('region', { name: 'Spent' }).locator('[data-row="category"]')
+    await expect(spent.first()).toBeVisible()
+    const row = spent.nth(3)
+    const main = page.getByRole('main')
+    await row.evaluate((el) => el.scrollIntoView({ block: 'start' }))
+    const at = await main.evaluate((el) => el.scrollTop)
+    if (page.viewportSize().width < 500) expect(at).toBeGreaterThan(50)
+    await row.getByRole('link').click()
+    await waitForRows(page)
+    await page.goBack()
+    await expect(row).toBeVisible()
+    await expect.poll(() => main.evaluate((el) => el.scrollTop)).toBe(at)
+    // The menu opens it at the top.
+    await goTo(page, 'Transactions')
+    await goTo(page, 'This month')
+    await expect(spent.first()).toBeVisible()
+    expect(await main.evaluate((el) => el.scrollTop)).toBe(0)
+  })
+
+  test('a list read again does not move what the person is looking at', async ({ page, app }) => {
+    await open(page, '/transactions?month=all&category=Food%20%26%20Dining')
+    await waitForRows(page)
+    // What the browser does by itself in some engines must not be what holds it.
+    await page.addStyleTag({ content: 'main { overflow-anchor: none }' })
+    const rows = page.locator('[data-txn-id]')
+    const ids = await rows.evaluateAll((els) => els.map((el) => el.dataset.txnId))
+    expect(ids.length).toBeGreaterThan(20)
+    const one = (id) => page.locator(`[data-txn-id="${id}"]`)
+    const top = async (id) => Math.round((await one(id).boundingBox()).y)
+    const give = (some, category) => app.api.post('/annotations/bulk-category', { transaction_ids: some, category, subcategory: null })
+    const comeBack = () => page.evaluate(() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')) })
+
+    // Far down, rows above leave and come back.
+    await one(ids.at(-3)).evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    const deep = await top(ids.at(-3))
+    await give(ids.slice(0, 4), 'Shopping')
+    await comeBack()
+    await expect(one(ids[0])).toHaveCount(0)
+    expect(Math.abs(await top(ids.at(-3)) - deep), 'moved by').toBeLessThanOrEqual(1)
+    await give(ids.slice(0, 4), 'Food & Dining')
+    await comeBack()
+    await expect(one(ids[0])).toHaveCount(1)
+    expect(Math.abs(await top(ids.at(-3)) - deep), 'moved by').toBeLessThanOrEqual(1)
+
+    // At the top there is nothing to scroll: those above the pointer stay until it is off the list.
+    await page.getByRole('main').evaluate((el) => { el.scrollTop = 0 })
+    await one(ids[3]).hover()
+    const near = await top(ids[3])
+    await give([ids[0], ids[1]], 'Shopping')
+    await comeBack()
+    await expect(page.getByRole('row').filter({ has: one(ids[0]) })).toContainText('Shopping')
+    expect(await top(ids[3])).toBe(near)
+    await page.getByRole('searchbox', { name: 'Search transactions' }).hover()
+    await expect(one(ids[0])).toHaveCount(0)
+  })
 
   // Every route a bookmark or an older version may hold still arrives, with its query.
   for (const [from, to] of [
@@ -60,6 +118,14 @@ test.describe('J7 narrow screens', () => {
           await expect(view).toHaveAttribute('aria-current', 'page')
           await noSidewaysScroll(page)
         }
+        // What is closed at first fits too: a category's list, and the two rule forms.
+        await list.getByRole('link', { name: 'Categories', exact: true }).click()
+        await page.getByRole('button', { name: /^Food & Dining \d+ subcategories/ }).click()
+        await noSidewaysScroll(page)
+        await list.getByRole('link', { name: 'Payees and rules', exact: true }).click()
+        await page.getByRole('button', { name: 'Add rule', exact: true }).click()
+        await page.getByRole('button', { name: 'Add small payment rule' }).click()
+        await noSidewaysScroll(page)
       }
       if (name === 'Groups') {
         await page.getByRole('button', { name: /^Expand/ }).first().click()
@@ -146,6 +212,12 @@ test.describe('J7 narrow screens', () => {
       const details = page.locator('details').filter({ has: page.getByText(part, { exact: true }) })
       await details.getByText(part, { exact: true }).click()
       await expectAmounts(details.locator('ul > li'), part)
+    }
+    // The two long lists show their first rows; every row is checked once they are opened.
+    for (const list of ['Categories', 'Repeats every month']) {
+      const card = page.getByRole('region', { name: list })
+      await card.getByRole('button', { name: /^Show all \d+$/ }).click()
+      await expect(card.getByRole('button', { name: 'Show fewer' })).toBeVisible()
     }
     for (const list of ['Categories', 'Repeats every month', 'Where you go most']) {
       await expectAmounts(page.getByRole('region', { name: list }).locator('ul > li'), list)
@@ -257,8 +329,13 @@ test.describe('J7 narrow screens', () => {
     await expectAmounts(page.getByRole('main').locator('ul > li').filter({ has: page.getByRole('button', { name: /^Remove .* from group$/ }) }), 'the payments in a group')
   })
 
-  test('People shows the totals, and what each person sent and received', async ({ page }) => {
+  test('People shows the totals once something is owed, and what each person sent and received', async ({ page, app }) => {
     await open(page, '/people')
+    await expect(page.getByRole('list', { name: 'People' }).getByRole('listitem').first()).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'You are owed' })).toHaveCount(0)
+    await expect(page.getByRole('searchbox')).toHaveCount(0)
+    await lendToSomeone(app)
+    await page.reload()
     await expect(page.getByRole('heading', { name: 'You are owed' })).toBeVisible()
     const people = page.getByRole('list', { name: 'People' }).getByRole('listitem')
     await expect(people.first()).toBeVisible()
@@ -300,9 +377,11 @@ test.describe('J7 narrow screens', () => {
     expect(search.x + search.width, 'the search box ends inside the window').toBeLessThanOrEqual(width)
     // Wide enough to read what is typed into it.
     expect(search.width).toBeGreaterThanOrEqual(Math.min(160, width / 2))
-    // Whatever opens the filters is not pushed out of the window either.
-    const refresh = await page.getByRole('button', { name: 'Refresh' }).boundingBox()
-    expect(refresh.x + refresh.width, 'the refresh button ends inside the window').toBeLessThanOrEqual(width)
+    // What opens the filters is not pushed out of the window either.
+    const filter = await page.getByRole('button', { name: /^Filter(,|$)/ }).boundingBox()
+    expect(filter.x + filter.width, 'the filter button ends inside the window').toBeLessThanOrEqual(width)
+    // The list reads itself again, so there is no button for it.
+    await expect(page.getByRole('button', { name: 'Refresh' })).toHaveCount(0)
     await noSidewaysScroll(page)
   })
 
@@ -437,6 +516,14 @@ test.describe('J7 narrow screens', () => {
     await expect(more).toHaveAttribute('aria-current', 'true')
   })
 
+  test('the list of keyboard shortcuts is offered where there is a keyboard, not on a touch screen', async ({ page, hasTouch }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await open(page, '/month')
+    const sheet = await openMore(page)
+    await expect(sheet.getByRole('button', { name: 'Search' })).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Keyboard shortcuts' })).toHaveCount(hasTouch ? 0 : 1)
+  })
+
   // Instrument Sans has no rupee or won. The signs come from the app's own font, never the system's.
   test('currency signs are drawn by a font the app ships, and no file is fetched for nothing', async ({ page }) => {
     const fonts = []
@@ -503,9 +590,13 @@ test.describe('J7 narrow screens', () => {
 
   test('the menu leads to every screen, and This month stays current on Check', async ({ page }) => {
     await open(page, '/month')
-    for (const [name, url] of [['Transactions', 'transactions'], ['Statements', 'statements'], ['Money Map', 'money-map'], ['People', 'people'], ['Settings', 'settings'], ['This month', 'month']]) {
+    for (const [name, url] of [['Transactions', 'transactions'], ['Ask Solon', 'ask'], ['Statements', 'statements'], ['Money Map', 'money-map'], ['People', 'people'], ['Settings', 'settings'], ['This month', 'month']]) {
       await goTo(page, name)
-      await expect(page).toHaveURL(new RegExp(`#/${url}`))
+      // On a wide window Solon opens beside the page one is on.
+      if (name === 'Ask Solon' && page.viewportSize().width >= 800) {
+        await expect(page.getByRole('complementary', { name })).toBeVisible()
+        await expect(page).toHaveURL(/#\/transactions/)
+      } else await expect(page).toHaveURL(new RegExp(`#/${url}`))
     }
     await open(page, '/check')
     await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'This month' })).toHaveAttribute('aria-current', 'true')
@@ -522,7 +613,8 @@ test.describe('J7 narrow screens, while categorising runs', () => {
       await page.route('**/api/annotations/jobs?active=1', (route) => route.fulfill({ json: [job] }))
       await page.route('**/api/annotations/jobs/job-1', (route) => route.fulfill({ json: job }))
       await page.setViewportSize({ width, height: 780 })
-      await open(page, '/check')
+      // This month and Check say it in their own large line; every other page has this one.
+      await openSettingsView(page, 'Categorising')
 
       const line = page.getByRole('link', { name: /Categorising your transactions/ })
       const box = async (locator) => {
@@ -535,7 +627,8 @@ test.describe('J7 narrow screens, while categorising runs', () => {
       expect(Math.abs(at.bottom - bar.top), 'directly above the bar').toBeLessThanOrEqual(1)
       expect(main.bottom, 'the page ends where the line begins').toBeLessThanOrEqual(at.top + 1)
 
-      await page.getByRole('button', { name: 'Yes', exact: true }).first().click()
+      await page.getByRole('button', { name: 'Advanced' }).click()
+      await page.getByRole('switch', { name: 'Developer mode' }).click()
       const toast = page.getByRole('button', { name: 'Dismiss notification' }).first().locator('..')
       await expect(toast).toBeVisible()
       await expect.poll(async () => (await box(toast)).bottom, 'a toast sits above the line').toBeLessThanOrEqual(at.top)
@@ -631,6 +724,9 @@ test.describe('J7 narrow screens, a year on Money Map', () => {
         await open(page, route)
         const categories = page.getByRole('region', { name: 'Categories' })
         await expect(categories.getByRole('button', { name: /^Food & Dining/ })).toBeVisible()
+        // Every row is looked at, so a list that shows only its first rows is opened.
+        const more = page.getByRole('main').getByRole('button', { name: /^Show all \d+$/ })
+        while (await more.count()) await more.first().click()
         for (const name of ['Housing', 'Food & Dining', 'Bills & Utilities', 'Entertainment', 'Transport', 'Shopping']) {
           const text = categories.getByText(name, { exact: true })
           const box = await text.evaluate((el) => ({ shown: el.clientWidth, needed: el.scrollWidth }))

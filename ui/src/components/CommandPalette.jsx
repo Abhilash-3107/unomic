@@ -10,13 +10,13 @@ import { api } from '../lib/api.js'
 import Amount from './Amount.jsx'
 import { txnFilterPath } from '../lib/txnLink.js'
 import { useLedger } from '../contexts/LedgerContext.jsx'
-import { useChat } from '../contexts/ChatContext.jsx'
 import { useOpenAsk } from '../lib/useOpenAsk.js'
 import { topDialog, useDialog } from '../lib/useDialog.js'
 import { ALL_TIME } from '../contexts/PeriodContext.jsx'
 import { OPEN_PALETTE_EVENT, PALETTE_KEY } from '../lib/shortcuts.js'
 import { Kbd } from './ui'
 import oldNames from '../lib/oldNames.json'
+import { personToken } from '../lib/who.js'
 import { SETTINGS_VIEWS } from '../lib/legacyRoutes.jsx'
 
 // Static destinations, searchable by label and by the names they had before (lib/oldNames.json:
@@ -31,7 +31,8 @@ const PAGES = [
   { to: '/people', icon: Users, label: 'People' },
   { to: '/people/groups', icon: Layers, label: 'Groups' },
   { to: '/settings', icon: SettingsIcon, label: 'Settings' },
-  ...SETTINGS_VIEWS.map(v => ({ to: `/settings/${v.id}`, icon: SettingsIcon, label: `Settings - ${v.label}` })),
+  // Listed once something typed matches them, so the untyped list stays short.
+  ...SETTINGS_VIEWS.map(v => ({ to: `/settings/${v.id}`, icon: SettingsIcon, label: `Settings - ${v.label}`, whenTyped: true })),
 ]
 
 // Transactions fetched per search. A few are listed; the rest only show that a payee repeats.
@@ -98,7 +99,7 @@ function Palette({ onClose }) {
   // Taken once, before this palette registers itself as the top dialog.
   const [host] = useState(topDialog)
   // Not over a dialog: the panel would open behind it.
-  const canAsk = useChat().offered && !host
+  const canAsk = !host
   const openAsk = useOpenAsk()
 
   // Debounced fetch across payments, people and groups.
@@ -132,7 +133,7 @@ function Palette({ onClose }) {
     const term = query.trim().toLowerCase()
     const pageMatches = (term
       ? PAGES.filter(p => [p.label, ...(oldNames[p.to] ?? [])].some(w => w.toLowerCase().includes(term)))
-      : PAGES
+      : PAGES.filter(p => !p.whenTyped)
     ).map(p => ({ kind: 'page', key: `page:${p.to}`, icon: p.icon, label: p.label, run: () => navigate(p.to) }))
 
     const payeeMatches = payeeSummaries(txns).map(e => ({
@@ -165,9 +166,9 @@ function Palette({ onClose }) {
       key: `person:${p.id}`,
       icon: Users,
       label: p.name,
-      meta: p.upi ? 'person' : 'person · no match set',
-      run: () => p.upi
-        ? navigate(txnFilterPath({ person: p.upi, month: ALL_TIME }), { state: { personName: p.name } })
+      meta: personToken(p) ? 'person' : 'person · no match set',
+      run: () => personToken(p)
+        ? navigate(txnFilterPath({ person: personToken(p), month: ALL_TIME }), { state: { personName: p.name } })
         : navigate('/people'),
     }))
 

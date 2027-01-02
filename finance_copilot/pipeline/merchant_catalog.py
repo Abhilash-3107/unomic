@@ -112,6 +112,14 @@ MERCHANT_RULES: list[MerchantRule] = [
 
     # --- Bills & Utilities ---
     MerchantRule(["jio", "reliance jio"], "Bills & Utilities", "Mobile Recharge", "Jio", ["telecom"]),
+    MerchantRule(["openai", "chatgpt"], "Bills & Utilities", "Software & Subscriptions", "OpenAI", ["subscription"]),
+    MerchantRule(["anthropic", "claude.ai", "claude ai"], "Bills & Utilities", "Software & Subscriptions", "Anthropic", ["subscription"]),
+    MerchantRule(["github"], "Bills & Utilities", "Software & Subscriptions", "GitHub", ["subscription"]),
+    MerchantRule(["figma"], "Bills & Utilities", "Software & Subscriptions", "Figma", ["subscription"]),
+    MerchantRule(["canva"], "Bills & Utilities", "Software & Subscriptions", "Canva", ["subscription"]),
+    MerchantRule(["notion labs"], "Bills & Utilities", "Software & Subscriptions", "Notion", ["subscription"]),
+    MerchantRule(["midjourney"], "Bills & Utilities", "Software & Subscriptions", "Midjourney", ["subscription"]),
+    MerchantRule(["adobe"], "Bills & Utilities", "Software & Subscriptions", "Adobe", ["subscription"]),
     MerchantRule(["airtel"], "Bills & Utilities", "Mobile Recharge", "Airtel", ["telecom"]),
     # "vi" alone is too false-positive-prone (matches the standalone word in
     # names/notes even with word boundaries), so require telecom context.

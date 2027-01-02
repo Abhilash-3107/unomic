@@ -170,6 +170,32 @@ def test_what_a_file_holds_is_never_repeated(empty, folder):
     assert "SECRET" not in told.value.message and "SECRET" not in json.dumps(outcome(empty, answer))
 
 
+def test_a_statement_added_before_the_choice_waits_for_it_and_says_so(empty, folder, monkeypatch):
+    monkeypatch.delenv("LLM_PROVIDER")
+    empty.execute("DELETE FROM app_settings WHERE key = 'llm_provider'")
+    empty.commit()
+    answer = ask(empty, "add_statement", {"path": str(statement_file(folder, "sample_statement.pdf", "october.pdf"))})
+    said = outcome(empty, answer)["consequence"]
+    assert "categorised once you choose which AI to use" in said
+    assert "sent to" not in said
+    approve(empty, answer)
+    assert empty.execute("SELECT COUNT(*) FROM annotations").fetchone()[0] == 0
+    with pytest.raises(ActionError, match="until you choose which AI"):
+        ask(empty, "start_sorting", {"month": "2026-10"})
+    # The choice itself can be asked for too, and no AI is a choice.
+    chosen = ask(empty, "set_model", {"llm_provider": "none"})
+    assert "llm_provider" not in {r[0] for r in empty.execute("SELECT key FROM app_settings")}
+    approve(empty, chosen)
+    assert dict(empty.execute("SELECT key, value FROM app_settings").fetchall())["llm_provider"] == "none"
+
+
+def test_turning_the_model_off_says_matching_goes_with_it(conn):
+    set_llm_config(conn, {"llm_provider": "ollama", "embedding_provider": "local"})
+    conn.commit()
+    answer = ask(conn, "set_model", {"llm_provider": "none"})
+    assert "Matching with past transactions is turned off with it." in outcome(conn, answer)["consequence"]
+
+
 def test_sample_data_refuses_a_file(conn, folder):
     with pytest.raises(ActionError, match="sample data"):
         ask(conn, "add_statement", {"path": str(statement_file(folder))})
@@ -687,11 +713,13 @@ def test_a_restore_says_when_it_removed_the_key(conn):
 @pytest.mark.parametrize("address, removed", [
     ("https://old.example.net/v1", True), ("https://api.example.com/v2", False),
 ])
-def test_both_ways_to_restore_in_the_app_say_so(conn, address, removed):
+def test_both_ways_to_restore_in_the_app_say_so(conn, address, removed, monkeypatch):
     from fastapi.testclient import TestClient
 
     from finance_copilot.main import app
 
+    # Matching is made ready after a restore, and the next one would have to wait for that.
+    monkeypatch.setattr("finance_copilot.api.routes.embeddings.refresh_stale_embeddings_in_background", lambda: None)
     client = TestClient(app, base_url="http://127.0.0.1", headers={"Origin": "http://127.0.0.1"})
     with_key(conn, address)
     point = saved(conn)
@@ -745,9 +773,11 @@ def test_the_key_leaves_memory_before_the_address_changes(conn, order):
     assert order[0] == "llm_api_key" and settings.llm_api_key == ""
 
 
-def test_the_key_is_reset_first_after_a_restore_and_a_delete(conn, order):
+def test_the_key_is_reset_first_after_a_restore_and_a_delete(conn, order, monkeypatch):
     from finance_copilot.db.lifecycle import reconcile_database
 
+    # A restore refreshes matching in the background, and nothing is deleted while that runs.
+    monkeypatch.setattr("finance_copilot.api.routes.embeddings.refresh_stale_embeddings_in_background", lambda: None)
     with_key(conn)
     order.clear()
     reconcile_database(conn, after_restore=True)

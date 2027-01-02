@@ -4,19 +4,20 @@ Resolution order, first that exists wins:
 
   1. the payment's own name         transactions.display_name (the user)
   2. the payee's name               payee_names, by counterparty_key (the user)
-  3. the annotation's merchant      what sorting set on this payment
-  4. the payee's merchant           the most common merchant among the payee's
+  3. the person's name              people, when the payee is surely one of them (the user)
+  4. the annotation's merchant      what sorting set on this payment
+  5. the payee's merchant           the most common merchant among the payee's
                                     sorted payments, so a payment sorted by a
                                     rule (no merchant) reads like its siblings
-  5. the payee as the bank printed  parsed out of the line, as printed
-  6. the printed line itself        when nothing could be parsed, without the
+  6. the payee as the bank printed  parsed out of the line, as printed
+  7. the printed line itself        when nothing could be parsed, without the
                                     channel word the row already shows
 
 A name is a label. Renaming never changes raw_description, counterparty_key,
 categories, learned rules or matching, and insights group by key, so a rename
 changes what a row is called and nothing else.
 
-Levels 2, 4 and 5 are the payee's name, without any one payment's: payee_labels
+Levels 2, 3, 5 and 6 are the payee's name, without any one payment's: payee_labels
 is the one place they are worked out, for the Ledger (payee_all) and insights
 alike, so the same payee is never called two things.
 
@@ -39,12 +40,14 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from finance_copilot.config import settings
+from finance_copilot.db.queries.people import key_in_people, name_in_people, names_by_payee
 from finance_copilot.parsers.description import (
     SHAPE_UNRECOGNIZED,
     channel_of,
     parse_description,
     without_channel,
 )
+from finance_copilot.parsers.line import BETWEEN_WORDS, CASH_OR_CHEQUE, DATES, names_someone
 
 # Long enough for any real name, short enough that a paste of a whole bank
 # line is a mistake the form can refuse.
@@ -62,7 +65,7 @@ def _clean(value: str | None) -> str | None:
 
 
 def printed_payee(raw_description: str | None) -> str:
-    """Levels 5 and 6: the payee parsed out of the line as the bank printed it
+    """Levels 6 and 7: the payee parsed out of the line as the bank printed it
     (a UPI handle in lower case), else the line itself without its channel.
 
     Any UPI line uses its parsed payee, with or without a reference, because
@@ -82,7 +85,7 @@ def _chunks(items: list, size: int = 500):
 
 def payee_labels(conn: sqlite3.Connection, keys: list[str] | None = None) -> dict[str, str]:
     """What every payment to a payee is called, by counterparty_key: the name
-    the user gave it, else its most common merchant (ties to the first in
+    the user gave it, else the name of the person it is in People, else its most common merchant (ties to the first in
     alphabetical order, so it never flips between loads), else the payee as
     the bank printed it on its latest payment. `keys` limits the work to the
     payees a page shows; None means all of them.
@@ -111,8 +114,9 @@ def payee_labels(conn: sqlite3.Connection, keys: list[str] | None = None) -> dic
         ):
             if r[0] not in labels:
                 labels[r[0]] = printed_payee(r[1])
-    # The user's own name for the payee outranks everything computed.
-    return {key: names.get(key, label) for key, label in labels.items()}
+    # The user's own names outrank everything computed.
+    people = names_by_payee(conn)
+    return {key: names.get(key) or key_in_people(people, key) or label for key, label in labels.items()}
 
 
 _QUALIFIER = re.compile(r"^[A-Z0-9 .&@'-]+$")
@@ -162,54 +166,25 @@ def _merchants_of(conn: sqlite3.Connection, transaction_ids: list[str]) -> dict[
     return merchants
 
 
-# Words a bank prints about the way of paying. A line, or a merchant, made of nothing else
-# names nobody, so it groups nothing.
-_WAY_OF_PAYING = frozenset("""
-    ACCOUNT AC ACH ATM AUTO AUTOPAY BACS BANK BANKING BILL BY CARD CASH CHECK CHECKING CHEQUE CHQ CLEARING
-    CONTACTLESS CR CREDIT CURRENT DD DEBIT DEPOSIT DIRECT DR ECOM ECS FASTER FROM IB IMPS INSTANT INTERNAL
-    INWARD MANDATE MASTERCARD MERCHANT MOBILE NA NACH NEFT NETBANKING NONE NULL OF ON ONLINE ORDER OUTWARD OWN
-    PAID PAY PAYMENT PERSON POS PURCHASE RECEIVED RECURRING REF REFERENCE RTGS SALE SAVINGS SELF SENT SEPA
-    STANDING THE TO TRANSACTION TRANSFER TRF TFR TXN UNKNOWN UPI VIA VISA WIRE WITHDRAWAL XFER
-    INDIVIDUAL N/A
-""".split())
-# Cash and cheques have no payee to group by, wherever the machine or the branch is.
-_CASH_OR_CHEQUE = re.compile(
-    r"(?<![A-Z])(ATM|ATW|NWD|CASHPOINT|CASH[ -]?(WITHDRAWAL|WDL|WD|DEPOSIT)|GELDAUTOMAT|BARGELD[A-Z]*|"
-    r"RETRAIT|CAJERO|CHEQUE|CHQ|CHECK\s*#?\s*\d+)(?![A-Z])", re.IGNORECASE)
-_MONTH = (r"(?:JAN(?:UARY)?|FEB(?:RUARY)?|MAR(?:CH)?|APR(?:IL)?|MAY|JUNE?|JULY?|AUG(?:UST)?|SEP(?:T(?:EMBER)?)?|"
-          r"OCT(?:OBER)?|NOV(?:EMBER)?|DEC(?:EMBER)?)")
-_DATES = re.compile(
-    r"\b\d{1,4}[./-]\d{1,2}[./-]\d{1,4}\b|\b\d{1,2}/\d{1,2}\b|\b\d{1,2}:\d{2}(?::\d{2})?\b|"
-    rf"\b\d{{1,2}}[ -]?{_MONTH}(?:[ -]?\d{{2,4}})?\b|\b{_MONTH}[ -]?\d{{1,4}}\b", re.IGNORECASE)
-_BETWEEN_WORDS = re.compile(r"[\s/|\\,;:#*_()\[\]-]+")
-
-
-def _names_someone(words: list[str]) -> bool:
-    return any(
-        len(word) > 1 and any(c.isalpha() for c in word) and word.upper().strip(".") not in _WAY_OF_PAYING
-        for word in words
-    )
-
-
 @lru_cache(maxsize=100_000)
 def _printed_line(raw_description: str | None) -> tuple[bool, str | None]:
     """(whether the line is cash or a cheque, the printed payee without what changes from
     one payment to the next: dates, and every word with three or more digits in it, which
     is a reference, a card, account or store number). No name left is None."""
-    if _CASH_OR_CHEQUE.search(raw_description or ""):
+    if CASH_OR_CHEQUE.search(raw_description or ""):
         return True, None
-    text = _DATES.sub(" ", printed_payee(raw_description))
+    text = DATES.sub(" ", printed_payee(raw_description))
     words = [
-        w for w in _BETWEEN_WORDS.split(text)
+        w for w in BETWEEN_WORDS.split(text)
         if sum(c.isdigit() for c in w) < 3 and w.strip(".Xx") and w.upper() not in ("REF", "REFERENCE", "ID")
     ]
-    return False, " ".join(words) if _names_someone(words) else None
+    return False, " ".join(words) if names_someone(words) else None
 
 
 def _merchant_name(merchant: str | None) -> str | None:
     """A merchant that names somebody, spaces collapsed, else None."""
     words = (merchant or "").split()
-    return " ".join(words) if _names_someone([p for w in words for p in _BETWEEN_WORDS.split(w)]) else None
+    return " ".join(words) if names_someone([p for w in words for p in BETWEEN_WORDS.split(w)]) else None
 
 
 def _most_common(names: Counter) -> str:
@@ -250,6 +225,8 @@ def payee_groups(conn: sqlite3.Connection) -> PayeeGroups:
             cash, line = _printed_line(row["raw_description"])
             if line and (name := _merchant_name(row["merchant"])):
                 merchants.setdefault(line.upper(), Counter())[name] += 1
+    people = names_by_payee(conn)
+    known: dict[str, str] = {}  # what People calls a payee with no counterparty_key
     keys: dict[str, str] = {}
     printed: dict[str, str] = {}  # the latest line's spelling
     named: dict[str, Counter] = {}
@@ -269,9 +246,11 @@ def payee_groups(conn: sqlite3.Connection) -> PayeeGroups:
                 printed[key] = line
             else:
                 continue
+            if person := name_in_people(people, {"raw_description": row["raw_description"]}):
+                known[key] = person
         keys[row["id"]] = key
     labels = {key: _most_common(counts) for key, counts in named.items()}
-    labels = printed | labels
+    labels = printed | labels | known
     # A UPI payee's name, the user's own included, also names what is grouped with it.
     labels |= payee_labels(conn, [r["counterparty_key"] for r in rows if r["counterparty_key"]])
     return PayeeGroups(keys, labels)
@@ -288,7 +267,7 @@ def with_payee(conn: sqlite3.Connection, rows: list[dict]) -> list[dict]:
       note_is_yours  True when `note` is the one the user wrote on this payment
       channel     UPI, NEFT, Card ...; None when the line does not say
     """
-    names = load_payee_names(conn)
+    names, people = load_payee_names(conn), names_by_payee(conn)
     labels = payee_labels(conn, [r["counterparty_key"] for r in rows if r.get("counterparty_key")])
     merchants = _merchants_of(conn, [_id_of(r) for r in rows if "merchant" not in r])
     for row in rows:
@@ -297,6 +276,7 @@ def with_payee(conn: sqlite3.Connection, rows: list[dict]) -> list[dict]:
         row["payee"] = (
             _clean(row.get("display_name"))
             or names.get(key or "")
+            or name_in_people(people, row)
             or _clean(merchant)
             or labels.get(key or "")
             or printed_payee(row.get("raw_description"))

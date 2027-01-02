@@ -19,8 +19,8 @@ from finance_copilot.actions.filters import TransactionFilter
 from finance_copilot.actions.registry import ActionInput, action, in_summary
 from finance_copilot.actions.write_common import bulk_guard, count, later
 from finance_copilot.db.queries.annotations import (
+    confirmable_condition,
     get_annotation_by_transaction,
-    guess_condition,
     insert_annotation,
     snooze_transaction,
     unsnooze_all,
@@ -33,7 +33,12 @@ from finance_copilot.db.queries.categories import (
     require_category_ids,
     resolve_category_ids,
 )
-from finance_copilot.db.queries.common import dump_string_list, is_unknown, parse_string_list
+from finance_copilot.db.queries.common import (
+    UNCATEGORIZED,
+    dump_string_list,
+    is_unknown,
+    parse_string_list,
+)
 from finance_copilot.db.queries.feedback_stats import classify_feedback, record_feedback
 from finance_copilot.db.queries.learned_rules import list_learned_rules, suppress_learned_rule
 from finance_copilot.db.queries.months import (
@@ -52,24 +57,26 @@ from finance_copilot.pipeline.annotate import (
 )
 from finance_copilot.pipeline.embed import embed_transaction, embed_transactions
 from finance_copilot.pipeline.pairing import check_can_pair
-from finance_copilot.pipeline.sources import MACHINE_SOURCES, MODEL_SOURCES
+from finance_copilot.pipeline.sources import MACHINE_SOURCES, MODEL_SOURCES, VERIFIED_SOURCES
 
 logger = logging.getLogger(__name__)
 
 CHANGED_ELSEWHERE = "That transaction's category changed elsewhere. Reload and try again."
 _ALREADY_SORTED = "This transaction was just categorised. Reopen it to change its category."
+ANSWERED_ELSEWHERE = "You have answered this elsewhere in the meantime. Nothing was changed."
+_OWN_ANSWERS = VERIFIED_SOURCES | {"pair"}
 _LABEL_COLUMNS = ("category", "subcategory", "category_id", "subcategory_id")
 
 
 # --- after the commit --------------------------------------------------------------------
 
 
-class _Taught(BaseModel):
+class Taught(BaseModel):
     reevaluated: list[dict] = Field(default_factory=list)
     reevaluation_failed: bool = False
 
 
-def _teach(conn: sqlite3.Connection, out: _Taught, change, decide: Callable[[], list[dict]]) -> None:
+def teach(conn: sqlite3.Connection, out: Taught, change, decide: Callable[[], list[dict]]) -> None:
     """Run `decide` (embed, then decide others again into this change) now or later. Its
     failure must not read as a failed edit, so the answer says it did not run."""
 
@@ -99,7 +106,7 @@ def _taught_one(transaction_id: str, change):
     return decide
 
 
-def _taught_many(transaction_ids: list[str], change):
+def taught_many(transaction_ids: list[str], change):
     def decide(conn):
         embed_transactions(conn, transaction_ids)
         if change.quiet:
@@ -110,7 +117,7 @@ def _taught_many(transaction_ids: list[str], change):
     return decide
 
 
-def _after_undo(conn: sqlite3.Connection, undone) -> None:
+def after_undo(conn: sqlite3.Connection, undone) -> None:
     """The labels made since that rested on what was undone are decided again, wherever
     the undo was asked for."""
     try:
@@ -270,6 +277,30 @@ def _edit(conn: sqlite3.Connection, existing: dict, values: dict) -> bool:
 LabelSource = AnnotationCreate.model_fields["source"].annotation
 
 
+class Shown(BaseModel):
+    """What a screen showed of one transaction when the person answered it; no category or
+    source where it had none."""
+    model_config = ConfigDict(extra="forbid")
+
+    transaction_id: str
+    category: str | None = None
+    subcategory: str | None = None
+    source: str | None = None
+
+
+def refuse_answered_since(conn: sqlite3.Connection, shown: list[Shown]) -> None:
+    """The person's own answer, given elsewhere since, is not replaced unseen. A guess that
+    changed meanwhile is."""
+    for seen in shown:
+        now = get_annotation_by_transaction(conn, seen.transaction_id)
+        if now is None or now["source"] not in _OWN_ANSWERS or now["category"] in (None, UNCATEGORIZED):
+            continue
+        if (now["category"], now["subcategory"], now["source"]) != (seen.category, seen.subcategory, seen.source):
+            error = ActionError("conflict", ANSWERED_ELSEWHERE)
+            error.extra["code"] = "answered_elsewhere"
+            raise error
+
+
 @action(name="set_category", effect="write", summary="Categorise transactions",
         tier="change", destructive=False, idempotent=True, always=True)
 class SetCategory:
@@ -283,8 +314,9 @@ class SetCategory:
         # "answer": the same category for every transaction named, labelled or not.
         how: Literal["new", "edit", "answer"] = "answer"
         source: LabelSource = "manual"  # of a new label; not for agents
+        shown: list[Shown] = Field(default_factory=list)  # for "answer", from a screen
 
-    class Output(_Taught):
+    class Output(Taught):
         updated: list[str] = Field(default_factory=list)
         unchanged: list[str] = Field(default_factory=list)  # named, already so, and not written
         skipped: list[str] = Field(default_factory=list)
@@ -326,7 +358,7 @@ class SetCategory:
                   if name in inp.model_fields_set}
         return SetCategory.Input(transaction_ids=ids, values=values)
 
-    after_undo = staticmethod(_after_undo)
+    after_undo = staticmethod(after_undo)
 
     @staticmethod
     def leave_out(inp: SetCategory.Input, ids: set[str]) -> SetCategory.Input:
@@ -340,7 +372,8 @@ class SetCategory:
         if inp.how != "edit" and "category" not in values:
             raise ActionError("invalid_input", "Name a category.")
         if inp.how == "answer":
-            return SetCategory._answer(conn, inp.transaction_ids, values, change)
+            refuse_answered_since(conn, inp.shown)
+            return SetCategory.answer(conn, inp.transaction_ids, values, change)
         tid = inp.transaction_ids[0]
         who, name = _who(conn, [tid]), _name(conn, tid)
         if inp.how == "new":
@@ -365,7 +398,7 @@ class SetCategory:
         return SetCategory.Output(updated=[tid])
 
     @staticmethod
-    def _answer(conn, transaction_ids, values, change) -> SetCategory.Output:
+    def answer(conn, transaction_ids, values, change) -> SetCategory.Output:
         """One answer for a group applies to all of it or none: a transaction in a closed
         month refuses the whole request. One that is gone is skipped."""
         category_id, subcategory_id = _checked_ids(conn, values["category"], values.get("subcategory"))
@@ -394,7 +427,7 @@ class SetCategory:
 
         # What Check asks of the person about these: a label of the same words is theirs after
         # an answer, and leaves it.
-        condition, params = guess_condition(get_confidence_threshold(conn))
+        condition, params = confirmable_condition(get_confidence_threshold(conn))
         guesses = {r[0] for r in conn.execute(
             "SELECT t.id FROM transactions t LEFT JOIN annotations a ON a.transaction_id = t.id "
             f"WHERE t.id IN (SELECT value FROM json_each(?)) AND {condition}", (dump_string_list(ids), *params))}
@@ -456,9 +489,9 @@ class SetCategory:
             if inp.how == "new":
                 embed_transaction(conn, inp.transaction_ids[0])
             return
-        decide = _taught_many if inp.how == "answer" else _taught_one
+        decide = taught_many if inp.how == "answer" else _taught_one
         target = out.updated if inp.how == "answer" else out.updated[0]
-        _teach(conn, out, change, decide(target, change))
+        teach(conn, out, change, decide(target, change))
 
 
 @action(name="set_tags", effect="write", summary="Set the tags on one transaction",
@@ -478,7 +511,7 @@ class SetTags:
     def from_agent(conn, inp) -> SetTags.Input:
         return SetTags.Input(**inp.model_dump())
 
-    class Output(_Taught):
+    class Output(Taught):
         transaction_id: str
 
     @staticmethod
@@ -491,7 +524,7 @@ class SetTags:
     def follow_up(conn, inp, out, change) -> None:
         """The transaction is embedded again (when matching is on) with its label, and the
         machine labels it could change are decided again, never by the sorting model."""
-        _teach(conn, out, change, _taught_one(inp.transaction_id, change))
+        teach(conn, out, change, _taught_one(inp.transaction_id, change))
 
 
 # --- confirm_guess -----------------------------------------------------------------------
@@ -508,7 +541,7 @@ class Seen(BaseModel):
 
 def _changed_guesses(conn: sqlite3.Connection, items: list[Seen]) -> list[str]:
     """The ids that are no longer a best guess carrying the label that was seen."""
-    condition, params = guess_condition(get_confidence_threshold(conn))
+    condition, params = confirmable_condition(get_confidence_threshold(conn))
     ids = [i.transaction_id for i in items]
     current = {
         row["id"]: (row["category"], row["subcategory"])
@@ -537,7 +570,7 @@ class ConfirmGuess:
         # Otherwise exactly one, whoever labelled it, as long as the category still is.
         guesses_only: bool = True
 
-    class Output(_Taught):
+    class Output(Taught):
         updated: list[str]
 
     class AgentInput(ActionInput):
@@ -571,7 +604,7 @@ class ConfirmGuess:
                 "Only guesses waiting to be checked can be confirmed. search_payments with state guessed lists them.")
         return ConfirmGuess.Input(items=items)
 
-    after_undo = staticmethod(_after_undo)
+    after_undo = staticmethod(after_undo)
 
     @staticmethod
     def leave_out(inp: ConfirmGuess.Input, ids: set[str]) -> ConfirmGuess.Input:
@@ -610,7 +643,7 @@ class ConfirmGuess:
         labels they could change are decided again, never by the sorting model. When an
         assistant's one change covers several payees, nothing is decided again."""
         if not inp.guesses_only:
-            _teach(conn, out, change, _taught_one(out.updated[0], change))
+            teach(conn, out, change, _taught_one(out.updated[0], change))
             return
 
         def decide(own):
@@ -624,7 +657,7 @@ class ConfirmGuess:
                 own, out.updated, [c for c in candidates if c not in out.updated and c not in change.left_out],
                 change.extend)
 
-        _teach(conn, out, change, decide)
+        teach(conn, out, change, decide)
 
 
 # --- apply_to_similar --------------------------------------------------------------------
@@ -636,8 +669,9 @@ class ApplyToSimilar:
     class Input(ActionInput):
         annotation_id: str
         transaction_ids: list[str]
+        own: bool = False  # the person's earlier answers too, each ticked by them; not for agents
 
-    class Output(_Taught):
+    class Output(Taught):
         applied: int
         skipped: int
 
@@ -653,7 +687,7 @@ class ApplyToSimilar:
             raise ActionError("not_found", "That transaction has no category to copy.")
         return ApplyToSimilar.Input(annotation_id=donor["id"], transaction_ids=inp.transaction_ids)
 
-    after_undo = staticmethod(_after_undo)
+    after_undo = staticmethod(after_undo)
 
     @staticmethod
     def leave_out(inp: ApplyToSimilar.Input, ids: set[str]) -> ApplyToSimilar.Input:
@@ -662,7 +696,8 @@ class ApplyToSimilar:
     @staticmethod
     def apply(conn, inp, change) -> ApplyToSimilar.Output:
         """Each target is a human decision (the person selected it). Only machine labels
-        outside closed months are overwritten."""
+        outside closed months are overwritten, and with `own` the person's own."""
+        replaced = MACHINE_SOURCES | VERIFIED_SOURCES if inp.own else MACHINE_SOURCES
         donor = conn.execute("SELECT * FROM annotations WHERE id = ?", (inp.annotation_id,)).fetchone()
         if donor is None:
             raise ActionError("not_found", CHANGED_ELSEWHERE)
@@ -682,7 +717,7 @@ class ApplyToSimilar:
         skipped, moved = 0, False
         for tid in inp.transaction_ids:
             target = get_annotation_by_transaction(conn, tid)
-            if target is None or target["source"] not in MACHINE_SOURCES or tid in frozen or tid in targets:
+            if target is None or target["source"] not in replaced or tid in frozen or tid in targets:
                 skipped += 1
                 continue
             targets[tid] = target
@@ -699,7 +734,7 @@ class ApplyToSimilar:
 
     @staticmethod
     def follow_up(conn, inp, out, change) -> None:
-        _teach(conn, out, change, _taught_many(list(inp.transaction_ids), change))
+        teach(conn, out, change, taught_many(list(inp.transaction_ids), change))
 
 
 # --- set aside ---------------------------------------------------------------------------

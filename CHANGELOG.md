@@ -2,8 +2,65 @@
 
 ## Unreleased
 
+### Before you upgrade
+
+The app adds two columns to its tables and one category on the first start (migrations 056 to 058).
+Your transactions, balances and categories stay as they are, and so does the AI model you use.
+
+### First start
+
+- Unomic asks a new user's name, and then which AI to use: a cloud hosted model, one on this computer, or none.
+  Nothing is categorised until that is answered, and it is asked only once.
+- With no AI model, the built-in rules, your own rules and remembered payees do the work.
+- Transfers to an account in your own name are suggested as self transfers, and wait in Check until you confirm them.
+  You give your full name once, and it is found however the bank prints it: surname first, with a middle name or initials, cut short, or spelled a little differently.
+  You can give or change it in Settings > Your data.
+- A locked PDF asks for its password in a pop-up.
+  The password is never stored.
+
+### Checking and editing
+
+- A group of payments to one payee in Check shows the days it covers.
+  Press "2 transactions" to see each one under it, with its day, note and amount.
+- Software, apps and AI tools have a category: Bills & Utilities > Software & Subscriptions.
+  OpenAI, Anthropic, GitHub, Figma, Canva, Notion, Midjourney and Adobe are recognised.
+- "Change" in Check opens a small box at the row: pick a category and it is saved, in two clicks.
+- A category can be changed the same way in the Transactions list.
+- After Peer Transfer, or a yes to such a guess, Unomic asks who it is.
+  Nothing is saved until you answer or press "Save anyway"; closing the question leaves the transaction as it was.
+  A transaction already there, also by a guess of the AI, has the button "Who is this?" when you open it.
+  One press, or your own word such as "sister", adds the person to People and categorises the guesses on that payee's other transactions, and one Undo takes it all back.
+  The answer counts for exactly that payee, which can be taken off the person again in People.
+- A person in People can be renamed: press Rename beside their balance.
+  Their transactions show that name everywhere, and the line from your bank stays as it is.
+- A person in People can be matched by a name of several words, and adding one categorises what is already there.
+- The transaction panel starts with payee, amount and category, and keeps the rest under More.
+
+### Fewer things on each page
+
+- A category on This month opens that month's transactions in it, and the three latest transactions are gone from the page.
+- Transactions reads itself again when something changes, so the Refresh button is gone.
+- Money Map shows the first rows of its long lists, and the rest on request.
+- On a wide window, "Ask Solon" is only in the menu, and opens beside the page you are on.
+- People and Groups start with your list, and Settings shows its forms only when you ask for them.
+
+### AI models
+
+- One line shows how far categorising is and about how long it still takes, on every page.
+- Solon is always there and answers with any connected model.
+  One that we haven't checked says that its answers may be wrong.
+- Changing the AI model is for statements you add from then on.
+  A statement that is still waiting keeps the model it was added with.
+  If that was a cloud hosted one you have left, nothing more is sent to it, and the rest waits for you.
+- Matching with similar past transactions works with any AI model, without Ollama.
+  Where it cannot work, Settings says why and what to do.
+- Models on the internet are called cloud hosted everywhere.
+
 ### Fixed
 
+- An answer given while the matching model was downloading could take as long as the download.
+- An API key could be part of an error message that a service sent back.
+- Statements left in the data folder by an app that was stopped in the middle of adding them are removed.
 - A statement could be reported as already added although it had just gone in, when the connection dropped while it was being sent.
 
 ## 0.10.0 - 2026-12-30

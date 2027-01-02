@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowDown, MessageSquare } from 'lucide-react'
 import { Button, IconButton, InlineError, Skeleton } from '../ui'
 import { askedLast, changesOf, useChat } from '../../contexts/ChatContext.jsx'
@@ -7,7 +7,7 @@ import Composer from './Composer.jsx'
 import Consent from './Consent.jsx'
 import Message from './Message.jsx'
 import Turn from './Turn.jsx'
-import CheckAgain from './CheckAgain.jsx'
+import CannotAnswer from './CannotAnswer.jsx'
 import AnswerCard, { questionsOf } from './AnswerCard.jsx'
 import { useQuestions } from './useQuestions.js'
 import { questionNames } from './AskedChange.jsx'
@@ -70,11 +70,12 @@ function Examples({ onPick, wide, mode }) {
 const HERO = 'text-[1.5625rem] font-medium tracking-[-0.015em] text-ink @min-[35rem]:text-[1.875rem]'
 
 // Before the first question. The name alone does not say that an AI answers, so this does.
-function Welcome({ className }) {
+// Nothing is asked for (`asks`) where no model could answer.
+function Welcome({ className, asks }) {
   return (
     <div className={className}>
-      <h2 className={HERO}>What would you like to know?</h2>
-      <p className="mt-2 text-balance text-base text-muted">Solon is your AI assistant for getting your personal finances in order.</p>
+      {asks && <h2 className={cx(HERO, 'mb-2')}>What would you like to know?</h2>}
+      <p className="text-balance text-base text-muted">Solon is your AI assistant for getting your personal finances in order.</p>
     </div>
   )
 }
@@ -82,7 +83,7 @@ function Welcome({ className }) {
 // One conversation with its message box: the body of the full screen and of the side panel
 // (`panel`). `focusRequest` puts the keyboard in the box each time it changes.
 export default function Conversation({ threadKey, panel = false, focusRequest, onNotNow }) {
-  const { status, outdated, threads, send, retry, goOn, open, reload, setOnScreen } = useChat()
+  const { status, canAnswer, threads, send, retry, goOn, stop, open, reload, setOnScreen } = useChat()
   const thread = threads.get(threadKey)
   const drawn = Boolean(thread?.loaded && !thread.loadError)
   useEffect(() => {
@@ -99,10 +100,15 @@ export default function Conversation({ threadKey, panel = false, focusRequest, o
       focusRequest={focusRequest}
       onNotNow={onNotNow}
       consent={Boolean(status?.consent_needed)}
-      outdated={outdated}
+      canAnswer={canAnswer}
+      warning={status?.warning}
       send={send}
       retry={retry}
       goOn={goOn}
+      stop={stop}
+      host={status?.host}
+      model={status?.model}
+      noModel={['no_model', 'downloading'].includes(status?.state)}
       refresh={reload}
       reload={() => open(threadKey)}
     />
@@ -110,9 +116,11 @@ export default function Conversation({ threadKey, panel = false, focusRequest, o
 }
 
 function Open({
-  thread, threadKey, panel, focusRequest, onNotNow, consent, outdated, send, retry, goOn, refresh, reload,
+  thread, threadKey, panel, focusRequest, onNotNow, consent, canAnswer, host, model, noModel, warning, send, retry, goOn, stop, refresh, reload,
 }) {
   const box = useRef(null)
+  const standIn = useRef(null)
+  const warningId = useId()
   const scroll = useRef(null)
   const atEnd = useRef(true)
   // Where this put the log, to tell its own scrolling from the person's.
@@ -229,6 +237,12 @@ function Open({
     if (!window.matchMedia?.('(pointer: coarse)').matches) box.current?.focus()
   }
 
+  // The button goes, so the keyboard goes to the card under it.
+  function stopHere() {
+    stop(threadKey)
+    standIn.current.querySelector('[data-cannot-answer], [data-consent]')?.querySelector('a, button')?.focus()
+  }
+
   // The button goes, so the keyboard goes to the box.
   const again = useCallback(() => {
     retry(threadKey)
@@ -240,11 +254,26 @@ function Open({
 
   const gutter = panel ? 'px-4' : 'px-3 sm:px-6'
   const column = panel ? 'w-full' : 'mx-auto w-full max-w-[45rem]'
-  // Nothing is asked of a model that waits to be checked again.
-  let composer = consent
-    ? <Consent threadKey={threadKey} waiting={thread.waiting} onNotNow={onNotNow} />
-    : <Composer ref={box} threadKey={threadKey} thread={thread} />
-  if (outdated) composer = <CheckAgain />
+  const boxless = consent || !canAnswer
+  let composer
+  if (boxless) {
+    composer = (
+      <div ref={standIn}>
+        {/* The box has gone with its Stop, and the answer goes on. */}
+        {writing && <div className="mb-3 flex justify-end"><Button size="sm" onClick={stopHere}>Stop answering</Button></div>}
+        {canAnswer
+          ? <Consent key={`${host} ${model}`} threadKey={threadKey} waiting={thread.waiting} onNotNow={onNotNow} />
+          : <CannotAnswer takesFocus={focusRequest} />}
+      </div>
+    )
+  } else {
+    composer = (
+      <>
+        <Composer ref={box} threadKey={threadKey} thread={thread} describedBy={warning ? warningId : undefined} />
+        {warning && <p id={warningId} className="mt-2 text-center text-[0.8125rem] text-muted">{warning}</p>}
+      </>
+    )
+  }
 
   let body
   if (thread.loadError) {
@@ -262,9 +291,9 @@ function Open({
       <div className={cx('flex min-h-0 flex-1 flex-col overflow-y-auto pb-6', gutter)}>
         {/* In a narrow window the box stays at the foot, with the examples above it. */}
         <div className={cx('mb-auto mt-auto flex shrink-0 flex-col text-center @max-[35rem]:min-h-full', column)}>
-          {!outdated && <Welcome className="mb-6 @max-[35rem]:mb-auto @max-[35rem]:mt-auto @max-[35rem]:py-6" />}
-          <div className={cx('@max-[35rem]:order-2', outdated && '@max-[35rem]:mt-auto')}>{composer}</div>
-          {!consent && !outdated && <div className="mt-4 @max-[35rem]:mb-3 @max-[35rem]:mt-0"><Examples wide mode={mode} onPick={text => send(text, threadKey)} /></div>}
+          <Welcome asks={!noModel} className="mb-6 @max-[35rem]:mb-auto @max-[35rem]:mt-auto @max-[35rem]:py-6" />
+          <div className="@max-[35rem]:order-2">{composer}</div>
+          {!boxless && <div className="mt-4 @max-[35rem]:mb-3 @max-[35rem]:mt-0"><Examples wide mode={mode} onPick={text => send(text, threadKey)} /></div>}
         </div>
       </div>
     )
@@ -279,15 +308,15 @@ function Open({
           className={cx('relative min-w-0 flex-1 overflow-y-auto pb-6 pt-2 [overflow-anchor:none] [@media(max-height:40rem)]:py-0', gutter)}
         >
           <div className={cx('flex flex-col gap-6', column, !started && !consent && 'min-h-full')}>
-            {!started && !consent && !outdated && (
+            {!started && !consent && (
               <>
-                <Welcome className="mb-auto mt-auto text-center" />
-                <Examples mode={mode} onPick={text => send(text, threadKey)} />
+                <Welcome asks={!noModel} className="mb-auto mt-auto text-center" />
+                {canAnswer && <Examples mode={mode} onPick={text => send(text, threadKey)} />}
               </>
             )}
             {messages.map((message, i) => {
               const latest = i === messages.length - 1 && !turn && !thread.running
-              return <Message key={message.id} message={message} card={card} questions={questions} names={names} latest={latest} onRetry={latest && !outdated && (message.stopped || !holdsChange) ? again : undefined} />
+              return <Message key={message.id} message={message} card={card} questions={questions} names={names} latest={latest} onRetry={latest && canAnswer && (message.stopped || !holdsChange) ? again : undefined} />
             })}
             {elsewhere && (
               <p className="flex items-center gap-2.5 text-muted">
@@ -295,13 +324,13 @@ function Open({
                 An answer is still being written.
               </p>
             )}
-            {unanswered && !outdated && (
+            {unanswered && canAnswer && (
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                 <p className="text-muted">This question was not answered.</p>
                 <Button size="sm" onClick={() => { retry(threadKey); box.current?.focus() }}>Try again</Button>
               </div>
             )}
-            {!turn && !thread.running && !outdated && thread.goOn && thread.goOn === askedLast(thread) && (
+            {!turn && !thread.running && canAnswer && thread.goOn && thread.goOn === askedLast(thread) && (
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                 <p className="text-muted">
                   {changesOf(messages.at(-1)).filter(c => !c.at_once).length > 1
@@ -318,7 +347,7 @@ function Open({
                 // The kept answer above may say it already.
                 said={messages.at(-1)?.stopped}
                 under={messages.at(-1)?.role === 'assistant'}
-                onRetry={outdated ? undefined : again}
+                onRetry={canAnswer ? again : undefined}
                 onGrow={grew}
               />
             )}
@@ -336,7 +365,7 @@ function Open({
         </div>
         {/* What Solon asks of the person sits on the box, and the log gives up the room for it. */}
         {/* On a short window the log gives way first, to nothing if need be. */}
-        <div className={cx('flex max-h-[max(55%,20rem)] max-sm:max-h-[max(65%,20rem)] [@media(max-height:40rem)]:max-h-full! [@media(max-height:40rem)]:pt-1 min-h-0 flex-col', (consent || outdated) && 'shrink-0', gutter)}>
+        <div className={cx('flex max-h-[max(55%,20rem)] max-sm:max-h-[max(65%,20rem)] [@media(max-height:40rem)]:max-h-full! [@media(max-height:40rem)]:pt-1 min-h-0 flex-col', boxless && 'shrink-0', gutter)}>
           <div className={cx('flex min-h-0 flex-col', column)}>
             <AnswerCard
               key={thread.uid}
@@ -345,13 +374,13 @@ function Open({
               messages={messages}
               questions={questions}
               picked={picked?.uid === thread.uid ? picked : null}
-              detached={consent || outdated}
+              detached={boxless}
               onOpen={setInSight}
             />
           </div>
         </div>
         {/* What stands in for the box may be tall: it scrolls, so that a folded card stays in reach. */}
-        <div className={cx(consent || outdated ? 'min-h-0 overflow-y-auto' : 'shrink-0', 'pb-3 [@media(max-height:40rem)]:pb-1.5', gutter, !panel && 'sm:pb-6 sm:[@media(max-height:40rem)]:pb-1.5')}>
+        <div className={cx(boxless ? 'min-h-0 overflow-y-auto' : 'shrink-0', 'pb-3 [@media(max-height:40rem)]:pb-1.5', gutter, !panel && 'sm:pb-6 sm:[@media(max-height:40rem)]:pb-1.5')}>
           <div className={column}>{composer}</div>
         </div>
       </>

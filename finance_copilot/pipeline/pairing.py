@@ -42,8 +42,15 @@ from datetime import date
 
 from finance_copilot.db.connection import write_transaction
 from finance_copilot.db.queries.accounts import account_labels, label_for_statement
+from finance_copilot.db.queries.app_settings import get_your_name, model_chosen
+from finance_copilot.db.queries.common import own_name_guess_sql
 from finance_copilot.db.queries.months import closed_months
-from finance_copilot.db.queries.people import SELF_RELATIONSHIP, _txn_vpa, person_token_matches
+from finance_copilot.db.queries.people import (
+    SELF_RELATIONSHIP,
+    match_entries,
+    self_person_matches,
+    txn_vpa,
+)
 from finance_copilot.db.queries.transfers import (
     SELF_CATEGORY,
     candidate_pairs,
@@ -128,7 +135,9 @@ def _load(conn: sqlite3.Connection, ids: list[str]) -> dict[str, Payment]:
         for r in conn.execute(
             f"""
             SELECT t.id, t.txn_date, t.amount, t.debit_credit, s.account_id, t.raw_description,
-                   t.counterparty_key, t.upi_meta, a.source, a.category
+                   t.counterparty_key, t.upi_meta, a.source,
+                   -- A guess by the user's own name is a question, and no sign of anything yet.
+                   CASE WHEN {own_name_guess_sql('a')} THEN NULL ELSE a.category END AS category
             FROM transactions t
             JOIN statements s ON s.id = t.statement_id
             LEFT JOIN annotations a ON a.transaction_id = t.id
@@ -183,16 +192,17 @@ class _Signs:
 
     def __init__(self, conn: sqlite3.Connection):
         self._refs = {r["id"]: r["account_ref"] for r in conn.execute("SELECT id, account_ref FROM accounts")}
+        self._own_name = get_your_name(conn)
         self._self_tokens = [
-            (r["upi"] or "").strip().lower()
-            for r in conn.execute("SELECT upi, relationship FROM people")
-            if (r["relationship"] or "").strip().lower() == SELF_RELATIONSHIP and (r["upi"] or "").strip()
+            token for person, token in match_entries(conn)
+            if (person["relationship"] or "").strip().lower() == SELF_RELATIONSHIP
         ]
 
     def _is_self_person(self, p: Payment) -> bool:
-        desc = p.description.lower()
-        vpa = _txn_vpa(p.upi_meta)
-        return any(person_token_matches(token, vpa, p.counterparty_key, desc) for token in self._self_tokens)
+        vpa = txn_vpa(p.upi_meta)
+        return any(
+            self_person_matches(token, vpa, p.counterparty_key, p.description, self._own_name) == "sure"
+            for token in self._self_tokens)
 
     def _side(self, p: Payment, other: Payment) -> bool:
         return (
@@ -210,10 +220,11 @@ def _has_two_accounts(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] >= 2
 
 
-def pair_transfers_locked(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+def pair_transfers_locked(conn: sqlite3.Connection, *, sample: bool = False) -> list[tuple[str, str]]:
     """pair_transfers for a caller that already holds the write lock. Returns the
-    (debit id, credit id) pairs made. The caller commits."""
-    if not _has_two_accounts(conn):
+    (debit id, credit id) pairs made. The caller commits. A pair is a category too, so it
+    waits like the rest until a model, or none, is chosen; the `sample` data does not."""
+    if not _has_two_accounts(conn) or not (sample or model_chosen(conn)):
         return []
     candidates = _candidates(conn)
     by_debit: dict[str, list[Candidate]] = {}

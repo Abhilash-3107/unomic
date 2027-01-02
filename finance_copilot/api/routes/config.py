@@ -6,18 +6,27 @@ import sqlite3
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from finance_copilot.actions.registry import clean_text
 from finance_copilot.api.deps import get_db
-from finance_copilot.config import settings
+from finance_copilot.config import settings, trying
+from finance_copilot.db.connection import write_transaction
 from finance_copilot.db.queries.app_settings import (
+    apply_llm_config,
     get_confidence_threshold,
     get_dev_mode,
     get_llm_config,
+    get_your_name,
+    llm_config_with,
+    model_chosen,
     remove_llm_key,
     set_confidence_threshold,
     set_dev_mode,
     set_llm_config,
+    set_your_name,
 )
 from finance_copilot.model_config import choice_problem, origin
+from finance_copilot.pipeline import embed
+from finance_copilot.pipeline.annotate import apply_own_name
 
 router = APIRouter()
 
@@ -33,6 +42,7 @@ def _flags(conn: sqlite3.Connection) -> dict:
         # A model is configured, so a sorting run can ask it; with provider
         # "none" a run only applies rules and history.
         "ai_active": settings.llm_provider != "none",
+        "model_chosen": model_chosen(conn),
     }
 
 
@@ -41,7 +51,9 @@ def get_config(conn: sqlite3.Connection = Depends(get_db)):
     """Flags the frontend reads on startup. dev_mode gates the review-queue trace
     panel; confidence_threshold is the review bar the queue explains and the
     Settings page tunes (a runtime override of the config default); ai_active
-    says whether a model is configured."""
+    says whether a model is configured; model_chosen whether anyone has decided,
+    "no model" included. Until then nothing is categorised and the app opens on its
+    first-run page."""
     return _flags(conn)
 
 
@@ -55,6 +67,30 @@ def update_config(body: ConfigPatch, conn: sqlite3.Connection = Depends(get_db))
         set_confidence_threshold(conn, body.confidence_threshold)
     conn.commit()
     return _flags(conn)
+
+
+class You(BaseModel):
+    """`name` is the user's full name. Their own transfers are recognised by it, and Solon
+    calls them by the first of it; no model is sent the rest."""
+    name: str = Field(max_length=80)
+
+
+@router.get("/you")
+def read_you(conn: sqlite3.Connection = Depends(get_db)):
+    """Who the user is, empty until it is given."""
+    return {"name": get_your_name(conn)}
+
+
+@router.put("/you")
+def update_you(body: You, conn: sqlite3.Connection = Depends(get_db)):
+    """Keep the user's name; an empty one is cleared. A new one is looked for once in what
+    waits to be checked: `updated` is how many transactions that changed."""
+    name = clean_text(body.name, None, mask=False)
+    with write_transaction(conn):
+        changed = name != get_your_name(conn)
+        set_your_name(conn, name)
+        updated = len(apply_own_name(conn)) if changed else 0
+    return {"name": name, "updated": updated}
 
 
 class LlmConfigPatch(BaseModel):
@@ -86,26 +122,65 @@ def update_llm(body: LlmConfigPatch, conn: sqlite3.Connection = Depends(get_db))
         raise HTTPException(status_code=422, detail=problem)
     # Surface whether this save moved the vector space, so the UI can offer the
     # re-embed job (provider switch = full re-embed; single vector space).
+    from finance_copilot.api.routes.annotations import runner
+    from finance_copilot.chat import check
     from finance_copilot.config import current_embedding_model
+    from finance_copilot.db.queries.embeddings import ensure_vec_dimension, has_embeddings
 
-    model_before = current_embedding_model()
+    before = settings.embedding_provider, current_embedding_model()
+    connected_before = check.connected()
     address = values.get("llm_base_url")
     if address is not None and origin(address) != origin(get_llm_config(conn)["llm_base_url"]):
         remove_llm_key(conn)  # a new key in `values` is stored below
     set_llm_config(conn, values)
     conn.commit()
+    check.settings_changed(connected_before)
     out = get_llm_config(conn)
-    out["embedding_model_changed"] = current_embedding_model() != model_before
+    off = settings.embedding_provider == "none" or (
+        settings.embedding_provider == "local" and not embed.local_embeddings_installed())
+    # Matching was turned on or moved, and something it would match with is not ready for it.
+    out["embedding_model_changed"] = (
+        not off and (settings.embedding_provider, current_embedding_model()) != before
+        and bool(embed.stale_embedding_rows(conn)))
+    if not off and not has_embeddings(conn):
+        ensure_vec_dimension(conn)  # nothing to lose, so the next transaction can be matched
+    runner.wake()  # what waited for the choice
     return out
 
 
 @router.post("/llm/test")
-def test_llm(conn: sqlite3.Connection = Depends(get_db)):
-    """Probe the currently-saved provider so the user can validate before relying on
-    it. Tests the persisted config (save first), reusing the live settings the PUT
-    applied."""
-    from finance_copilot.db.queries.app_settings import apply_llm_config
+def test_llm(body: LlmConfigPatch | None = None, conn: sqlite3.Connection = Depends(get_db)):
+    """Whether a model can be used. With no body, the saved one is probed. With the values
+    of a choice, those are, before anything is stored: saving the choice lets the statements
+    that waited for it start, so a wrong key has to be known by then. Values that are only
+    tried are not stored, logged or sent back."""
     from finance_copilot.pipeline.llm import test_connection
 
-    apply_llm_config(conn)  # ensure the singleton reflects what's stored
-    return test_connection()
+    values = body.model_dump(exclude_none=True) if body else {}
+    if not values:
+        apply_llm_config(conn)  # ensure the singleton reflects what's stored
+        return test_connection()
+    if problem := choice_problem(values):
+        raise HTTPException(status_code=422, detail=problem)
+    # Someone is waiting for the answer: one try, and about 20 seconds in all.
+    with trying({**llm_config_with(conn, values), "llm_max_attempts": 1, "llm_timeout_s": 15.0}):
+        # A service is asked about a made-up transaction, which also proves the key.
+        return test_connection(timeout=5.0) if settings.llm_provider == "openai" else _reach(conn)
+
+
+@router.get("/llm/reach")
+def reach_llm(conn: sqlite3.Connection = Depends(get_db)):
+    """Whether the model in use answers, for the Add page to say so before a file goes in.
+    Asks it nothing about a transaction, so it costs nothing."""
+    return _reach(conn)
+
+
+def _reach(conn: sqlite3.Connection) -> dict:
+    from finance_copilot.pipeline.llm import reach
+
+    found = reach()
+    if not found["ok"] and settings.llm_provider == "local" and conn.execute(
+            "SELECT 1 FROM annotation_jobs WHERE kind = 'model_download' AND status IN ('queued', 'running')").fetchone():
+        # Categorising waits for it (annotations.py, _run_next_queued_job).
+        return {"ok": True, "detail": "", "downloading": True}
+    return found

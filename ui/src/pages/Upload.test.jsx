@@ -144,6 +144,17 @@ describe('Upload', () => {
     expect(screen.queryByText(/HTTP 404/)).not.toBeInTheDocument()
   })
 
+  it('does not blame the AI in use now for what an earlier choice left', async () => {
+    ledger.statements = [stmt]
+    jobCtx.startAnnotation.mockResolvedValue({
+      total_processed: 8, rule_matched: 5, llm_annotated: 0, llm_failed: 3, ai_active: true, llm_error: 'x', model_changed: 'other',
+    })
+    renderUpload()
+    await categoriseAgain()
+    expect(await screen.findByText(/You changed your AI choice before this finished.*Use Categorise again for the rest/)).toBeInTheDocument()
+    expect(screen.queryByText(/stopped answering/)).not.toBeInTheDocument()
+  })
+
   // The page lives under a HashRouter, so a plain href="/settings" opens the
   // dashboard; the links must go through the router and name the tab.
   it('links to the Categorising view of Settings through the router', async () => {
@@ -195,6 +206,8 @@ describe('Upload', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(mockApi.delete).toHaveBeenCalledWith('/statements/s1'))
     await waitFor(() => expect(demoCtx.refresh).toHaveBeenCalledTimes(1))
+    // It may have been waiting to be categorised.
+    expect(jobCtx.watchJobs).toHaveBeenCalledTimes(1)
   })
 
   it('refreshes the sample-data status after resetting a statement', async () => {

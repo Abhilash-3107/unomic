@@ -299,3 +299,15 @@ class TestSelfTransferGate:
         assert (ann.source, ann.category) == ("rag_direct", "Transfers")
         assert "self_transfer_unverified" in trace.caps_applied
         assert json.loads(trace.model_dump_json())["final_confidence"] <= settings.rag_defer_confidence_cap
+
+
+@pytest.mark.parametrize(("line", "merchant"), [
+    ("PCI/1234/OPENAI/+14150000000/15:52", "OpenAI"),
+    ("UPI/OPENAI LLC/HDFC/132000000001/UPI", "OpenAI"),
+    ("PCI/1234/ANTHROPIC/+14150000000/10:05", "Anthropic"),
+    ("PCI/1234/NOTION LABS, INC/+14150000000/10:05", "Notion"),
+    ("PCI/1234/GITHUB, INC./+14150000000/10:05", "GitHub"),
+])
+def test_software_has_its_own_category(line, merchant):
+    ann = _rule(line)
+    assert (ann.category, ann.subcategory, ann.merchant) == ("Bills & Utilities", "Software & Subscriptions", merchant)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 from unittest.mock import patch
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -140,6 +141,98 @@ class TestLlmConfig:
         settings.llm_provider = "ollama"
 
 
+class TestReach:
+    """Whether the model is there, asked before a file goes in: no transaction, no cost."""
+
+    def reach(self, client, monkeypatch, answer, **config):
+        for key, value in config.items():
+            monkeypatch.setattr(settings, key, value)
+        with patch("finance_copilot.pipeline.llm.httpx.get", side_effect=answer) as get, \
+                patch("finance_copilot.pipeline.llm.httpx.post") as post:
+            found = client.get("/api/config/llm/reach").json()
+        post.assert_not_called()
+        return found, get
+
+    def says(self, status, body=None):
+        return lambda url, **_: httpx.Response(status, json=body or {}, request=httpx.Request("GET", url))
+
+    def refused(self, url, **_):
+        raise httpx.ConnectError("refused")
+
+    def test_no_model_has_nothing_to_reach(self, client_conn, monkeypatch):
+        found, get = self.reach(client_conn[0], monkeypatch, self.refused, llm_provider="none")
+        assert found == {"ok": True, "detail": ""}
+        get.assert_not_called()
+
+    @pytest.mark.parametrize(("pulled", "ok"), [("mine:latest", True), ("mine", True), ("mined:4b", False)])
+    def test_ollama_needs_the_model_too(self, client_conn, monkeypatch, pulled, ok):
+        found, _ = self.reach(client_conn[0], monkeypatch, self.says(200, {"models": [{"name": pulled}]}),
+                              llm_provider="ollama", ollama_model="mine")
+        assert found["ok"] is ok
+        assert ("ollama pull mine" in found["detail"]) is not ok
+
+    def test_ollama_that_is_not_running_is_said_plainly(self, client_conn, monkeypatch):
+        found, _ = self.reach(client_conn[0], monkeypatch, self.refused, llm_provider="ollama")
+        assert found == {"ok": False, "detail": "Ollama isn't running. Open it, then try again."}
+
+    @pytest.mark.parametrize(("status", "ok"), [(200, True), (404, True), (401, False), (403, False), (503, False)])
+    def test_a_service_by_its_answer(self, client_conn, monkeypatch, status, ok):
+        # One that does not list its models can still categorise.
+        found, get = self.reach(client_conn[0], monkeypatch, self.says(status), llm_provider="openai",
+                                llm_base_url="https://one.example/v1", llm_api_key="secret-1")
+        assert found["ok"] is ok
+        assert "secret-1" not in found["detail"]
+        assert get.call_args.args[0] == "https://one.example/v1/models"
+
+    def test_a_name_the_service_does_not_list_may_still_work(self, client_conn, monkeypatch):
+        # Many answer under names they leave out: an alias, a deployment, one list of several.
+        found, _ = self.reach(client_conn[0], monkeypatch, self.says(200, {"data": [{"id": "other"}]}),
+                              llm_provider="openai", llm_base_url="https://one.example/v1", llm_model="m")
+        assert found == {"ok": True, "detail": ""}
+
+    SLOW = {"llm_provider": "openai", "llm_base_url": "https://one.example/v1", "llm_model": "m", "llm_api_key": "k"}
+
+    def test_a_choice_is_tried_once_and_not_for_long(self, client_conn, monkeypatch):
+        waits = []
+
+        def models(*args, timeout, **kwargs):
+            waits.append(timeout)
+            return self.says(200, {"data": []})(*args, **kwargs)
+
+        def never(*args, timeout, **kwargs):
+            waits.append(timeout.read)
+            raise httpx.ReadTimeout("slow")
+
+        monkeypatch.setattr(httpx, "get", models)
+        monkeypatch.setattr(httpx, "post", never)
+        found = client_conn[0].post("/api/config/llm/test", json=self.SLOW).json()
+        assert found == {
+            "ok": False, "detail": "Couldn't reach the model at https://one.example/v1: it took too long to answer."}
+        assert len(waits) == 2 and sum(waits) <= 20
+
+    @pytest.mark.parametrize("status", ["queued", "running"])
+    def test_a_download_under_way_is_no_problem(self, client_conn, monkeypatch, status):
+        client, conn = client_conn
+        conn.execute("INSERT INTO annotation_jobs (id, kind, status) VALUES ('j1', 'model_download', ?)", (status,))
+        conn.commit()
+        there = {"ok": True, "detail": "", "downloading": True}
+        with patch("finance_copilot.local_llm.extra_installed", return_value=True):
+            assert self.reach(client, monkeypatch, self.refused, llm_provider="local")[0] == there
+            # And to someone who is about to choose it.
+            assert client.post("/api/config/llm/test", json={"llm_provider": "local"}).json() == there
+
+    def test_a_key_never_goes_to_an_address_that_is_not_secure(self, client_conn, monkeypatch):
+        found, get = self.reach(client_conn[0], monkeypatch, self.says(200), llm_provider="openai",
+                                llm_base_url="http://one.example/v1", llm_api_key="secret-1")
+        assert found["ok"] is False
+        get.assert_not_called()
+
+    def test_the_built_in_model_has_to_be_downloaded(self, client_conn, monkeypatch):
+        with patch("finance_copilot.local_llm.extra_installed", return_value=True):
+            found, _ = self.reach(client_conn[0], monkeypatch, self.refused, llm_provider="local")
+        assert found == {"ok": False, "detail": "It has not been downloaded yet."}
+
+
 class TestExport:
     def _seed(self, conn):
         conn.execute("INSERT INTO statements (id, bank_name, parser_version, statement_month) VALUES ('s1','t','1','2026-01')")
@@ -202,3 +295,24 @@ class TestExportInternals:
         header = client.get("/api/transactions/export?format=csv").text.splitlines()[0].split(",")
         assert "source" in header and "confidence" in header
         assert client.get("/api/transactions/export?format=json").json()[0]["source"] == "llm"
+
+
+@pytest.mark.parametrize("field", ["llm_base_url", "ollama_url"])
+@pytest.mark.parametrize("method, path", [("PUT", "/api/config/llm"), ("POST", "/api/config/llm/test")])
+def test_an_address_with_a_password_is_refused(client_conn, field, method, path):
+    from finance_copilot.db.queries.app_settings import set_llm_config
+    from finance_copilot.model_config import NOT_AN_ADDRESS
+
+    client, conn = client_conn
+    bad = "https://me:secret@one.example/v1"
+    before = client.get("/api/config/llm").json()
+    with patch("httpx.get") as get, patch("httpx.post") as post:
+        answer = client.request(method, path, json={"llm_provider": "openai", field: bad})
+        assert (answer.status_code, answer.json()["detail"]) == (422, NOT_AN_ADDRESS)
+        get.assert_not_called()
+        post.assert_not_called()
+    assert client.get("/api/config/llm").json() == before
+    # One stored by an older version is sent back with every save of the form.
+    set_llm_config(conn, {field: bad})
+    conn.commit()
+    assert client.put("/api/config/llm", json={field: bad, "llm_model": "m"}).status_code == 200

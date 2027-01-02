@@ -46,6 +46,7 @@ _STORE_WAIT_S = 10.0
 STOPPED = {
     "stopped": "This answer was stopped before it was finished.",
     "replaced": "Your data was restored or deleted while this was being answered. Ask again.",
+    "model_changed": "The model was changed, so this answer was stopped.",
     "out_of_time": "This took too long, so it was stopped.",
     "too_many_steps": "I could not finish this answer.",
     "bad_tool_calls": "I could not finish this answer.",
@@ -64,6 +65,12 @@ class Busy(Exception):
     """Why no turn starts now. The message is for the person."""
 
 
+class Moved(Exception):
+    """The model was changed before the turn started, so nothing was asked."""
+
+
+MOVED = "The model was just changed, so this was not sent. Send it again."
+BEING_CHECKED = "The built-in model is being checked. Try again when it finishes."
 _STOP_WAIT_S = 5.0  # for a stopped turn to end, before a new one is refused
 _GRACE_S = 0.25  # for the server to notice that the last request was closed
 # Whether the built-in model is being checked: set by check.py, which knows.
@@ -76,6 +83,7 @@ checking_locally: Callable[[], bool] = _never
 
 _lock = threading.Lock()
 _running: dict[str, Turn] = {}  # by conversation id
+_ended: dict[tuple[str, str], float] = {}  # when the last turn ended, by where it was asked
 
 
 def _claim(turn: Turn) -> None:
@@ -84,7 +92,7 @@ def _claim(turn: Turn) -> None:
     while True:
         with _lock:
             if local and checking_locally():
-                raise Busy("The built-in model is being checked. Try again when it finishes.")
+                raise Busy(BEING_CHECKED)
             other = _running.get(turn.conversation_id)
             why = "This conversation is still answering."
             if other is None and local:
@@ -103,18 +111,30 @@ def answering_locally() -> bool:
         return any(t.provider.provider == "local" for t in _running.values())
 
 
+def _asked_at(provider: ChatProvider) -> tuple[str, str]:
+    return provider.provider, getattr(provider, "_url", "")
+
+
+def asked_since(provider: ChatProvider, since: float) -> bool:
+    """Whether a question was with the same server as `provider` at any time after `since`."""
+    there = _asked_at(provider)
+    with _lock:
+        return _ended.get(there, 0) > since or any(_asked_at(t.provider) == there for t in _running.values())
+
+
 def _release(turn: Turn) -> None:
     with _lock:
         if _running.get(turn.conversation_id) is turn:
             del _running[turn.conversation_id]
+            _ended[_asked_at(turn.provider)] = time.monotonic()
 
 
-def stop(conversation_id: str | None = None) -> None:
+def stop(conversation_id: str | None = None, reason: str = "stopped") -> None:
     """Stop the turn of one conversation, or with no id every turn."""
     with _lock:
         found = [t for key, t in _running.items() if conversation_id in (None, key)]
     for turn in found:
-        turn.cancel.set()
+        turn.cancel.set(reason)
 
 
 class Mode:
@@ -336,8 +356,8 @@ class Turn:
                 greeted = asking and len(asked) == 1 and is_greeting(self.question)
                 offered = [] if greeted else [
                     replace(t, allowed=t.name in allowed) for t in tools.chat_tools(conn)]
-                system = _GREETED if greeted else prompt.system_text(
-                    start or prompt.facts(conn, clock.today()), hide)
+                known = start or prompt.facts(conn, clock.today())
+                system = _GREETED + prompt.name_line(known, hide) if greeted else prompt.system_text(known, hide)
                 if asking:
                     *told, question = turns[-1]
                     sent = history(system, [*turns[:-1], told], question.content)
@@ -593,15 +613,18 @@ def _ask_again(conn: sqlite3.Connection, turn: Turn) -> None:
 
 def begin(
     conn: sqlite3.Connection, conversation_id: str, question: str | None, provider: ChatProvider, *, save: bool,
-    hide: bool, after: str | None = None, mode: str | None = None,
+    hide: bool, after: str | None = None, mode: str | None = None, still: Callable[[], bool] = lambda: True,
 ) -> Turn:
     """Claim the conversation, store the question and start answering. With `after`, a
     change approved, it goes on from that change. With neither the last question is asked
-    again, and its answer replaced: a failed or stopped one, or a whole one with no change. Raises Busy, store.Replaced,
-    ActionError (a restore has its turn) and sqlite3.OperationalError."""
+    again, and its answer replaced: a failed or stopped one, or a whole one with no change.
+    `still` says whether `provider` is the one connected: it was not yet stopped by a change
+    made before the conversation was claimed. Raises Busy, Moved, store.Replaced, ActionError (a restore has its turn) and sqlite3.OperationalError."""
     turn = Turn(conversation_id, question, provider, hide)
     _claim(turn)
     try:
+        if not still():  # a change from here on finds the turn, and stops it
+            raise Moved
         if get_dev_mode(conn):  # once: a switch made while it answers counts from the next
             turn.trace = measure.Trace(hidden=hide)
         if not save:

@@ -141,10 +141,16 @@ class AutoAnnotateResult(BaseModel):
     # transaction still waiting on the LLM from that point counts as llm_failed
     # and stays unlabelled for the next run. The UI shows this message.
     llm_error: str | None = None
+    # Set when a switch since this job was given its model is why it left something: what the
+    # person has chosen now. The UI then says so, and does not blame the model in use.
+    model_changed: Literal["other", "none"] | None = None
     # Set when the embedding provider failed mid-run and retrieval was switched
     # off for the rest of it (rows went straight to the plain LLM, which is less
     # accurate). Not set when embeddings are simply configured off.
     embed_error: str | None = None
+    # Whether the built-in matcher could not be downloaded, so nothing was matched with
+    # similar transactions. The next run tries again.
+    matching_failed: bool = False
     # Set when the few-shot (rag_prompted) prompt kept failing and was switched
     # off for the rest of the run: its rows fell back to the plain prompt,
     # which is much less accurate. The UI notes it like embed_error.

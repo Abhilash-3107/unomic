@@ -169,6 +169,9 @@ def find_similar(
     before_txn_date restricts donors to transactions dated strictly earlier -
     used by the time-split eval harness to prevent retrieval leakage (a replayed
     transaction must never retrieve donors that didn't exist yet).
+
+    Nothing while the store still holds vectors of another size (vec_dimension_changed):
+    none of them is from the active model.
     """
     blob = _serialize_embedding(query_embedding)
     excluded = set(exclude_transaction_ids or [])
@@ -180,10 +183,15 @@ def find_similar(
     # silently degrade to plain LLM. Widen the fetch whenever any post-filter is
     # in play (i.e. always) so top_k eligible donors survive filtering.
     fetch_limit = max(50, (top_k + len(excluded)) * 10)
-    rows = conn.execute(
-        "SELECT transaction_id, distance FROM vec_items WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
-        (blob, fetch_limit),
-    ).fetchall()
+    try:
+        rows = conn.execute(
+            "SELECT transaction_id, distance FROM vec_items WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
+            (blob, fetch_limit),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        if vec_dimension_changed(conn):
+            return []
+        raise
 
     if not rows:
         return []

@@ -12,6 +12,11 @@ describe('PageHeader', () => {
     expect(screen.getByRole('button', { name: 'Export' })).toBeInTheDocument()
   })
 
+  it('has no button but its own actions', () => {
+    render(<PageHeader title="Money Map" actions={<button>Export</button>} />)
+    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Export'])
+  })
+
   it('names the tab after the page', () => {
     render(<PageHeader title="Money Map" />)
     expect(document.title).toBe('Money Map - Unomic')

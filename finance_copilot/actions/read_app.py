@@ -23,6 +23,7 @@ from finance_copilot.db.queries.app_settings import (
     get_confidence_threshold,
     get_dev_mode,
     get_llm_config,
+    model_chosen,
 )
 from finance_copilot.db.restore_points import list_restore_points
 from finance_copilot.model_config import shown_address
@@ -135,6 +136,8 @@ class GetJob:
         problem = None
         if row["status"] == "failed":
             problem = "It stopped with an error. The app shows what happened."
+        elif row["status"] == "queued" and row["kind"] == "annotate" and not model_chosen(conn):
+            problem = "It waits for the person to choose which AI to use, or none, in the app."
         return GetJob.Output(
             facts=JobFacts(
                 id=row["id"], kind=_KINDS[row["kind"]], status=row["status"], processed=row["processed"] or 0,

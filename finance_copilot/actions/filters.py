@@ -28,7 +28,7 @@ from finance_copilot.actions.errors import ActionError
 from finance_copilot.db.connection import fold
 from finance_copilot.db.queries.common import UNCATEGORIZED
 from finance_copilot.db.queries.months import MONTH_PATTERN
-from finance_copilot.db.queries.people import get_person
+from finance_copilot.db.queries.people import get_person, match_tokens
 from finance_copilot.db.queries.transactions import payee_keys_matching
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -158,10 +158,11 @@ _MATCHES_NOTHING = "\x00@"
 
 
 def _match_text(conn: sqlite3.Connection, person_id: str) -> str | None:
+    """What the `person` filter takes for them: their id, when there is something to find them by."""
     person = get_person(conn, person_id)
     if person is None:
         raise ActionError("not_found", f"There is no person with the id {person_id!r}. list_people has them.")
-    return (person["upi"] or "").strip() or None
+    return person["id"] if match_tokens(person) else None
 
 
 def _known_names(conn: sqlite3.Connection, asked: list[str], column: str, level: str, always: str) -> list[str]:

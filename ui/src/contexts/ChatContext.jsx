@@ -2,11 +2,11 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { api, ApiError, apiStream } from '../lib/api.js'
 import { readEvents } from '../lib/chatStream.js'
 import { couldnt } from '../lib/errors.js'
-import { announceDecided } from '../lib/undone.js'
+import { announceDecided, useOnUndone } from '../lib/undone.js'
 import { useApprovals } from './ApprovalsContext.jsx'
 import { useToast } from './ToastContext.jsx'
 
-// Ask Solon: whether it can be used, its conversations, and the answers being written. It lives
+// Ask Solon: whether it can answer, its conversations, and the answers being written. It lives
 // above the router, so an answer goes on while the person moves between the side panel, the
 // full screen and other pages.
 
@@ -25,7 +25,7 @@ const browserMode = () => {
 const sendMode = () => (browserMode() === 'answer' ? 'answer' : 'ask')
 
 const NONE = {
-  status: null, statusError: null, ready: false, offered: false, outdated: false, onlyAnswers: false, refreshStatus: () => {}, saveStatus: () => {},
+  status: null, statusError: null, canAnswer: false, onlyAnswers: false, refreshStatus: () => {}, saveStatus: () => {},
   panelOpen: false, threads: new Map(), onScreen: null, cardMemory: new Map(),
 }
 const ChatContext = createContext(NONE)
@@ -33,9 +33,11 @@ const ChatContext = createContext(NONE)
 export const isDraft = key => key.startsWith('draft-')
 
 // `running`: the server says a turn is being run here, which may be another tab's. `goOn`:
-// the change it can be gone on from, one approved somewhere else.
+// the change it can be gone on from, one approved somewhere else. `waiting`: a question not
+// taken until the model is agreed to. `resume`: what else goes on then, a change approved
+// (its id) or the last question again (true).
 const empty = uid => ({
-  uid, title: '', messages: [], loaded: true, loadError: null, turn: null, input: '', waiting: null,
+  uid, title: '', messages: [], loaded: true, loadError: null, turn: null, input: '', waiting: null, resume: null,
   running: false, goOn: null,
 })
 
@@ -177,23 +179,29 @@ export function ChatProvider({ children }) {
     write(all => (all.has(key) ? new Map(all).set(key, { ...all.get(key), ...change(all.get(key)) }) : all))
   }, [write])
 
-  const took = useCallback(next => {
+  // `agreed`: the conversation a yes was just given in, which sends its own question.
+  const took = useCallback((next, agreed) => {
     statusNow.current = next
     setStatus(next)
     setStatusError(null)
-  }, [])
-  const refreshStatus = useCallback(() => {
+    // Nothing is left to agree to: what waited for it goes back to the box.
+    if (next.consent_needed || ![...held.current.values()].some(t => t.waiting != null || t.resume)) return
+    write(all => new Map([...all].map(([key, t]) => [key, key === agreed ? t
+      : { ...t, input: together(t.input, t.waiting ?? ''), waiting: null, resume: null }])))
+  }, [write])
+  // `look`: the server asks once more where the model runs.
+  const refreshStatus = useCallback(({ look = false } = {}) => {
     const mine = ++latestStatus.current
-    api.get('/chat/status').then(
+    return api.get(look === true ? '/chat/status?look=true' : '/chat/status').then(
       answer => { if (mine === latestStatus.current && answer?.state) took(answer) },
       e => { if (mine === latestStatus.current) setStatusError(e) },
     )
   }, [took])
   // The answer to a change of settings: newer than any question still out.
-  const saveStatus = useCallback(async json => {
+  const saveStatus = useCallback(async (json, agreed) => {
     const answer = await api.put('/chat/settings', json)
     latestStatus.current += 1
-    took(answer)
+    took(answer, agreed)
     return answer
   }, [took])
 
@@ -203,15 +211,20 @@ export function ChatProvider({ children }) {
     return () => window.removeEventListener('focus', refreshStatus)
   }, [refreshStatus])
 
-  const checking = status?.state === 'checking'
+  // A change just approved can be one of the model.
+  useOnUndone(refreshStatus)
+
+  // Both end by themselves.
+  const passing = ['checking', 'downloading'].includes(status?.state)
   useEffect(() => {
-    if (!checking) return undefined
+    if (!passing) return undefined
     const timer = setInterval(refreshStatus, CHECK_POLL_MS)
     return () => clearInterval(timer)
-  }, [checking, refreshStatus])
+  }, [passing, refreshStatus])
 
-  const ready = status?.state === 'ready'
-  const outdated = !ready && Boolean(status?.outdated)
+  // Solon is always on the screens. Without this it is there to be read, and says why it
+  // takes no question where the message box would be.
+  const canAnswer = Boolean(status?.can_answer)
 
   // Only answers, as the app holds it.
   const [kept, setKept] = useState(browserMode)
@@ -232,21 +245,16 @@ export function ChatProvider({ children }) {
     await saveStatus({ only_answers: only })
     forgetKept()
   }, [saveStatus, forgetKept])
-  // Whether Solon is on the screens. After an update that asks for a new check it stays,
-  // to be read, with the check where the message box was.
-  const offered = ready || outdated
-  // Closed with the rest of chat, and not opened again by its coming back.
-  const unready = Boolean(status) && !offered
-  useEffect(() => { if (unready) setPanelOpen(false) }, [unready])
 
   const loadConversations = useCallback(() => {
     setConversationsError(null)
     api.get('/chat/conversations').then(
-      list => setConversations(Array.isArray(list) ? list : []),
+      // One with no title holds nothing: its first question was refused.
+      list => setConversations(Array.isArray(list) ? list.filter(c => c.title) : []),
       setConversationsError,
     )
   }, [])
-  useEffect(() => { if (offered) loadConversations() }, [offered, loadConversations])
+  useEffect(loadConversations, [loadConversations])
 
   const listed = useCallback((id, title) => {
     setConversations(list => [
@@ -320,6 +328,31 @@ export function ChatProvider({ children }) {
     }
   }, [fetched, put])
 
+  // Refused because of the model, which the screen had not heard of: there is none, it is to be
+  // agreed to first, or it is another than `before`, when the question was sent. What stands in for the box says so, and not the answer too. A question
+  // not taken waits there or goes back to the box. What the server has kept goes on once agreed.
+  const notTaken = useCallback((id, before) => {
+    const now = held.current.get(id)
+    const { can_answer: can, consent_needed: needed } = statusNow.current ?? {}
+    const other = before?.host !== statusNow.current?.host || before?.model !== statusNow.current?.model
+    if ((can && !needed && !other) || !now?.turn) return false
+    const { question, stored, after, old = null } = now.turn
+    const next = { ...now, turn: null, messages: old ? [...now.messages, ...old] : now.messages }
+    if (question && !stored) {
+      const at = now.messages.findLastIndex(m => m.role === 'user')
+      next.messages = now.messages.filter((_, i) => i !== at)
+      if (can && needed) next.waiting = question
+      else next.input = together(now.input, question)
+      // It holds nothing, so the list does not show it either.
+      if (!next.messages.length) setConversations(list => list.filter(c => c.id !== id))
+    } else {
+      next.goOn = after ?? now.goOn
+      if (can && needed) next.resume = after ?? true
+    }
+    put(id, next)
+    return true
+  }, [put])
+
   const load = useCallback(async id => {
     update(id, () => ({ loaded: false, loadError: null }))
     try {
@@ -374,6 +407,7 @@ export function ChatProvider({ children }) {
     const { signal } = controller
     controllers.current.set(key, controller)
     let id = key
+    const before = statusNow.current
     const turn = change => update(id, t => (t.turn ? { turn: { ...t.turn, ...change(t.turn) } } : {}))
     // A whole answer asked again comes back where the new one does not.
     const fail = (error, canRetry) => update(id, t => (t.turn ? {
@@ -450,14 +484,19 @@ export function ChatProvider({ children }) {
     } catch (e) {
       if (signal.aborted) return
       if (e instanceof ApiError) {
-        // A refusal can mean the model is no longer ready, or consent is wanted again.
-        fail(e.message || "Couldn't get an answer.", e.status !== 404 && e.status !== 422)
+        // A refusal can mean that no model is connected any more, or that consent is wanted.
         if (e.status === 409) {
-          refreshStatus()
-          refused(id, question)
-        } else {
-          reload(id)
+          await refreshStatus()
+          if (signal.aborted) return
+          if (notTaken(id, before)) {
+            // No card says it.
+            if (statusNow.current.can_answer && !statusNow.current.consent_needed) toast(e.message, 'error')
+            return
+          }
         }
+        fail(e.message || "Couldn't get an answer.", e.status !== 404 && e.status !== 422)
+        if (e.status === 409) refused(id, question)
+        else reload(id)
       } else {
         fail("Couldn't get an answer. Unomic isn't answering.", true)
         reload(id)
@@ -465,7 +504,7 @@ export function ChatProvider({ children }) {
     } finally {
       if (controllers.current.get(id) === controller) controllers.current.delete(id)
     }
-  }, [update, write, say, listed, refreshStatus, refreshApprovals, reload, refused, textOf])
+  }, [update, write, say, listed, refreshStatus, refreshApprovals, reload, refused, notTaken, textOf, toast])
 
   // True when the message was taken. What else is in the box stays there.
   const send = useCallback((text, key = current.current) => {
@@ -473,8 +512,8 @@ export function ChatProvider({ children }) {
     const thread = held.current.get(key)
     if (!question || !thread) return false
     const rest = thread.input.trim() === question ? '' : thread.input
-    // While a new check is wanted, the words wait in the box.
-    if (thread.turn?.running || statusNow.current?.outdated) {
+    // Until Solon can answer, the words wait in the box.
+    if (thread.turn?.running || !statusNow.current?.can_answer) {
       update(key, () => ({ input: together(rest, question) }))
       return false
     }
@@ -495,7 +534,11 @@ export function ChatProvider({ children }) {
   // Goes on from a change approved here, while it is still the last thing said.
   const goOn = useCallback((key, id) => {
     const thread = held.current.get(key)
-    if (!thread || statusNow.current?.outdated || thread.turn?.running || thread.running || askedLast(thread) !== id) return false
+    if (!thread || !statusNow.current?.can_answer || thread.turn?.running || thread.running || askedLast(thread) !== id) return false
+    if (statusNow.current.consent_needed) {
+      update(key, () => ({ goOn: id, resume: id }))
+      return false
+    }
     update(key, () => ({ goOn: null, turn: starting(null, { after: id }) }))
     run(key, null, { after: id })
     return true
@@ -586,17 +629,26 @@ export function ChatProvider({ children }) {
   const setWaiting = useCallback((key, waiting) => update(key, () => ({ waiting })), [update])
   // Not agreed to: the question is not sent, and its words are put back in the box.
   const notNow = useCallback(key => {
-    update(key, t => ({ input: together(t.input, t.waiting ?? ''), waiting: null }))
+    update(key, t => ({ input: together(t.input, t.waiting ?? ''), waiting: null, resume: null }))
   }, [update])
 
-  const agree = useCallback(async () => {
+  // `shown`: the host and the model on the screen, which are what is agreed to. Where another
+  // window has changed the model since, the card asks about that one, or the question goes back
+  // to the box.
+  const agree = useCallback(async shown => {
     const key = current.current
-    await saveStatus({ agree: true })
-    const waiting = held.current.get(key)?.waiting
-    if (waiting == null) return
-    update(key, () => ({ waiting: null }))
-    send(waiting, key)
-  }, [saveStatus, send, update])
+    const answer = await saveStatus({ agree: shown }, key)
+    if (answer.consent_needed) return
+    const { waiting, resume } = held.current.get(key) ?? {}
+    if (answer.host !== shown.host || answer.model !== shown.model) {
+      notNow(key)
+      return
+    }
+    update(key, () => ({ waiting: null, resume: null }))
+    if (waiting != null) send(waiting, key)
+    else if (resume === true) retry(key)
+    else if (resume) goOn(key, resume)
+  }, [saveStatus, send, retry, goOn, notNow, update])
 
   const forget = useCallback(ids => {
     for (const id of ids) {
@@ -628,7 +680,10 @@ export function ChatProvider({ children }) {
 
   const openPanel = useCallback(() => {
     const at = document.activeElement
-    if (at && !at.closest('[data-chat-panel]')) opener.current = at
+    if (at && !at.closest('[data-chat-panel]')) {
+      opener.current = at
+      at.blur() // what stands in for the box takes the keyboard only when nothing has it
+    }
     setPanelOpen(true)
     setPanelAsked(n => n + 1)
   }, [])
@@ -637,26 +692,24 @@ export function ChatProvider({ children }) {
     givesBack.current = !keepFocus
     setPanelOpen(false)
   }, [])
-  // The keyboard goes back to what opened the panel once the page is drawn without it: Ask
-  // Solon's own button is on the page only then, and is a new one.
+  // The keyboard goes back to what opened the panel once the page is drawn without it.
   useLayoutEffect(() => {
     if (panelOpen || !givesBack.current) return
     givesBack.current = false
     const from = opener.current
-    const back = from?.matches('[data-ask-button]') ? document.querySelector('[data-ask-button]')
-      : from?.isConnected && from !== document.body && from
-    ;(back || document.getElementById('main'))?.focus()
+    const back = from?.isConnected && from !== document.body ? from : document.getElementById('main')
+    back?.focus()
   }, [panelOpen])
 
   const value = useMemo(() => ({
     cardMemory: cardMemory.current,
-    status, statusError, ready, offered, outdated, refreshStatus, saveStatus, agree,
+    status, statusError, canAnswer, refreshStatus, saveStatus, agree,
     conversations, conversationsError, loadConversations,
     threads, currentKey, open, reload, newChat, send, stop, retry, goOn, decidedChange, suggest, setInput, setWaiting,
     notNow, remove, removeAll, onScreen, setOnScreen, subscribe, textOf, noteShown,
     onlyAnswers, setOnlyAnswers,
     panelOpen, panelAsked, openPanel, closePanel,
-  }), [status, statusError, ready, offered, outdated, refreshStatus, saveStatus, agree, conversations, conversationsError,
+  }), [status, statusError, canAnswer, refreshStatus, saveStatus, agree, conversations, conversationsError,
     loadConversations, threads, currentKey, open, reload, newChat, send, stop, retry, goOn, decidedChange, suggest, setInput,
     setWaiting, notNow, remove, removeAll, onScreen, panelOpen, panelAsked, openPanel, closePanel, subscribe, textOf, noteShown, onlyAnswers, setOnlyAnswers])
 

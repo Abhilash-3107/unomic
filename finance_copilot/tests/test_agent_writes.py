@@ -216,7 +216,7 @@ NO_UNDO = {"close_month", "delete_statement"}
 
 
 def test_every_ledger_write_has_a_case():
-    assert sorted(ARGUMENTS) == sorted(a.name for a in actions() if a.effect == "write" and not a.outside)
+    assert sorted(ARGUMENTS) == sorted(a.name for a in actions() if a.effect == "write" and not a.outside and not a.app_only)
 
 
 @pytest.mark.parametrize("name", sorted(ARGUMENTS))
@@ -285,7 +285,7 @@ def test_set_category_needs_to_be_told_which(conn, given):
 
 
 @pytest.mark.parametrize("name, field", [
-    ("set_category", "how"), ("set_category", "source"), ("set_category", "confidence"),
+    ("set_category", "how"), ("set_category", "source"), ("set_category", "shown"), ("set_category", "confidence"),
     ("set_category", "values"), ("apply_rule", "skip_transaction_ids"), ("confirm_guess", "guesses_only"),
 ])
 def test_what_only_the_app_may_say_is_refused(conn, name, field):

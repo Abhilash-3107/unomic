@@ -95,11 +95,12 @@ def move_to_bin(conn: sqlite3.Connection, statement_id: str, *, account_label: s
     delete_payments(conn, ids)
     conn.execute("DELETE FROM statements WHERE id = ?", (statement_id,))
     delete_empty_accounts(conn)
-    # Its sort that was still waiting has nothing left to sort.
-    contents["was_waiting_to_sort"] = conn.execute(
-        "DELETE FROM annotation_jobs WHERE statement_id = ? AND status = 'queued' AND kind = 'annotate'",
-        (statement_id,),
-    ).rowcount > 0
+    # Its sort that was still waiting has nothing left to sort. The model it was given waits here.
+    waiting = conn.execute(
+        "DELETE FROM annotation_jobs WHERE statement_id = ? AND status = 'queued' AND kind = 'annotate' "
+        "RETURNING model", (statement_id,),
+    ).fetchall()
+    contents["was_waiting_to_sort"] = {"model": waiting[0]["model"]} if waiting else False
     contents["pairs_made"] = _pair_what_is_left(conn)
     conn.execute(
         "INSERT OR REPLACE INTO statement_bin (statement_id, account_label, span, payments, contents) "

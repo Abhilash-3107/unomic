@@ -20,6 +20,7 @@ from finance_copilot.db.queries.common import parse_string_list
 from finance_copilot.db.queries.learned_rules import would_teach
 from finance_copilot.db.queries.months import month_label
 from finance_copilot.db.queries.payee import with_payee
+from finance_copilot.db.queries.people import payees_shown
 from finance_copilot.pipeline.sources import (
     MACHINE_SOURCES,
     REVIEWABLE_SOURCES,
@@ -38,7 +39,7 @@ _FACTS = {
     "annotations": {"category": "Category", "subcategory": "Subcategory", "merchant": "Merchant", "tags": "Tags"},
     "transaction_group_members": {"group_id": "Group", "role": "Role", "people": "People", "txn_type": "Type",
                                   "labels": "Labels"},
-    "people": {"name": "Name", "upi": "Match", "relationship": "Relationship"},
+    "people": {"name": "Name", "upi": "Match", "payees": "Payees", "relationship": "Relationship"},
     "transaction_groups": {"name": "Name", "note": "Note", "labels": "Labels"},
     "payee_names": {"name": "Name"},
     "user_rules": {"pattern": "Pattern", "category_id": "Category", "subcategory_id": "Subcategory",
@@ -56,7 +57,7 @@ _KINDS = {"amount": "money", "max_amount": "money", "txn_date": "date"} | dict.f
     "category", "subcategory", "category_id", "subcategory_id", "group_id", "account_id", "role", "txn_type"), "words")
 # What transactions are recognised by. One digit decides which, so it is shown with all of
 # them; a summary, which is kept for a year, still masks.
-_EXACT = frozenset({("people", "upi"), ("user_rules", "pattern")})
+_EXACT = frozenset({("people", "upi"), ("people", "payees"), ("user_rules", "pattern")})
 # Rows whose presence is the fact.
 _PRESENCE = {
     "transaction_links": "Linked", "transfer_unpaired": "Kept apart", "month_closes": "Closed",
@@ -107,7 +108,10 @@ def _whole_request(conn: sqlite3.Connection, row: sqlite3.Row, entries: list[Ent
         old, new = was.get("name"), now.get("name")
         if old and new and old != new and in_summary(old) == in_summary(new) \
                 and request.startswith("Rename "):
-            return f"Rename {in_summary(old, None, mask=False)} to {in_summary(new, None, mask=False)}"
+            # What follows the names, such as how many transactions go with it, stays.
+            rest = request.removeprefix(f"Rename {in_summary(old)} to {in_summary(new)}")
+            return f"Rename {in_summary(old, None, mask=False)} to {in_summary(new, None, mask=False)}" \
+                   + (rest if rest != request else "")
     rule_id = json.loads(row["input_json"] or "{}").get("rule_id")
     if rule_id and row["action"] in _ONE_RULE:
         patterns.append((read_row(conn, "user_rules", {"id": rule_id}) or {}).get("pattern"))
@@ -459,6 +463,8 @@ class _Words:
             return "Yes"
         if column == "enabled":
             return "Yes" if value else "No"
+        if column == "payees":
+            return payees_shown({"payees": value}) or None
         if column in ("tags", "labels"):
             return parse_string_list(value) or None
         if column == "people":

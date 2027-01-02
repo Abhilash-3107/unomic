@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runPython } from './pdf.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -60,6 +61,11 @@ export const FIXTURE_CSV_EXPORT_OCT = fixture('sample_export_oct.csv')
 export const FIXTURE_CSV_EXPORT_NOV = fixture('sample_export_nov.csv')
 export const FIXTURE_XLSX = fixture('sample_statement.xlsx')
 export const FIXTURE_XLS = fixture('sample_statement.xls')
+
+/** A fixture PDF that opens only with this password (made by finance_copilot/tests/locked_pdf.py). */
+export function lockedPdf(file, password) {
+  return runPython([path.resolve(here, '../../finance_copilot/tests/locked_pdf.py'), file, password])
+}
 
 export function uploadFixture(api) {
   return api.upload('/statements/upload', 'sample_statement.pdf', readFileSync(FIXTURE_PDF), 'application/pdf')

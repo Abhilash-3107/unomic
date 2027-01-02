@@ -5,7 +5,7 @@ import { test, expect } from '../fixtures.js'
 import { uploadNeftFixtures, uploadTransferFixtures } from '../lib/statement.js'
 import { loadLongLedger } from '../lib/longLedger.js'
 import {
-  PERIOD_WORDS, figureNear, firstRupees, open, openEveryTotal, rupeeFigures, sectionOf, skipToPayment, visibleSpend, waitForRows,
+  PERIOD_WORDS, figureNear, firstRupees, open, openEveryTotal, rupeeFigures, sectionOf, skipToPayment, visibleSpend, waitForRows, openDetails, lendToSomeone,
 } from '../lib/ui.js'
 
 // A figure that stands alone on its line, as an amount does in a list row.
@@ -192,6 +192,46 @@ test.describe('J2 numbers agree', () => {
     }
   })
 
+  // October has refunds and paybacks, November has guesses and transactions without a category.
+  for (const month of ['2026-10', '2026-11']) {
+    test(`each row of Spent opens what it is made of in ${monthName(month)}, and Back is the month again`, async ({ page, app }) => {
+      // A filter left on one account does not narrow what was spent in all of them.
+      const [account] = await app.api.get('/accounts')
+      await page.addInitScript((id) => { if (!sessionStorage.seen) { sessionStorage.seen = 1; localStorage.setItem('fc_account_id', id) } }, account.id)
+      await open(page, `/month/${month}`)
+      const rows = page.getByRole('region', { name: 'Spent' }).locator('[data-row="category"]')
+      await expect(rows.first()).toBeVisible()
+      const listed = []
+      for (const item of await rows.all()) listed.push(await readRow(item))
+      expect(listed.length).toBeGreaterThanOrEqual(4)
+      let refunded = 0
+      for (const { label, amount } of listed) {
+        await rows.filter({ hasText: label }).getByRole('link').click()
+        await expect(page).toHaveURL(/#\/transactions/)
+        await waitForRows(page)
+        await expect(page.getByRole('combobox', { name: 'Period' })).toHaveValue(month)
+        const line = page.getByText(/^\d+ transactions? · ₹/).first()
+        // After refunds, which is said a moment after the totals, where there were any.
+        const figure = async () => {
+          const text = await line.innerText()
+          const after = /(₹[\d,]+) after refunds and paybacks$/.exec(text)
+          return firstRupees(after ? after[1] : text.split('·')[1])
+        }
+        await expect.poll(figure, { message: `${label} on This month and its list` }).toBe(amount)
+        if (/after refunds/.test(await line.innerText())) refunded += 1
+        // The line counts and adds up the rows under it.
+        const cells = await page.getByRole('row').locator('td[data-label="Amount"]').allInnerTexts()
+        const out = sum(cells.filter((c) => !c.trim().startsWith('+')).map((c) => firstRupees(c)))
+        expect({ rows: cells.length, out: Math.round(out) })
+          .toEqual({ rows: Number.parseInt(await line.innerText(), 10), out: firstRupees((await line.innerText()).split('·')[1]) })
+        await page.goBack()
+        await expect(page).toHaveURL(new RegExp(`#/month/${month}$`))
+        await expect(rows.first()).toBeVisible()
+      }
+      if (month === '2026-10') expect(refunded, 'rows that say what was refunded').toBeGreaterThan(0)
+    })
+  }
+
   test('Spent on This month and the API say the same', async ({ page, app }) => {
     await open(page, '/month')
     const out = await figureNear(page, 'Spent')
@@ -243,8 +283,17 @@ test.describe('J2 numbers agree over a year on Money Map', () => {
     await page.goBack()
     await expect(page.getByRole('region', { name: 'An average month' })).toBeVisible()
 
-    await findings.filter({ hasText: 'repeats every month' }).click()
-    await expect(page.getByRole('region', { name: 'Repeats every month' })).toBeInViewport()
+    const repeating = findings.filter({ hasText: 'repeats every month' })
+    await repeating.click()
+    const repeats = page.getByRole('region', { name: 'Repeats every month' })
+    await expect(repeats).toBeInViewport()
+    // The finding's figure is the charges the list it opens holds.
+    const charges = []
+    for (const row of await repeats.locator('[data-part="spending"] [data-row="repeat"]').filter({ visible: true }).all()) {
+      charges.push(rupeeFigures(await row.innerText()).at(-1))
+    }
+    expect(charges.length, 'charges listed').toBeGreaterThanOrEqual(3)
+    expect(sum(charges)).toBe(firstRupees(await repeating.innerText()))
   })
 
   test('a finding takes the focus to its evidence', async ({ page }) => {
@@ -334,7 +383,9 @@ test.describe('J2 numbers agree', () => {
     await app.loadDemo()
   })
 
-  test('People says what each per-person figure counts and over what period', async ({ page }) => {
+  test('People says what each per-person figure counts and over what period', async ({ page, app }) => {
+    // Totals and their sentence are shown once something is owed.
+    await lendToSomeone(app)
     await open(page, '/people')
     await expect(page.getByRole('list', { name: 'People' }).getByRole('listitem').first()).toBeVisible()
     await expect(page.getByRole('main')).toContainText(PERIOD_WORDS, { useInnerText: true })
@@ -412,8 +463,7 @@ test.describe('J2 renaming', () => {
   async function startRename(page, rowName) {
     await open(page, '/transactions')
     await waitForRows(page)
-    await page.getByRole('row', { name: rowName }).first().click()
-    await expect(page.getByText('As printed on the statement')).toBeVisible()
+    await page.getByRole('row', { name: rowName }).first().locator('[data-txn-id]').click()
     await page.getByRole('button', { name: 'Rename' }).click()
   }
 
@@ -429,7 +479,8 @@ test.describe('J2 renaming', () => {
     await expect(row).not.toContainText(/·\s*UPI/)
     await expect(row).not.toContainText('AMIT.LANDLORD@OKSBI')
 
-    await row.click()
+    await row.locator('[data-txn-id]').click()
+    await openDetails(page)
     await expect(page.getByText('As printed on the statement')).toBeVisible()
     await expect(page.getByText(/UPI\/AMIT\.LANDLORD@OKSBI\//)).toBeVisible()
     await page.getByRole('button', { name: 'Rename' }).click()
@@ -523,6 +574,7 @@ test.describe('J2 renaming', () => {
 
     await startRename(page, /Swiggy/)
     // Opening the note form closes the rename form, and starts from the note the row shows.
+    await openDetails(page)
     await page.getByRole('button', { name: 'Edit note' }).click()
     await expect(page.getByRole('textbox', { name: 'Name' })).toHaveCount(0)
     await expect(page.getByRole('textbox', { name: 'Your note' })).toHaveValue(upiNote)
@@ -530,6 +582,7 @@ test.describe('J2 renaming', () => {
     await page.keyboard.press('Enter')
     const panel = page.getByRole('dialog').filter({ hasText: 'As printed on the statement' })
     await expect(panel).toContainText('Your noteZebra crossing party')
+    await expect(panel.getByText('Zebra crossing party')).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(page.getByRole('row', { name: /Swiggy.*Zebra crossing party/ })).toHaveCount(1)
 
@@ -545,16 +598,19 @@ test.describe('J2 renaming', () => {
     await page.keyboard.press('Control+K')
     await page.getByRole('combobox', { name: 'Search' }).fill('zebra crossing')
     await page.getByRole('option', { name: /Swiggy/ }).click()
-    await expect(page.getByText('As printed on the statement')).toBeVisible()
-    await expect(panel).toContainText(swiggy.raw_description)
-    await expect(panel).toContainText('Zebra crossing party')
+    // Closed, "More" says it holds a note; open, it shows it.
+    await expect(panel.getByRole('button', { name: 'More Note' })).toBeVisible()
+    await openDetails(page)
+    await expect(panel.getByText(swiggy.raw_description)).toBeVisible()
+    await expect(panel.getByText('Zebra crossing party')).toBeVisible()
     await page.keyboard.press('Escape')
     await open(page, '/transactions?q=zebra')
     await waitForRows(page)
     await expect(page.getByRole('row')).toHaveCount(2)
 
     // Clear it: the UPI note is back on the row, and the search no longer finds it.
-    await page.getByRole('row', { name: /Zebra crossing party/ }).click()
+    await page.getByRole('row', { name: /Zebra crossing party/ }).locator('[data-txn-id]').click()
+    await openDetails(page)
     await page.getByRole('button', { name: 'Edit note' }).click()
     await page.getByRole('button', { name: 'Clear note' }).click()
     await expect(page.getByRole('button', { name: 'Edit note' })).toBeVisible()

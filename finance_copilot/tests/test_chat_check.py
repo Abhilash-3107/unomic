@@ -186,31 +186,92 @@ def test_no_model_no_check(client, monkeypatch):
     assert rows() == []
 
 
-def test_an_older_result_stays_out_of_date_until_the_model_passes_again(client, monkeypatch):
-    """The screens keep Solon and past conversations in view for as long as it says so."""
-    use(monkeypatch, Fake())
-    monkeypatch.setattr(check, "run_suite", suite_of(24))
-    client.post("/api/chat/check")
-    assert finished(client)["outdated"] is False
-    conn = get_connection()
-    conn.execute("UPDATE chat_checks SET suite_version = ?", (SUITE_VERSION - 1,))
-    conn.commit()
-    conn.close()
-    assert status(client)["outdated"] is True
-
-    def held(provider, on_progress=None, **kwargs):
-        kwargs["stop"].event.wait(30)
-        return SuiteResult(SUITE_VERSION, "openai", "m", False, False, "scored", 60, 180)
-
-    monkeypatch.setattr(check, "run_suite", held)
+def test_a_model_answers_and_keeps_its_warning_while_it_is_checked(client, monkeypatch):
+    """Only the built-in model cannot do both (test_chat_review.py)."""
+    use(monkeypatch, Fake(wait=30))
+    not_checked = status(client)["warning"]
+    assert not_checked
     running = client.post("/api/chat/check").json()
-    assert (running["state"], running["outdated"]) == ("checking", True)
+    assert (running["state"], running["can_answer"], running["warning"]) == ("checking", True, not_checked)
     stopped = client.delete("/api/chat/check").json()
-    assert (stopped["state"], stopped["outdated"]) == ("not_checked", True)
+    assert (stopped["state"], stopped["warning"]) == ("not_checked", not_checked)
 
     for run, state in ((suite_of(24, error="LLMUnavailableError: gone"), "not_checked"), (suite_of(3), "not_passed"),
                        (suite_of(24), "ready")):
         monkeypatch.setattr(check, "run_suite", run)
         client.post("/api/chat/check")
         found = finished(client)
-        assert (found["state"], found["outdated"]) == (state, state != "ready")
+        assert (found["state"], found["can_answer"], found["warning"] is None) == (state, True, state == "ready")
+
+
+@pytest.mark.parametrize("how", ["delete everything", "restore a copy"])
+def test_a_check_does_not_outlive_the_ledger_it_was_started_in(client, monkeypatch, how):
+    copy = client.get("/api/data/backup").content
+    fake = use(monkeypatch, Fake(wait=30))
+    model = check.connected()
+    assert client.post("/api/chat/check").status_code == 202
+    job = check._job
+    deadline = time.monotonic() + 20
+    while not fake.systems and time.monotonic() < deadline:
+        time.sleep(0.01)
+    check._failed[model] = "It did not answer."
+    check._elsewhere.add(model)
+    done = (client.post("/api/data/delete-all") if how == "delete everything"
+            else client.post("/api/data/restore", files={"file": ("b.db", copy)}))
+    assert done.status_code == 200, done.text
+    assert job.cancel.event.is_set() and check._job is None
+    assert (check._failed, check._elsewhere) == ({}, set())
+    asked = len(fake.systems)
+    time.sleep(0.2)
+    assert len(fake.systems) == asked and rows() == []
+
+
+def test_the_first_choice_is_heard_of_at_once(monkeypatch):
+    for name in ("LLM_PROVIDER", "EMBEDDING_PROVIDER"):
+        monkeypatch.delenv(name, raising=False)
+    from finance_copilot.db.lifecycle import reconcile_database
+
+    with get_connection() as conn:
+        reconcile_database(conn)
+    there = TestClient(app, base_url="http://localhost:8000", headers={"Origin": "http://localhost:8000"})
+    assert (status(there)["state"], status(there)["can_answer"]) == ("no_model", False)
+    there.put("/api/config/llm", json={"llm_provider": "ollama", "ollama_model": "m"})
+    assert status(there)["can_answer"] is True
+    assert there.post("/api/data/delete-all").status_code == 200
+    assert status(there)["state"] == "no_model"
+
+
+def test_while_the_chosen_model_downloads_solon_says_so(client, monkeypatch, tmp_path):
+    from finance_copilot import local_llm
+
+    file = tmp_path / "model.gguf"
+    monkeypatch.setattr(local_llm, "extra_installed", lambda: True)
+    monkeypatch.setattr(local_llm, "model_path", lambda key=None: file)
+    monkeypatch.setattr(settings, "llm_provider", "local")
+
+    def job(status):
+        with get_connection() as conn:
+            conn.execute("INSERT INTO annotation_jobs (id, kind, status) VALUES ('d1', 'model_download', ?) "
+                         "ON CONFLICT (id) DO UPDATE SET status = excluded.status", (status,))
+
+    none = ("no_model", False, "No AI model is connected, so Solon can't answer yet.")
+    coming = ("downloading", False, "Your AI model is still downloading. Solon can answer once it is done.")
+
+    def now():
+        return tuple(status(client)[key] for key in ("state", "can_answer", "reason"))
+
+    assert now() == none
+    for under_way in ("queued", "running"):
+        job(under_way)
+        assert now() == coming
+    conversation = client.post("/api/chat/conversations", json={"mode": "ask"}).json()["id"]
+    refused = client.post(f"/api/chat/conversations/{conversation}/messages", json={"text": "hi"})
+    assert (refused.status_code, refused.json()["detail"]) == (409, coming[2])
+    job("failed")
+    assert now() == none
+    job("running")
+    monkeypatch.setattr(settings, "llm_provider", "none")  # it downloads, and is not the one chosen
+    assert now() == none
+    monkeypatch.setattr(settings, "llm_provider", "local")
+    file.write_bytes(b"x")
+    assert status(client)["can_answer"] is True

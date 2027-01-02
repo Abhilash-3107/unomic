@@ -111,19 +111,19 @@ def test_an_undo_waits_out_the_jobs_write_and_both_finish(ledger):
         undone["resp"] = _undo(client, token)
 
     thread = threading.Thread(target=undo_in_thread)
-    real_rule = annotate.rule_annotation
+    real_store = annotate.insert_annotation
     calls = {"n": 0}
 
-    def rule_then_overlap(*args, **kwargs):
+    def store_then_overlap(*args, **kwargs):
         calls["n"] += 1
-        if calls["n"] == 6:  # the first matches are written and not yet committed (progress commits are throttled)
+        if calls["n"] == 6:  # the first matches are written and not yet committed
             thread.start()
             time.sleep(0.4)  # long enough for the undo to be blocked on the lock
             resp = undone.get("resp")
             assert thread.is_alive(), f"undo returned early: {resp and (resp.status_code, resp.text)}"
-        return real_rule(*args, **kwargs)
+        return real_store(*args, **kwargs)
 
-    with patch("finance_copilot.pipeline.annotate.rule_annotation", side_effect=rule_then_overlap), \
+    with patch("finance_copilot.pipeline.annotate.insert_annotation", side_effect=store_then_overlap), \
          patch("finance_copilot.pipeline.annotate.get_embedding_single", side_effect=Exception("no embedder")), \
          patch(
              "finance_copilot.pipeline.annotate.annotate_transaction_llm",

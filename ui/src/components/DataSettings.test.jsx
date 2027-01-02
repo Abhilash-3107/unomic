@@ -18,8 +18,9 @@ vi.mock('../contexts/DemoDataContext.jsx', () => ({
   useDemoData: () => demoCtx,
 }))
 
-// Its own tests cover it; here it would load after a test has ended.
+// Their own tests cover them; here they would load after a test has ended.
 vi.mock('./RestorePoints.jsx', () => ({ default: () => null }))
+vi.mock('./YourNameSettings.jsx', () => ({ default: () => <h2>Your name</h2> }))
 
 import DataSettings from './DataSettings.jsx'
 
@@ -28,6 +29,11 @@ function pick(name = 'finance-copilot-backup.db') {
   fireEvent.change(screen.getByLabelText('Backup file to restore'), { target: { files: [file] } })
   return file
 }
+
+it('begins with the name, above everything else', () => {
+  render(<DataSettings />)
+  expect(screen.getAllByRole('heading', { level: 2 })[0]).toHaveTextContent('Your name')
+})
 
 describe('DataSettings restore', () => {
   beforeEach(() => vi.clearAllMocks())
@@ -138,12 +144,15 @@ describe('DataSettings delete all', () => {
   })
 
   it('has the box unticked, and sends that', async () => {
+    localStorage.setItem('fc_who_asked', '12ab')
     render(<DataSettings />)
     openDelete()
     expect(screen.getByRole('checkbox', { name: BOX })).not.toBeChecked()
     confirmDelete()
     await waitFor(() => expect(mockApi.post).toHaveBeenCalledWith('/data/delete-all', { delete_saved_copies: false }))
     await waitFor(() => expect(reloadWithToast).toHaveBeenCalledWith('All data and settings deleted. Your categories are kept.', 'info'))
+    // Who a payee is may be asked again.
+    expect(localStorage.getItem('fc_who_asked')).toBeNull()
   })
 
   it('sends the tick', async () => {

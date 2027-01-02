@@ -2,9 +2,14 @@
 from __future__ import annotations
 
 import os
+import random
 import sqlite3
+import sys
 import tempfile
+import threading
+from importlib.machinery import ModuleSpec
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -57,16 +62,46 @@ def _isolated_data_dir(tmp_path_factory, monkeypatch):
     assert "FC_DATA_DIR" in os.environ
 
 
+class _StandInEmbedder:
+    def __init__(self, **_):
+        pass
+
+    def embed(self, texts):
+        for text in texts:
+            vector = random.Random(text)
+            yield SimpleNamespace(tolist=lambda vector=vector: [vector.gauss(0, 1) for _ in range(384)])
+
+
 @pytest.fixture(autouse=True)
 def _isolate_llm_settings(monkeypatch):
     """PUT /api/config/llm applies the new model config onto the process-wide
     settings singleton. Snapshot those fields so a test that saves a config
-    can't change which provider every later test runs against."""
+    can't change which provider every later test runs against.
+
+    The app starts with no model. The tests start with Ollama as the model chosen, which
+    what most of them stand in for speaks. The built-in matcher is a stand-in, which
+    downloads nothing and makes vectors that are alike only for the same text."""
     from finance_copilot.config import settings
     from finance_copilot.db.queries.app_settings import _LLM_KEYS
+    from finance_copilot.pipeline import embed
 
     for key in _LLM_KEYS:
         monkeypatch.setattr(settings, key, getattr(settings, key))
+    fastembed = ModuleType("fastembed")
+    fastembed.__spec__ = ModuleSpec("fastembed", None)
+    fastembed.TextEmbedding = _StandInEmbedder
+    monkeypatch.setitem(sys.modules, "fastembed", fastembed)
+    for name in ("_loaded", "_load_failed", "_not_here", "table_problem"):  # each test is a new process
+        monkeypatch.setattr(embed, name, None)
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    # Nobody answers here: an Ollama running on the developer's computer is never asked.
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:1")
+    monkeypatch.setattr(settings, "ollama_url", "http://127.0.0.1:1")
+    monkeypatch.setattr(settings, "llm_provider", "ollama")
+    yield
+    for thread in threading.enumerate():
+        if thread.name == "embedding-refresh":  # it must not reach into the next test's ledger
+            thread.join(10)
 
 
 @pytest.fixture(autouse=True)

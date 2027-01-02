@@ -13,11 +13,11 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from finance_copilot.actions.write_common import after_response
-from finance_copilot.actions.write_labels import CHANGED_ELSEWHERE
+from finance_copilot.actions.write_labels import CHANGED_ELSEWHERE, Shown
 from finance_copilot.api.deps import get_db
 from finance_copilot.api.live_jobs import JobRunner, live_job_ids, tracks_live_job
 from finance_copilot.changes import apply_now
-from finance_copilot.config import settings
+from finance_copilot.config import settings, trying
 from finance_copilot.db.queries.accounts import with_account
 from finance_copilot.db.queries.annotations import (
     get_annotation,
@@ -26,12 +26,22 @@ from finance_copilot.db.queries.annotations import (
     queue_counts,
     waiting_by_month,
 )
-from finance_copilot.db.queries.app_settings import get_confidence_threshold, get_dev_mode
+from finance_copilot.db.queries.app_settings import (
+    choice_waited_for,
+    clear_choice_waited_for,
+    get_confidence_threshold,
+    get_dev_mode,
+    model_chosen,
+    model_now,
+)
 from finance_copilot.db.queries.common import parse_string_list
 from finance_copilot.db.queries.embeddings import find_similar
 from finance_copilot.db.queries.feedback_stats import category_accuracy
+from finance_copilot.db.queries.jobs import CHOOSE_FIRST, in_flight_sql
 from finance_copilot.db.queries.months import MONTH_PATTERN, ids_touching_closed
 from finance_copilot.db.queries.payee import name_groups, payee_groups, payee_labels, with_payee
+from finance_copilot.db.queries.transactions import summarize_transactions
+from finance_copilot.model_config import for_job
 from finance_copilot.models.annotation import (
     Annotation,
     AnnotationCreate,
@@ -46,9 +56,12 @@ from finance_copilot.pipeline.annotate import (
 from finance_copilot.pipeline.embed import (
     build_embed_text,
     get_embedding_single,
+    prepare_matching,
 )
+from finance_copilot.pipeline.pairing import pair_transfers
 from finance_copilot.pipeline.review_queue import group_review_queue, take_whole_groups
 from finance_copilot.pipeline.sources import MACHINE_SOURCES as _MACHINE_SOURCES
+from finance_copilot.pipeline.sources import VERIFIED_SOURCES as _VERIFIED_SOURCES
 from finance_copilot.pipeline.suggestions import attach_suggestions
 
 logger = logging.getLogger(__name__)
@@ -61,6 +74,11 @@ class AutoAnnotateRequest(BaseModel):
     transaction_ids: list[str] | None = None
 
 
+def _refuse_before_choice(conn: sqlite3.Connection) -> None:
+    if not model_chosen(conn):
+        raise HTTPException(status_code=409, detail=CHOOSE_FIRST)
+
+
 @router.post("/auto-annotate", response_model=AutoAnnotateResult)
 def auto_annotate_endpoint(
     body: AutoAnnotateRequest,
@@ -69,7 +87,10 @@ def auto_annotate_endpoint(
     """Synchronous annotation, for scripts and the CLI. Every UI entry point uses
     the job flow (POST /auto-annotate/jobs), which adds the single-job guard,
     progress, and the stale-job reaper; this path has none of them."""
-    return auto_annotate(conn, body.statement_id, body.transaction_ids)
+    _refuse_before_choice(conn)
+    with trying(for_job(model_now(conn))):  # as a job: a switch in the middle stops it
+        prepare_matching(conn)
+        return auto_annotate(conn, body.statement_id, body.transaction_ids)
 
 
 # Background work has no user waiting on each write, so it waits longer for
@@ -190,14 +211,19 @@ def _run_annotation_job(
     conn = _open_job_connection()
     try:
         last_commit = 0.0
+        written = last = (0, 0)
 
         def progress(processed: int, total: int) -> None:
-            nonlocal last_commit
+            nonlocal last_commit, written, last
             # Write at most ~once per second, and commit every write it makes.
             # A throttled UPDATE left uncommitted would hold the write lock into
             # the next slow LLM call and block every other writer.
+            # The same count twice means the run is about to wait for something slow: a
+            # count still held back is written then, however soon.
             now = time.monotonic()
-            if now - last_commit < 1.0 and processed != total:
+            held_back = (processed, total) == last != written
+            last = (processed, total)
+            if now - last_commit < 1.0 and processed != total and not held_back:
                 return
             conn.execute(
                 "UPDATE annotation_jobs SET processed=?, total=?, updated_at=datetime('now') "
@@ -206,8 +232,12 @@ def _run_annotation_job(
             )
             conn.commit()
             last_commit = now
+            written = last
 
+        matching_failed = prepare_matching(conn)
         result = auto_annotate(conn, statement_id, transaction_ids, progress_cb=progress)
+        # A statement added with Ollama's matcher goes on with that while its vectors are there.
+        result.matching_failed = matching_failed and settings.embedding_provider != "ollama"
         conn.execute(
             """UPDATE annotation_jobs
                SET status='completed', processed=?, total=?, result=?, updated_at=datetime('now')
@@ -234,6 +264,7 @@ def enqueue_annotation_job(
     *,
     transaction_ids: list[str] | None = None,
     queue: bool = False,
+    model: str | None = None,
 ) -> dict:
     """Record a sorting job and wake the job runner, which runs it in its turn.
 
@@ -243,7 +274,8 @@ def enqueue_annotation_job(
     duplicate LLM calls and could overwrite a manual label created mid-run.
     With queue=True (a statement that just landed) the new job is recorded
     anyway and waits in line, so the statement is sorted once the jobs ahead of
-    it finish.
+    it finish. `model` is for a statement put back with the model it had (a model_now);
+    everything else takes the one chosen now.
     """
     # Reap + guard + insert must be atomic against a concurrent request (a
     # double-click or a second tab). SQLite serializes writes but not a
@@ -263,10 +295,13 @@ def enqueue_annotation_job(
         # row must never be what a caller thinks it is following.
         inflight = conn.execute(
             "SELECT id, status, kind, statement_id FROM annotation_jobs "
-            "WHERE status IN ('queued','running') "
+            f"WHERE {in_flight_sql(conn)} "
             "ORDER BY (status = 'running') DESC, created_at, id LIMIT 1"
         ).fetchone()
         if inflight is not None and not queue:
+            # Asked for by the person, so a statement still in line is for the model they have now.
+            conn.execute("UPDATE annotation_jobs SET model = ? WHERE statement_id = ? AND status = 'queued' "
+                         "AND kind = 'annotate'", (model_now(conn), statement_id))
             conn.commit()
             # Say it's a re-attach and to what: the in-flight job may be a
             # different kind (a re-embed) or another statement's run, and the
@@ -281,8 +316,9 @@ def enqueue_annotation_job(
 
         job_id = str(ulid.ULID())
         conn.execute(
-            "INSERT INTO annotation_jobs (id, statement_id, transaction_ids) VALUES (?, ?, ?)",
-            (job_id, statement_id, json.dumps(transaction_ids) if transaction_ids is not None else None),
+            "INSERT INTO annotation_jobs (id, statement_id, transaction_ids, model) VALUES (?, ?, ?, ?)",
+            (job_id, statement_id, json.dumps(transaction_ids) if transaction_ids is not None else None,
+             model or model_now(conn)),
         )
         conn.commit()
     except Exception:
@@ -303,9 +339,19 @@ def _run_next_queued_job() -> bool:
     download): those must not overlap. The look and the claim are one write
     transaction, and the claim only takes a row that is still queued, so two
     runners (a thread that outlived a restart, say) can never both run it.
+
+    Nothing runs until a model, or none, has been chosen: what was added before then waits
+    in line and starts by itself once it is, in this process or after a restart.
     """
     conn = _open_job_connection()
     try:
+        if not model_chosen(conn):
+            return False
+        if choice_waited_for(conn):
+            # Pairing waited too, and runs first as it does for an upload.
+            pair_transfers(conn)
+            clear_choice_waited_for(conn)
+            conn.commit()
         conn.execute("BEGIN IMMEDIATE")
         try:
             # The runner is the one observer that is always awake, so it reaps too:
@@ -315,7 +361,7 @@ def _run_next_queued_job() -> bool:
                 conn.commit()
                 return False
             row = conn.execute(
-                "SELECT id, statement_id, transaction_ids FROM annotation_jobs "
+                "SELECT id, statement_id, transaction_ids, model FROM annotation_jobs "
                 "WHERE status = 'queued' AND kind = 'annotate' ORDER BY created_at, id LIMIT 1"
             ).fetchone()
             if row is None:
@@ -330,13 +376,15 @@ def _run_next_queued_job() -> bool:
         except Exception:
             conn.rollback()
             raise
+        given = for_job(row["model"] or model_now(conn))
     finally:
         conn.close()
     if not claimed:
         return True  # another runner took it first: look again straight away
     transaction_ids = json.loads(row["transaction_ids"]) if row["transaction_ids"] else None
     # Looked up by name at call time so a test can stand in for the worker.
-    _run_annotation_job(row["id"], row["statement_id"], transaction_ids)
+    with trying(given):
+        _run_annotation_job(row["id"], row["statement_id"], transaction_ids)
     return True
 
 
@@ -350,7 +398,14 @@ def start_auto_annotate_job(
     conn: sqlite3.Connection = Depends(get_db),
 ):
     """Start auto-annotation in the background; poll GET /annotations/jobs/{id} for progress."""
+    _refuse_before_choice(conn)
     return enqueue_annotation_job(conn, body.statement_id, transaction_ids=body.transaction_ids)
+
+
+def _without_model(row: sqlite3.Row) -> dict:
+    """A job as it is shown. The model it was given is the runner's: its address can hold a
+    password."""
+    return {key: row[key] for key in row.keys() if key != "model"}
 
 
 @router.get("/jobs")
@@ -365,14 +420,20 @@ def list_active_annotation_jobs(active: int = 0, conn: sqlite3.Connection = Depe
         conn.commit()
     # Active: the running job first, then the queue in the order it arrived, so
     # the progress card follows the work as it happens. History: newest first.
-    where = "WHERE status IN ('queued','running')" if active else ""
+    where = f"WHERE {in_flight_sql(conn)}" if active else ""
     order = "(status = 'running') DESC, created_at ASC, id ASC" if active else "created_at DESC, id DESC"
     rows = conn.execute(f"SELECT * FROM annotation_jobs {where} ORDER BY {order}").fetchall()
     jobs = []
     for row in rows:
-        job = dict(row)
+        job = _without_model(row)
         if job.get("result"):
             job["result"] = json.loads(job["result"])
+        # A statement in line has not been counted by its run yet: say what it holds, so the
+        # progress covers everything that is still to come.
+        if active and job["status"] == "queued" and job["kind"] == "annotate" and not job["transaction_ids"]:
+            job["total"] = summarize_transactions(
+                conn, statement_id=job["statement_id"], unannotated=True,
+            )["count"]
         jobs.append(job)
     return jobs
 
@@ -386,8 +447,8 @@ def get_annotation_job(job_id: str, conn: sqlite3.Connection = Depends(get_db)):
         conn.commit()
     row = conn.execute("SELECT * FROM annotation_jobs WHERE id = ?", (job_id,)).fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail="Job not found")
-    job = dict(row)
+        raise HTTPException(status_code=404, detail="This run is no longer there.")
+    job = _without_model(row)
     if job.get("result"):
         job["result"] = json.loads(job["result"])
     return job
@@ -486,12 +547,19 @@ class GroupLabel(BaseModel):
     merchant: str | None = None
     tags: list[str] | None = None
 
+    def values(self) -> dict:
+        """What was sent, as SetCategory takes it: no subcategory is said too."""
+        return {"subcategory": None, **self.model_dump(exclude_unset=True)}
+
 
 class BulkLabelRequest(BaseModel):
     transaction_ids: list[str]
     # The label on the card the user answered: confirming the group sends the
     # card's own label, so no member is stamped with a label nobody saw.
     label: GroupLabel
+    # What the screen showed of them. With it, 409 `answered_elsewhere` refuses the request
+    # when one has been answered by the person since.
+    seen: list[Shown] = Field(default_factory=list)
 
 
 @router.post("/bulk-label")
@@ -506,10 +574,8 @@ def bulk_label(body: BulkLabelRequest, conn: sqlite3.Connection = Depends(get_db
     card through here, one payment or many. Then the new labels re-decide the
     machine labels they could change. The change_id is what POST /changes/{id}/undo
     takes back."""
-    values = body.label.model_dump(exclude_unset=True)
-    values.setdefault("subcategory", None)
     out, change_id = apply_now(
-        conn, "set_category", {"transaction_ids": body.transaction_ids, "values": values})
+        conn, "set_category", {"transaction_ids": body.transaction_ids, "values": body.label.values(), "shown": body.seen})
     return {"updated": len(out.updated), **_answered(out, change_id)}
 
 
@@ -567,11 +633,14 @@ def bulk_set_category(
 
 class ApplySimilarRequest(BaseModel):
     transaction_ids: list[str]
+    own: bool = False  # the person's earlier answers too
 
 
 @router.get("/{annotation_id}/similar")
 def similar_candidates(
     annotation_id: str,
+    same_payee: bool = False,
+    own: bool = False,
     conn: sqlite3.Connection = Depends(get_db),
 ):
     """Machine-labeled neighbours of this annotation's transaction, for bulk fix-up.
@@ -579,7 +648,9 @@ def similar_candidates(
     A human correction is worth 5-20 corrections when propagated: return every
     machine-sourced annotation whose transaction is either ≥ apply_similar_floor
     cosine-similar or shares the same UPI counterparty identity. Human-sourced
-    annotations are never offered for overwriting.
+    annotations are never offered for overwriting. `same_payee` keeps to transactions of
+    the payee in the same direction, and compares no text. With `own` the person's earlier
+    answers are listed too, each marked `own`, for a list they tick themselves.
     """
     ann = get_annotation(conn, annotation_id)
     if ann is None:
@@ -593,14 +664,15 @@ def similar_candidates(
 
     candidate_ids: dict[str, float | None] = {}  # transaction_id → similarity
 
-    try:
-        vec = get_embedding_single(build_embed_text(txn))
-        for m in find_similar(conn, vec, top_k=50, exclude_transaction_ids=[txn["id"]]):
-            similarity = 1.0 - m["distance"]
-            if similarity >= settings.apply_similar_floor:
-                candidate_ids[m["transaction_id"]] = round(similarity, 4)
-    except Exception as e:
-        logger.warning("apply-similar | embedding unavailable, identity-only | %s", e)
+    if not same_payee:
+        try:
+            vec = get_embedding_single(build_embed_text(txn))
+            for m in find_similar(conn, vec, top_k=50, exclude_transaction_ids=[txn["id"]]):
+                similarity = 1.0 - m["distance"]
+                if similarity >= settings.apply_similar_floor:
+                    candidate_ids[m["transaction_id"]] = round(similarity, 4)
+        except Exception as e:
+            logger.warning("apply-similar | embedding unavailable, identity-only | %s", e)
 
     # Same-counterparty candidates via the indexed, resolved counterparty_key
     # (truncation variants of one payee share it; see pipeline/counterparty.py).
@@ -630,10 +702,14 @@ def similar_candidates(
     out = []
     frozen = ids_touching_closed(conn, [r["transaction_id"] for r in rows])
     for r in rows:
-        if r["source"] not in _MACHINE_SOURCES or r["transaction_id"] in frozen:
+        mine = r["source"] in _VERIFIED_SOURCES
+        if not (r["source"] in _MACHINE_SOURCES or (own and mine)) or r["transaction_id"] in frozen:
+            continue
+        if same_payee and r["debit_credit"] != txn["debit_credit"]:
             continue
         item = dict(r)
         item["similarity"] = candidate_ids.get(r["transaction_id"])
+        item["own"] = mine
         item["differs"] = (
             r["category"] != ann["category"] or r["subcategory"] != ann.get("subcategory")
         )
@@ -659,7 +735,8 @@ def apply_to_similar(
     """
     with after_response(background_tasks.add_task):
         out, change_id = apply_now(
-            conn, "apply_to_similar", {"annotation_id": annotation_id, "transaction_ids": body.transaction_ids})
+            conn, "apply_to_similar", {
+                "annotation_id": annotation_id, "transaction_ids": body.transaction_ids, "own": body.own})
     return {"applied": out.applied, "skipped": out.skipped, "change_id": change_id}
 
 
@@ -793,7 +870,7 @@ def review_queue_counts(month: str | None = _QUEUE_MONTH, conn: sqlite3.Connecti
 def review_queue_rescore(conn: sqlite3.Connection = Depends(get_db)):
     """Re-decide every queued item with the deterministic stages (no LLM), so
     items that current rules, learned rules, or donors can now settle leave the
-    queue. Also runs after a re-embed job."""
+    queue."""
     changed = rescore_review_queue(conn)
     return {"resolved": sum(c["resolved"] for c in changed), "changed": len(changed)}
 

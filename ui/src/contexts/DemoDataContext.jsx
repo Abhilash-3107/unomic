@@ -6,12 +6,13 @@ import { useOnUndone } from '../lib/undone.js'
 // upload page. `hosted` is the shared demo instance (nothing there is yours or
 // removable). `sample` is the bundled demo ledger; `removable` is the sample
 // ledger on your own install, the only place the remove action exists (the
-// hosted instance refuses it); `mixed` means real statements sit next to it.
-const NONE = { hosted: false, sample: false, removable: false, mixed: false, refresh: () => {} }
+// hosted instance refuses it); `mixed` means real statements sit next to it. `known` is
+// false until the server has answered, or failed to.
+const NONE = { hosted: false, sample: false, removable: false, mixed: false, known: true, refresh: () => {} }
 const DemoDataCtx = createContext(NONE)
 
 export function DemoDataProvider({ children }) {
-  const [state, setState] = useState({ hosted: false, sample: false, mixed: false })
+  const [state, setState] = useState({ hosted: false, sample: false, mixed: false, known: false })
 
   // Two independent reads: a failed sample-data status must not hide the
   // hosted banner, and the other way round. A failure leaves that part as it
@@ -22,6 +23,7 @@ export function DemoDataProvider({ children }) {
       hosted: health.status === 'fulfilled' ? !!health.value.demo_mode : prev.hosted,
       sample: demo.status === 'fulfilled' ? !!demo.value.loaded : prev.sample,
       mixed: demo.status === 'fulfilled' ? !!demo.value.mixed : prev.mixed,
+      known: true,
     }))
   }, [])
 

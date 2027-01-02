@@ -59,6 +59,17 @@ describe('CommandPalette', () => {
     expect(screen.queryByText('Teach Me')).not.toBeInTheDocument()
   })
 
+  it('lists the Settings views only once something typed matches them', () => {
+    renderPalette()
+    openPalette()
+    expect(screen.getByRole('option', { name: 'Settings' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /^Settings - / })).not.toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText(/Search or jump/), { target: { value: 'setti' } })
+    expect(screen.getAllByRole('option', { name: /^Settings - / })).toHaveLength(7)
+    fireEvent.change(screen.getByPlaceholderText(/Search or jump/), { target: { value: 'appear' } })
+    expect(screen.getByRole('option', { name: 'Settings - Appearance' })).toBeInTheDocument()
+  })
+
   it('still finds a screen by the name it had', () => {
     renderPalette()
     openPalette()
@@ -163,7 +174,8 @@ describe('CommandPalette results', () => {
   async function search(term) {
     fireEvent.keyDown(window, { key: 'k', metaKey: true })
     fireEvent.change(screen.getByRole('combobox'), { target: { value: term } })
-    await waitFor(() => expect(screen.queryAllByRole('option').length).toBeGreaterThan(0))
+    // Ask Solon is there at once; what the search finds comes before it.
+    await waitFor(() => expect(screen.getAllByRole('option')[0]).not.toHaveTextContent(/^Ask Solon/))
   }
 
   beforeEach(() => {
@@ -203,7 +215,7 @@ describe('CommandPalette results', () => {
 
   it.each([
     ['model', 'Categorising', 'categorising'], ['sorting', 'Categorising', 'categorising'], ['developer', 'Categorising', 'categorising'],
-    ['categories', 'Categories', 'categories'], ['rules', 'Payees and rules', 'rules'], ['backup', 'Your data', 'data'], ['changes', 'Changes', 'changes'],
+    ['categories', 'Categories', 'categories'], ['rules', 'Payees and rules', 'rules'], ['backup', 'Your data', 'data'], ['your name', 'Your data', 'data'], ['changes', 'Changes', 'changes'],
     ['dark mode', 'Appearance', 'appearance'], ['theme', 'Appearance', 'appearance'],
   ])('finds Settings by the word %s and opens %s', async (word, label, view) => {
     renderWithLocation()
@@ -251,7 +263,7 @@ describe('CommandPalette results', () => {
     await search('neha')
     fireEvent.click(screen.getByRole('option', { name: /Neha Gupta\s*person/ }))
     const params = new URLSearchParams(screen.getByTestId('where').textContent.split('?')[1])
-    expect(params.get('person')).toBe('neha.gupta@paytm')
+    expect(params.get('person')).toBe('p1')
     expect(params.get('month')).toBe('all')
     expect(params.has('q')).toBe(false)
   })
@@ -262,10 +274,10 @@ describe('CommandPalette results', () => {
     fireEvent.keyDown(window, { key: 'k', metaKey: true })
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'swiggy' } })
     expect(await screen.findByText(/Couldn't search just now/)).toBeInTheDocument()
-    expect(screen.queryByText('No matches.')).not.toBeInTheDocument()
     mockApi.get.mockImplementation(() => Promise.resolve([]))
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(await screen.findByText('No matches.')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText(/Couldn't search just now/)).toBeNull())
+    expect(screen.getAllByRole('option').map(o => o.textContent)).toEqual(['Ask Solon: "swiggy"'])
   })
 
   it('gives focus back to what had it when it closes', () => {

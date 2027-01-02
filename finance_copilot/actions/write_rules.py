@@ -24,6 +24,7 @@ from finance_copilot.actions.write_common import (
 )
 from finance_copilot.db.connection import write_transaction
 from finance_copilot.db.queries.app_settings import get_confidence_threshold
+from finance_copilot.db.queries.jobs import CHOOSE_FIRST, held_until_choice
 from finance_copilot.db.queries.review_policies import (
     SMALL_PERSONAL_PAYMENT,
     create_policy,
@@ -175,6 +176,8 @@ class ApplyRule:
         rule = _rule(conn, inp.rule_id)
         skip = set(inp.skip_transaction_ids)
         matched = [t for t in matching_ids(conn, rule["pattern"]) if t not in skip]
+        if held_until_choice(conn, matched):
+            raise ActionError("conflict", CHOOSE_FIRST)
         with bulk_guard(conn, change, matched):
             result = apply_rule_to_existing(conn, rule, skip=skip)
         touched = result["transaction_ids"]

@@ -180,9 +180,13 @@ export async function startStubModel() {
   // watch the statements queued behind it, then let them all through.
   let gate = null
   let openGate = () => {}
+  // How long each sorting answer takes, as a model on a small computer does.
+  let answerMs = 0
   const sureOfUncategorized = []
   // `script` answers each of Solon's calls; `hosted` makes Ollama say the model runs elsewhere.
   const chat = { script: CANNOT, hosted: false }
+  // The one key the OpenAI-compatible endpoints take, null for any or none.
+  const service = { key: null }
   const server = http.createServer(async (req, res) => {
     const path = new URL(req.url, 'http://stub').pathname
     let body = {}
@@ -200,6 +204,9 @@ export async function startStubModel() {
       res.end(JSON.stringify(obj))
     }
 
+    if (service.key && path.startsWith('/v1/') && req.headers.authorization !== `Bearer ${service.key}`) {
+      return send({ error: { message: 'Incorrect API key provided.' } }, 401)
+    }
     if (req.method === 'GET' && path === '/api/tags') {
       return send({ models: [{ name: CHAT_MODEL }, { name: `${EMBED_MODEL}:latest` }] })
     }
@@ -215,7 +222,10 @@ export async function startStubModel() {
     if (req.method === 'POST' && path === '/api/chat' && Array.isArray(body.tools)) {
       return streamed(res, body.model, await chat.script(asked(body)))
     }
-    if (req.method === 'POST' && (path === '/api/chat' || path === '/v1/chat/completions')) await gate
+    if (req.method === 'POST' && (path === '/api/chat' || path === '/v1/chat/completions')) {
+      await gate
+      if (answerMs) await new Promise((resolve) => setTimeout(resolve, answerMs))
+    }
     if (req.method === 'POST' && path === '/api/chat') {
       const content = JSON.stringify(answerFor(lastUserPrompt(body.messages), sureOfUncategorized))
       return send({ model: body.model, message: { role: 'assistant', content }, done: true })
@@ -239,6 +249,7 @@ export async function startStubModel() {
     port,
     requests,
     chat,
+    service,
     /** Solon's calls so far, the model check's included. */
     chatRequests: () => requests.filter((r) => r.path === '/api/chat' && Array.isArray(r.body.tools)),
     /** From now on answer "Uncategorized, sure of it" for descriptions matching `pattern`. */
@@ -251,6 +262,8 @@ export async function startStubModel() {
       openGate()
       gate = null
     },
+    /** From now on every sorting answer takes this long (0: at once again). */
+    slow: (ms) => { answerMs = ms },
     close: () => new Promise((resolve) => server.close(resolve)),
   }
 }

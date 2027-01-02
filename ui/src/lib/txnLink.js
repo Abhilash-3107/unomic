@@ -5,7 +5,7 @@
 //
 // Recognized params: category, merchant (the exact annotated merchant),
 // payeeKeys (the grouping keys a Money Map row carries, repeated as payee_key),
-// source, person (match-token), q (search), month (YYYY-MM), account (an account's
+// source, person (an id from People), q (search), month (YYYY-MM), account (an account's
 // id: a drill-through from a screen that is looking at one account stays in it; a link
 // without one means every account).
 export function txnFilterPath({ category, merchant, payeeKeys, source, person, q, month, account } = {}) {

@@ -3,7 +3,7 @@ import { render, screen, within, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Link, Route, Routes } from 'react-router-dom'
 import { MemoryRouter } from '../test/router.jsx'
-import { chatServer, READY } from '../test/chatServer.js'
+import { chatServer, NO_MODEL, READY } from '../test/chatServer.js'
 import { PrivacyProvider } from '../contexts/PrivacyContext.jsx'
 import { ToastProvider } from '../contexts/ToastContext.jsx'
 import { ApprovalsProvider } from '../contexts/ApprovalsContext.jsx'
@@ -26,7 +26,7 @@ beforeEach(() => {
   vi.spyOn(performance, 'now').mockImplementation(() => clock)
   localStorage.clear()
 })
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); delete window.matchMedia })
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); delete window.matchMedia })
 
 const change = (id, more) => ({
   id, status: 'pending', origin: 'chat', actor: 'Assistant', conversation_id: 'c1', tier: 'change',
@@ -274,6 +274,35 @@ describe('what the review found no test for', () => {
     expect(told).toHaveBeenCalled()
     window.removeEventListener(UNDONE_EVENT, told)
   })
+
+  it.each([['found out by the server', false], ['known before', true]])(
+    'goes on by itself from an approved change once the model is agreed to, %s', async (_, known) => {
+      const server = chatServer()
+      await app()
+      await asked(server)
+      later()
+      const needed = { ...READY, consent_needed: true }
+      if (known) server.status = needed
+      else {
+        // Only the refusal tells it.
+        let refusal = { status: 409, detail: 'Agree to send your questions to api.openai.com first.' }
+        Object.defineProperty(server, 'refuse', {
+          get() { if (refusal) server.status = needed; return refusal }, set(to) { refusal = to },
+        })
+      }
+      if (known) await act(async () => { window.dispatchEvent(new Event('focus')); await new Promise(r => setTimeout(r, 0)) })
+      // Folded above the card that asks.
+      if (known) await userEvent.click(await screen.findByRole('button', { name: 'Review' }))
+      later()
+      await userEvent.click(await approveButton())
+      const before = known ? 1 : 2
+      const yes = await screen.findByRole('button', { name: 'Agree and continue' })
+      later()
+      await userEvent.click(yes)
+      await waitFor(() => expect(posts(server)).toHaveLength(before + 1))
+      expect(posts(server).at(-1)).toEqual({ after: 'ch1', mode: 'ask' })
+      expect(screen.queryByText(/Agree to send/)).toBeNull()
+    })
 
   it('tries again with the approval when going on never reached the server', async () => {
     const server = chatServer()
@@ -1080,8 +1109,8 @@ describe('words of the card', () => {
 })
 
 describe('where the box is not there', () => {
-  it('starts folded above the check, and opens on Review', async () => {
-    const server = chatServer({ status: { ...READY, state: 'not_checked', outdated: true } })
+  it('starts folded above what stands there, and opens on Review', async () => {
+    const server = chatServer({ status: NO_MODEL })
     server.changes.ch1 = change('ch1')
     server.stored.c1 = kept(server)
     await app('/ask/c1')

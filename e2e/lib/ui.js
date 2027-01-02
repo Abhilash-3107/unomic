@@ -50,6 +50,7 @@ const ARRIVED = {
   '/month/month': (page) => page.getByRole('heading', { level: 1, name: MONTH_HEADING }),
   // The year page names its year once the list of years is in.
   '/money-map/year': (page) => page.getByRole('heading', { level: 1, name: /^(April \d{4} to March \d{4}|\d{4})$/ }),
+  '/welcome': (page) => page.getByRole('heading', { level: 1, name: 'Welcome to Unomic' }),
   '/add': (page) => page.getByRole('list', { name: 'Steps' }),
   '/money-map': (page) => page.getByRole('heading', { level: 1, name: 'Money Map', exact: true }),
   '/month/summary': (page) => page.getByRole('heading', { level: 1, name: /summary$/ }),
@@ -209,7 +210,8 @@ export async function accessibleMoneyLeaks(page) {
 
 /**
  * Check: bring up the card for a payment whose accessible name ("Payment to X") matches
- * `pattern`, and return it. With many waiting Check lists them by payee, so its row is opened;
+ * `pattern`, and return it. With many waiting Check lists them by payee, so its row is opened
+ * from the box that Change or Choose shows;
  * one at a time, "s" (Later) goes past the other cards, which are not the journey's business.
  */
 export async function skipToPayment(page, pattern) {
@@ -225,6 +227,7 @@ export async function skipToPayment(page, pattern) {
     const at = names.findIndex((name) => pattern.test(`Payment to ${name}`))
     expect(at, `a row for ${pattern} among ${names.join(', ')}`).toBeGreaterThanOrEqual(0)
     await rows.nth(at).getByRole('button', { name: /^(Change|Choose)$/ }).click()
+    await page.getByRole('dialog', { name: /^Category for / }).getByRole('button', { name: /^(More options|Pair with another transaction)$/ }).click()
   } else {
     for (let i = 0; i < 12; i++) {
       const label = await anyCard.getAttribute('aria-label')
@@ -268,6 +271,16 @@ export async function openMore(page) {
   const sheet = page.getByRole('dialog', { name: 'More' })
   await expect(sheet).toBeVisible()
   return sheet
+}
+
+/**
+ * Open "More" in the open payment, and return the panel. The note, tags, groups,
+ * pairing and statement line wait there; payee, amount and category are above it.
+ */
+export async function openDetails(page) {
+  const panel = page.getByRole('dialog', { name: /this transaction$/ })
+  await panel.getByRole('button', { name: /^More/ }).click()
+  return panel
 }
 
 /**
@@ -327,4 +340,13 @@ export async function answer(page, button) {
   await page.clock.runFor(600)
   await page.waitForTimeout(600)
   await button.click()
+}
+
+/** Lend a payment to a person, so that People has a balance: the sample data's one trip is settled. */
+export async function lendToSomeone(app) {
+  const [person] = await app.api.get('/people')
+  const debit = (await app.api.get('/transactions?limit=100')).find((t) => t.debit_credit === 'debit' && t.amount >= 100)
+  const group = await app.api.post('/groups', { name: 'Lent' })
+  await app.api.post(`/groups/${group.id}/members`, { transaction_id: debit.id, people: [person.id], txn_type: 'transfer' })
+  return person
 }

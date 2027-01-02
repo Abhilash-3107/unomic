@@ -11,7 +11,7 @@ import threading
 
 import pytest
 from approval_helpers import allowed_before
-from chat_helpers import ScriptedProvider, asks, call, says
+from chat_helpers import ScriptedProvider, agree, asks, call, says
 from test_chat_routes import client, events, model, new, passed, saved  # noqa: F401
 
 from finance_copilot.api.routes import chat as routes
@@ -63,7 +63,7 @@ def hosted(model, client, monkeypatch):  # noqa: F811
     """A scripted model somewhere else, agreed to."""
     monkeypatch.setattr(settings, "llm_base_url", "https://api.example.com/v1")
     passed(hosted_model=True)
-    assert client.put("/api/chat/settings", json={"agree": True}).status_code == 200
+    assert agree(client).status_code == 200
     provider = ScriptedProvider()
     provider.hosted, provider._url = True, "https://api.example.com/v1"
     monkeypatch.setattr(routes, "current_provider", lambda: provider)

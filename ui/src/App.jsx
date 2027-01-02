@@ -10,9 +10,11 @@ import { ApprovalsProvider } from './contexts/ApprovalsContext.jsx'
 import { DevModeProvider } from './contexts/DevModeContext.jsx'
 import { ChatProvider } from './contexts/ChatContext.jsx'
 import { DemoDataProvider } from './contexts/DemoDataContext.jsx'
+import { ModelChosenProvider } from './contexts/ModelChosenContext.jsx'
 import { MonthStatesProvider } from './contexts/MonthStatesContext.jsx'
 import { ROUTER_FUTURE } from './lib/routerFuture.js'
 import { InsightsRedirect, LegacyRedirects } from './lib/legacyRoutes.jsx'
+import FirstRunGate from './components/FirstRunGate.jsx'
 import Layout from './components/Layout.jsx'
 import TokenGate from './components/TokenGate.jsx'
 import NotFound from './pages/NotFound.jsx'
@@ -29,6 +31,7 @@ const ReviewQueue = lazy(() => import('./pages/ReviewQueue.jsx'))
 const People = lazy(() => import('./pages/People.jsx'))
 const Upload = lazy(() => import('./pages/Upload.jsx'))
 const Add = lazy(() => import('./pages/Add.jsx'))
+const Welcome = lazy(() => import('./pages/Welcome.jsx'))
 const Settings = lazy(() => import('./pages/Settings.jsx'))
 const Ask = lazy(() => import('./pages/Ask.jsx'))
 
@@ -47,6 +50,7 @@ export default function App() {
     <PrivacyProvider>
     <ToastProvider>
       <DevModeProvider>
+      <ModelChosenProvider>
       <LedgerProvider>
       <PeriodProvider>
       <AnnotationJobProvider>
@@ -57,7 +61,8 @@ export default function App() {
       <ChatProvider>
       <HashRouter future={ROUTER_FUTURE}>
         <Routes>
-          <Route path="/" element={<Layout />}>
+          <Route path="welcome/:step?" element={<Suspense fallback={<PageFallback />}><Welcome /></Suspense>} />
+          <Route path="/" element={<FirstRunGate><Layout /></FirstRunGate>}>
             <Route index element={<Navigate to="/month" replace />} />
             <Route path="month" element={<Suspense fallback={<PageFallback />}><Month /></Suspense>} />
             <Route path="month/:month" element={<Suspense fallback={<PageFallback />}><Month /></Suspense>} />
@@ -86,6 +91,7 @@ export default function App() {
       </AnnotationJobProvider>
       </PeriodProvider>
       </LedgerProvider>
+      </ModelChosenProvider>
       </DevModeProvider>
     </ToastProvider>
     </PrivacyProvider>

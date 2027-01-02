@@ -946,10 +946,14 @@ const ANSWERS_BEFORE = 3
 
 /**
  * What the new release says about the same ledger and the old one did not: the count of Check by month,
- * and the payees with too few answers for the old release to remember.
+ * the payees with too few answers for the old release to remember, why a transaction waits (none of
+ * these does), that the user has chosen which AI to use, and the category for software.
  */
 function isNewInTheAnswer({ kind, path, to }) {
   if (kind !== 'added') return false
+  if (/^transactions\[[^\]]*\]\.waiting_reason$/.test(path)) return to === null
+  if (path === 'settings.config.model_chosen') return to === true
+  if (path === 'categories[cat_bills_software]') return to.parent_id === 'cat_bills_utilities'
   return path === 'reviewCounts.months' || (/^learnedRules\[[^\]]*\]$/.test(path) && to.total < ANSWERS_BEFORE)
 }
 

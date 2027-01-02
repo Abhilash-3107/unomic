@@ -4,18 +4,36 @@
 // logs, and "Test connection" in Settings is where a provider problem is explained.
 import { count } from './plural.js'
 
+// Why a run left something when that is because the AI choice has changed since it was given
+// its model, else null. `model_changed` is what is chosen now: "other" for a model, or "none".
+export function earlierModel(result) {
+  if (!result?.model_changed) return null
+  if (result.ai_active === false) return 'No AI model was in use for this, so only your rules and remembered payees were used.'
+  return 'You changed your AI choice before this finished, so the earlier model was not used for the rest.'
+}
+
+// How many transactions a run could not settle.
+export const leftByRun = result => (result.llm_failed ?? 0) + (result.low_confidence ?? 0)
+
 // `devMode` is the only thing that adds which stage categorised how many: by rules, from history, by AI.
 // Without it the line says how many were categorised and how many wait for the user.
 export function annotationSummary(result, devMode = false) {
   const fromRules = (result.rule_matched ?? 0) + (result.learned_rule_annotated ?? 0)
   const fromHistory = (result.rag_direct_annotated ?? 0) + (result.rag_prompted_annotated ?? 0)
 
+  const earlier = earlierModel(result)
+  const left = leftByRun(result)
+  if (earlier && left > 0) {
+    const sorted = fromRules + fromHistory + (result.llm_annotated ?? 0)
+    return { type: 'info', message: `${earlier} ${sorted} categorised, ${left} waiting for you` }
+  }
+
   if (!devMode) return plainSummary(result, fromRules + fromHistory)
 
   if (result.ai_active === false) {
     // No LLM configured: rules + history are the whole run, and the
     // remainder is simply waiting for the user - the normal state, not an error.
-    const waiting = (result.llm_failed ?? 0) + (result.low_confidence ?? 0)
+    const waiting = leftByRun(result)
     return {
       type: 'success',
       message: `Categorised ${count(fromRules + fromHistory, 'transaction')} with your rules and remembered payees, ${waiting} waiting for you`,
@@ -56,7 +74,7 @@ export function summaryDuration(summary) {
 
 function plainSummary(result, fromRulesAndHistory) {
   const sorted = fromRulesAndHistory + (result.llm_annotated ?? 0)
-  const waiting = (result.llm_failed ?? 0) + (result.low_confidence ?? 0)
+  const waiting = leftByRun(result)
   if (result.ai_active !== false && result.llm_error) {
     return {
       type: 'error',
