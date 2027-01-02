@@ -585,6 +585,80 @@ test.describe('J4 many waiting, by payee', () => {
     return posts
   }
 
+  const press = async (page) => { await page.mouse.down(); await page.mouse.up() }
+
+  for (const gap of [200, 350]) {
+    test(`three presses of Yes on one spot, ${gap} ms apart, answer three times`, async ({ page }) => {
+      await open(page, '/check')
+      const posts = answered(page)
+      const rows = list(page).getByRole('listitem')
+      // Three rows of one height: the next Yes comes under the pointer.
+      const spot = await rows.first().getByRole('button', { name: 'Yes', exact: true }).boundingBox()
+      const names = await rows.evaluateAll((items) => items.slice(0, 3).map((item) => item.getAttribute('aria-label')))
+      await page.mouse.move(spot.x + spot.width / 2, spot.y + spot.height / 2)
+      for (let i = 0; i < 3; i += 1) {
+        const before = posts.length
+        await press(page)
+        await page.waitForTimeout(gap)
+        expect(posts.length, `press ${i + 1}`).toBe(before + 1)
+      }
+      for (const name of names) await expect(list(page).getByRole('listitem', { name, exact: true })).toHaveCount(0)
+    })
+  }
+
+  test('a double click on Change opens the box, and answers nothing', async ({ page }) => {
+    for (const size of [{ width: 1366, height: 650 }, { width: 720, height: 450 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(size)
+      await open(page, '/check')
+      const posts = answered(page)
+      const button = list(page).getByRole('listitem').nth(2).getByRole('button', { name: /^(Change|Choose)$/ })
+      await button.scrollIntoViewIfNeeded()
+      const box = await button.boundingBox()
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      await press(page)
+      await page.waitForTimeout(200)
+      await press(page)
+      await page.waitForTimeout(400)
+      await expect(categoryBox(page), `open at ${size.width}`).toHaveCount(1)
+      expect(posts).toEqual([])
+      await page.reload()
+    }
+  })
+
+  test('the box is the small one on every row of a low window, whole and in sight', async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 650 })
+    await open(page, '/check')
+    const rows = list(page).getByRole('listitem')
+    for (let i = 0; i < await rows.count(); i += 1) {
+      await rows.nth(i).getByRole('button', { name: /^(Change|Choose)$/ }).click()
+      await expect(categoryBox(page)).toBeInViewport({ ratio: 1 })
+      const { width, height } = await categoryBox(page).boundingBox()
+      expect([width, height > 400], `row ${i}`).toEqual([320, true])
+      await page.keyboard.press('Escape')
+      await expect(categoryBox(page)).toHaveCount(0)
+    }
+  })
+
+  test('the last payee answered: the offer for its others waits, and the finish after it', async ({ page, app }) => {
+    const { waiting, earlier } = await chaiWalaIn(app)
+    // Six of one payee wait and nothing else does.
+    const others = (await app.api.get('/annotations/review-queue')).filter((i) => i.transaction_id !== waiting.transaction_id)
+    await app.api.post('/annotations/bulk-label', { transaction_ids: others.map((i) => i.transaction_id), label: { category: 'Shopping' } })
+    for (const t of earlier.slice(0, 5)) await answerFor(app, t, { category: 'Uncategorized', subcategory: null })
+    await open(page, '/check')
+    await expect(list(page).getByRole('listitem')).toHaveCount(1)
+    await list(page).getByRole('button', { name: /^(Change|Choose)$/ }).click()
+    await categoryBox(page).getByRole('option', { name: 'Shopping', exact: true }).last().click()
+    const offer = page.getByRole('status').getByRole('button', { name: 'Change them too' })
+    await expect(offer).toBeVisible()
+    await page.waitForTimeout(1500)
+    await expect(page).toHaveURL(/#\/check$/)
+    await offer.click()
+    const ask = page.getByRole('dialog', { name: 'Apply "Shopping" to similar transactions?' })
+    await ask.getByRole('button', { name: /^Apply to \d+ transactions$/ }).click()
+    await expect(page).toHaveURL(/#\/month/)
+  })
+
   for (const gap of [0, 90, 200, 350]) {
     test(`a double click on a category, ${gap} ms apart, answers once`, async ({ page }) => {
       await open(page, '/check')
@@ -604,11 +678,10 @@ test.describe('J4 many waiting, by payee', () => {
       })
       expect(spot, 'a category drawn over a Yes').not.toBeNull()
       await page.mouse.move(spot.x, spot.y)
-      for (const clickCount of [1, 2]) {
-        await page.mouse.down({ clickCount })
-        await page.mouse.up({ clickCount })
-        if (clickCount === 1) await page.waitForTimeout(gap)
-      }
+      // Each a first click to the page, as the taps of a slow double tap are.
+      await press(page)
+      await page.waitForTimeout(gap)
+      await press(page)
       await expect(categoryBox(page)).toHaveCount(0)
       await page.waitForTimeout(500)
       expect(posts).toEqual(['bulk-label'])
@@ -1054,7 +1127,7 @@ test.describe('J4 the keyboard outside Check', () => {
   test('the search opens over an open payment, takes the typed text, and Escape closes it first and the payment second', async ({ page }) => {
     await open(page, '/transactions')
     await waitForRows(page)
-    await page.getByRole('row').nth(1).click()
+    await page.getByRole('row').nth(1).locator('[data-txn-id]').click()
     const panel = page.getByRole('dialog', { name: /(Categorise|Edit) this transaction/ })
     await expect(panel).toBeVisible()
     await openDetails(page)
@@ -1167,7 +1240,7 @@ test.describe('J4 the keyboard outside Check', () => {
 
   test('Escape in a field of the open payment leaves the field first, and closes the panel second', async ({ page }) => {
     await open(page, '/transactions')
-    await page.getByRole('row').nth(1).click()
+    await page.getByRole('row').nth(1).locator('[data-txn-id]').click()
     await openDetails(page)
     await expect(page.getByText('As printed on the statement')).toBeVisible()
     const tags = page.getByPlaceholder(/type and press Enter/)
@@ -1178,5 +1251,74 @@ test.describe('J4 the keyboard outside Check', () => {
     await expect(tags).toHaveValue('weekend')
     await page.keyboard.press('Escape')
     await expect(page.getByText('As printed on the statement')).toHaveCount(0)
+  })
+})
+
+// Someone the app has met several times and whom People does not know.
+async function strangerIn(app) {
+  await app.loadDemo()
+  const person = (await app.api.get('/people')).find((p) => p.name === 'Rahul Mehta')
+  await app.api.delete(`/people/${person.id}`)
+  const theirs = (await app.api.get('/transactions?limit=500&include=annotation')).filter((t) => t.raw_description.includes('RAHUL.MEHTA'))
+  expect(theirs.length, 'transactions of the payee').toBeGreaterThan(1)
+  return theirs
+}
+const ledger = async (app) => (await app.api.get('/transactions?limit=500&include=annotation'))
+  .map((t) => [t.id, t.category, t.subcategory, t.source].join()).sort()
+
+test.describe('J4 Who is this?', () => {
+  const choices = (page) => page.getByRole('dialog', { name: /^Category for / })
+  const question = (page) => page.getByRole('dialog', { name: 'Who is this?' })
+
+  test('a category is changed in its row in Transactions in two clicks, one more says who it is, and one Undo takes back all of it', async ({ page, app }) => {
+    const [first] = await strangerIn(app)
+    const before = await ledger(app)
+    await open(page, `/transactions?month=${first.txn_date.slice(0, 7)}`)
+    const category = page.locator(`[data-category-of="${first.id}"]`)
+    const pointerClicks = await watchPointerClicks(page)
+    await category.click()
+    await choices(page).getByRole('option', { name: 'Transfers > Family', exact: true }).last().click()
+    await expect(question(page)).toBeVisible()
+    await expect(question(page).getByLabel('Name')).toHaveValue('Rahul Mehta')
+    // Nothing lies over the answers, and the row is still there.
+    await expect(page.getByText(/^Categorised /)).toHaveCount(0)
+    await expect(category).toBeVisible()
+    await question(page).getByRole('button', { name: 'family' }).click()
+    expect(await pointerClicks(), 'clicks for the category and the person').toBe(3)
+    await expect(page.getByText(/is in People as family, and \d+ other transactions? (was|were) updated\./)).toBeVisible()
+    expect(page.url()).toContain('/transactions')
+    for (const t of (await app.api.get('/transactions?limit=500&include=annotation')).filter((t) => t.counterparty_key === first.counterparty_key)) {
+      expect([t.category, t.subcategory]).toEqual(['Transfers', 'Family'])
+    }
+    await page.getByRole('button', { name: 'Undo', exact: true }).first().click()
+    await expect.poll(async () => (await app.api.get('/people')).some((p) => p.name === 'Rahul Mehta')).toBe(false)
+    await expect.poll(() => ledger(app)).toEqual(before)
+  })
+
+  test('the question is skipped with one press and not asked again about the same payee', async ({ page, app }) => {
+    const [first, second] = await strangerIn(app)
+    for (const [t, asked] of [[first, true], [second, false]]) {
+      await open(page, `/transactions?month=${t.txn_date.slice(0, 7)}`)
+      await page.locator(`[data-category-of="${t.id}"]`).click()
+      await choices(page).getByRole('option', { name: 'Transfers > Family', exact: true }).last().click()
+      if (asked) await question(page).getByRole('button', { name: 'Skip' }).click()
+      await expect(page.getByText(/^Categorised .* as Transfers > Family/).first()).toBeVisible()
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+    }
+    expect((await app.api.get('/people')).some((p) => p.name === 'Rahul Mehta')).toBe(false)
+  })
+
+  test('a double click on a category does not answer the question too, and the rest of the row opens the panel', async ({ page, app }) => {
+    const [first] = await strangerIn(app)
+    await open(page, `/transactions?month=${first.txn_date.slice(0, 7)}`)
+    await page.locator(`[data-category-of="${first.id}"]`).click()
+    await choices(page).getByRole('option', { name: 'Transfers > Family', exact: true }).last().dblclick({ delay: 20 })
+    await expect(question(page)).toBeVisible()
+    await page.waitForTimeout(600)
+    await expect(question(page)).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(question(page)).toHaveCount(0)
+    await page.getByRole('row').filter({ has: page.locator(`[data-category-of="${first.id}"]`) }).getByText('Rahul Mehta').click()
+    await expect(page.getByRole('button', { name: 'Update' })).toBeVisible()
   })
 })

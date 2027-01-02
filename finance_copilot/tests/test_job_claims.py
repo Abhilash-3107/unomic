@@ -138,6 +138,54 @@ class TestFinish:
         assert _status(conn, "w") == "completed"
 
 
+class TestProgress:
+    def test_what_the_rules_settled_is_written_before_the_first_slow_answer(self, ledger, monkeypatch):
+        """Writes are throttled to one a second, and the rules settle many in less: the count
+        must not stay at the first one while the model reads its first transaction."""
+        from finance_copilot.api.routes.annotations import _run_annotation_job
+
+        _, conn = ledger
+        monkeypatch.setattr(settings, "llm_provider", "ollama")
+        conn.execute("INSERT INTO statements (id, bank_name, parser_version, statement_month) VALUES ('s', 'kotak', '1', '2026-10')")
+        for i, words in enumerate(["Netflix subscription", "Swiggy order", "Zomato order", "zqx unknown vendor"]):
+            conn.execute(
+                "INSERT INTO transactions (id, statement_id, txn_date, raw_description, amount, debit_credit) "
+                "VALUES (?, 's', '2026-10-01', ?, ?, 'debit')", (f"t{i}", words, 100 + i),
+            )
+        conn.commit()
+        _job(conn, "w", status="running")
+        seen = []
+
+        def slow_model(*args, **kwargs):
+            # Nothing is held open while it thinks: anyone else can write.
+            conn.execute("PRAGMA busy_timeout = 0")
+            conn.execute("BEGIN IMMEDIATE")
+            conn.rollback()
+            seen.append(tuple(conn.execute("SELECT processed, total FROM annotation_jobs WHERE id='w'").fetchone()))
+            return None
+
+        with patch("finance_copilot.pipeline.annotate.get_embedding_single", side_effect=Exception("off")), \
+                patch("finance_copilot.pipeline.annotate.annotate_transaction_llm", side_effect=slow_model):
+            _run_annotation_job("w", None, None)
+        assert seen == [(3, 4)]
+
+    def test_progress_is_told_with_no_write_open_once_the_rules_are_done(self, ledger):
+        from finance_copilot.pipeline.annotate import auto_annotate
+
+        _, conn = ledger
+        conn.execute("INSERT INTO statements (id, bank_name, parser_version, statement_month) VALUES ('s', 'kotak', '1', '2026-10')")
+        for i, words in enumerate(["Netflix subscription", "Swiggy order", "zqx unknown vendor"]):
+            conn.execute(
+                "INSERT INTO transactions (id, statement_id, txn_date, raw_description, amount, debit_credit) "
+                "VALUES (?, 's', '2026-10-01', ?, ?, 'debit')", (f"t{i}", words, 100 + i),
+            )
+        conn.commit()
+        told = []
+        with patch("finance_copilot.pipeline.annotate.get_embedding_single", side_effect=Exception("off")):
+            auto_annotate(conn, progress_cb=lambda done, _: told.append((done, conn.in_transaction)))
+        assert told[:3] == [(1, False), (2, False), (2, False)]
+
+
 class TestRunnerRestart:
     def test_stopping_a_runner_stuck_in_a_job_and_starting_again_leaves_one_thread(self):
         from finance_copilot.api.live_jobs import JobRunner

@@ -1,10 +1,12 @@
 import { useRef, useState } from 'react'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { act, render, screen, within } from '@testing-library/react'
+import { act, cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 const { mockApi } = vi.hoisted(() => ({ mockApi: { get: vi.fn() } }))
 vi.mock('../lib/api.js', () => ({ api: mockApi }))
+const { toast } = vi.hoisted(() => ({ toast: vi.fn() }))
+vi.mock('../contexts/ToastContext.jsx', () => ({ useToast: () => toast }))
 
 import CategoryBox from './CategoryBox.jsx'
 
@@ -57,7 +59,7 @@ const active = box => {
 }
 
 describe('CategoryBox', () => {
-  beforeEach(() => { mockApi.get.mockReset().mockResolvedValue(TREE) })
+  beforeEach(() => { toast.mockReset(); mockApi.get.mockReset().mockResolvedValue(TREE) })
   afterEach(() => { delete window.matchMedia })
 
   it('lists the suggestions first with their reasons, then every category, and never Uncategorized', async () => {
@@ -160,35 +162,61 @@ describe('CategoryBox', () => {
   describe('while the pick is being saved', () => {
     const later = () => { let settle; const promise = new Promise((resolve, reject) => { settle = { resolve, reject } }); return { promise, ...settle } }
     // A page that leaves the box up until it takes it away itself.
-    const Page = ({ save, onClose }) => {
+    const Page = ({ save, onClose, ...props }) => {
       const anchor = useRef(null)
       const [ready, setReady] = useState(false)
       return (
         <>
           <button ref={anchor} type="button" onClick={() => setReady(true)}>Change</button>
-          {ready && <CategoryBox anchor={anchor.current} title="Category for KIOSK" suggestions={SUGGESTIONS} onPick={save} onClose={onClose} />}
+          {ready && <CategoryBox anchor={anchor.current} title="Category for KIOSK" suggestions={SUGGESTIONS} onPick={save} onClose={() => { onClose(); setReady(false) }} {...props} />}
         </>
       )
     }
-    async function open(save) {
+    async function open(save, props) {
       const onClose = vi.fn()
       const user = userEvent.setup()
-      render(<Page save={save} onClose={onClose} />)
+      render(<Page save={save} onClose={onClose} {...props} />)
       await user.click(screen.getByRole('button', { name: 'Change' }))
       await act(async () => {})
       return { user, onClose, box: screen.getByRole('dialog') }
     }
 
-    it('stays, takes no second pick and does not close', async () => {
+    it('stays, takes no second pick, and what it holds is off', async () => {
       const save = vi.fn(() => new Promise(() => {}))
-      const { user, onClose, box } = await open(save)
+      const more = vi.fn()
+      const { user, onClose, box } = await open(save, { children: <button type="button" onClick={more}>Open</button> })
       await user.dblClick(within(box).getAllByRole('option')[0])
-      await user.keyboard('{ArrowDown}{Enter}{Escape}')
-      await user.click(screen.getByRole('button', { name: 'Change' }))
-      await user.click(document.body)
+      await user.keyboard('{ArrowDown}{Enter}')
+      await user.click(within(box).getByRole('button', { name: 'Open' }))
       expect(save).toHaveBeenCalledTimes(1)
+      expect(more).not.toHaveBeenCalled()
       expect(onClose).not.toHaveBeenCalled()
       expect(within(box).getByRole('listbox')).toHaveAttribute('aria-busy', 'true')
+    })
+
+    it.each([
+      ['Escape', false, user => user.keyboard('{Escape}')],
+      ['Close on a phone', true, user => user.click(screen.getByRole('button', { name: 'Close' }))],
+    ])('goes with %s while the save runs on, and a failure is then a message', async (_name, phone, close) => {
+      if (phone) window.matchMedia = query => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} })
+      const first = later()
+      const { user, onClose, box } = await open(() => first.promise)
+      await user.click(within(box).getAllByRole('option')[0])
+      await close(user)
+      expect(onClose).toHaveBeenCalledTimes(1)
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(toast).not.toHaveBeenCalled()
+      await act(async () => { first.reject(Object.assign(new Error('That month is closed.'), { status: 409 })) })
+      expect(toast.mock.calls).toEqual([['Category for KIOSK was not saved. That month is closed.', 'error', { duration: 0 }]])
+    })
+
+    it('says a failure as a message when the whole page has gone', async () => {
+      const first = later()
+      const { user, box } = await open(() => first.promise)
+      await user.click(within(box).getAllByRole('option')[0])
+      cleanup()
+      await act(async () => { first.reject(Object.assign(new Error('x'), { status: 500 })) })
+      expect(toast.mock.calls[0][0]).toBe('Category for KIOSK was not saved.')
     })
 
     it('says in the box why it was not saved, and takes another pick', async () => {
@@ -231,11 +259,17 @@ describe('CategoryBox', () => {
       }
     }
 
-    it('is a sheet where neither side of its button has room for it', async () => {
+    it('stays a small box where neither side of its button has room for it, and covers the row', async () => {
       window.innerHeight = 450
       put({ button: { top: 200, bottom: 244 } })
-      const { box } = await setup()
-      expect(box).toHaveAttribute('data-side', 'bottom')
+      const tall = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(420)
+      try {
+        const { box } = await setup()
+        expect(box).not.toHaveAttribute('data-side')
+        expect([box.style.top, box.style.maxHeight]).toEqual(['22px', '434px'])
+      } finally {
+        tall.mockRestore()
+      }
     })
 
     it('goes once its button is scrolled out of what the page shows, under a banner', async () => {

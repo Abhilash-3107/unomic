@@ -1,4 +1,4 @@
-import { useEffect, useId } from 'react'
+import { useEffect, useId, useRef } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft, Printer } from 'lucide-react'
 import { usePeriod } from '../contexts/PeriodContext.jsx'
@@ -11,6 +11,7 @@ import { Button, InlineError, Page, PageHeader, Skeleton } from '../components/u
 import { comparisonLabel } from '../lib/period.js'
 import { learnedSentence, monthName, monthTitle, storedWhen, MONTH_PATTERN } from '../lib/months.js'
 import { tileDelta } from '../lib/tileDelta.js'
+import { useCategorising } from '../lib/useCategorising.js'
 import { useMonthData } from '../lib/useMonthData.js'
 import { count } from '../lib/plural.js'
 
@@ -58,6 +59,15 @@ export default function MonthSummary() {
   const { setMonth } = usePeriod()
   const month = MONTH_PATTERN.test(param ?? '') ? param : null
   const { insights, state, figures, reload } = useMonthData(month, Boolean(month))
+  // While categorising can still change this month its figures are not final; they are read
+  // again once it is done.
+  const running = useCategorising() !== null
+  const unsettled = running && (state.data?.checklist?.uncategorised?.count ?? 1) > 0
+  const wasRunning = useRef(running)
+  useEffect(() => {
+    if (wasRunning.current && !running) reload()
+    wasRunning.current = running
+  }, [running, reload])
 
   const changes = useMonthChanges(insights.data?.month === month ? month : null, insights.data)
 
@@ -86,7 +96,7 @@ export default function MonthSummary() {
       </div>
       <PageHeader
         title={month ? `${monthTitle(month)} summary` : 'Month summary'}
-        subtitle={state.data && (closed ? `Closed ${storedWhen(state.data.closed_at)}` : 'Not closed yet. These are live figures.')}
+        subtitle={state.data && (closed ? `Closed ${storedWhen(state.data.closed_at)}` : `Not closed yet. ${unsettled ? 'Categorising is still running, so these figures are not final.' : 'These are live figures.'}`)}
         actions={<Button icon={Printer} onClick={() => window.print()} disabled={printWaits} className="print:hidden">Print or save as PDF</Button>}
       />
 

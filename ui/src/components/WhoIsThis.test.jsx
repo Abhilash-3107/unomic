@@ -123,8 +123,11 @@ describe('the question', () => {
   })
 
   it('takes no second press of a double click, and no press while it saves', async () => {
+    fireEvent(document.body, new MouseEvent('pointerdown', { bubbles: true, clientX: 40, clientY: 40 })) // the press that picked the category
     const { onAnswer } = show(NEW, { onAnswer: vi.fn(() => new Promise(() => {})) })
-    fireEvent.click(screen.getByRole('button', { name: 'friend' }), { detail: 2 })
+    const friendly = screen.getByRole('button', { name: 'friend' })
+    fireEvent(friendly, new MouseEvent('pointerdown', { bubbles: true, clientX: 40, clientY: 40 }))
+    fireEvent.click(friendly, { detail: 1 })
     expect(onAnswer).not.toHaveBeenCalled()
     await press('friend')
     await press('family')

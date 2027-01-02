@@ -32,6 +32,7 @@ from finance_copilot.db.queries.embeddings import find_similar
 from finance_copilot.db.queries.feedback_stats import category_accuracy
 from finance_copilot.db.queries.months import MONTH_PATTERN, ids_touching_closed
 from finance_copilot.db.queries.payee import name_groups, payee_groups, payee_labels, with_payee
+from finance_copilot.db.queries.transactions import summarize_transactions
 from finance_copilot.models.annotation import (
     Annotation,
     AnnotationCreate,
@@ -190,14 +191,19 @@ def _run_annotation_job(
     conn = _open_job_connection()
     try:
         last_commit = 0.0
+        written = last = (0, 0)
 
         def progress(processed: int, total: int) -> None:
-            nonlocal last_commit
+            nonlocal last_commit, written, last
             # Write at most ~once per second, and commit every write it makes.
             # A throttled UPDATE left uncommitted would hold the write lock into
             # the next slow LLM call and block every other writer.
+            # The same count twice means the run is about to wait for something slow: a
+            # count still held back is written then, however soon.
             now = time.monotonic()
-            if now - last_commit < 1.0 and processed != total:
+            held_back = (processed, total) == last != written
+            last = (processed, total)
+            if now - last_commit < 1.0 and processed != total and not held_back:
                 return
             conn.execute(
                 "UPDATE annotation_jobs SET processed=?, total=?, updated_at=datetime('now') "
@@ -206,6 +212,7 @@ def _run_annotation_job(
             )
             conn.commit()
             last_commit = now
+            written = last
 
         result = auto_annotate(conn, statement_id, transaction_ids, progress_cb=progress)
         conn.execute(
@@ -373,6 +380,12 @@ def list_active_annotation_jobs(active: int = 0, conn: sqlite3.Connection = Depe
         job = dict(row)
         if job.get("result"):
             job["result"] = json.loads(job["result"])
+        # A statement in line has not been counted by its run yet: say what it holds, so the
+        # progress covers everything that is still to come.
+        if active and job["status"] == "queued" and job["kind"] == "annotate" and not job["transaction_ids"]:
+            job["total"] = summarize_transactions(
+                conn, statement_id=job["statement_id"], unannotated=True,
+            )["count"]
         jobs.append(job)
     return jobs
 
@@ -386,7 +399,7 @@ def get_annotation_job(job_id: str, conn: sqlite3.Connection = Depends(get_db)):
         conn.commit()
     row = conn.execute("SELECT * FROM annotation_jobs WHERE id = ?", (job_id,)).fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail="Job not found")
+        raise HTTPException(status_code=404, detail="This run is no longer there.")
     job = dict(row)
     if job.get("result"):
         job["result"] = json.loads(job["result"])

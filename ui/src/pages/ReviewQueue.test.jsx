@@ -178,6 +178,7 @@ beforeEach(() => {
   learnedRules = () => []
   cardCommit.run = null
   jobCtx.job = null
+  jobCtx.run = null
   jobCtx.startAnnotation = vi.fn()
   mockApi.post.mockResolvedValue({ reevaluated: [] })
   mockApi.patch.mockResolvedValue({ reevaluated: [] })
@@ -1188,10 +1189,30 @@ describe('ReviewQueue unsorted payments', () => {
 
   it('says sorting is running while a job holds the slot', async () => {
     jobCtx.job = { status: 'running', kind: 'annotate' }
+    jobCtx.run = { done: 42, total: 180, left: 6, slow: false, behind: null, shown: true }
     stubGet([bare(100, 'SWIGGY')])
     await renderQueue()
-    expect(screen.getByText(/Categorising is running/)).toBeInTheDocument()
+    expect(screen.getByText('Categorising 42 of 180, about 6 minutes left')).toBeInTheDocument()
+    expect(screen.getByText('This list is not final yet.')).toBeInTheDocument()
+    expect(screen.queryByText(/Categorising has not run/)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Categorise' })).not.toBeInTheDocument()
+  })
+
+  it('does not say all is checked while categorising may still bring something', async () => {
+    jobCtx.run = { done: 42, total: 180, left: null, slow: false, behind: null, shown: true }
+    stubGet([])
+    renderPage()
+    expect(await screen.findByText('Nothing to check')).toBeInTheDocument()
+    expect(screen.getByText('Categorising 42 of 180')).toBeInTheDocument()
+    expect(screen.getByText(/This list is not final yet/)).toBeInTheDocument()
+  })
+
+  it('does not call another kind of job categorising', async () => {
+    jobCtx.job = { status: 'running', kind: 'reembed' }
+    stubGet([bare(100, 'SWIGGY')])
+    await renderQueue()
+    expect(screen.queryByText(/not final/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Categorise' })).toBeDisabled()
   })
 
   it('shows no line when every queued payment has a guess', async () => {

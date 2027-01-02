@@ -13,7 +13,7 @@ vi.mock('../lib/api.js', () => ({
   api: mockApi,
   runAnnotationJob: vi.fn(),
   pollAnnotationJob: vi.fn(),
-  getActiveAnnotationJob: vi.fn().mockResolvedValue(null),
+  getActiveAnnotationJobs: vi.fn().mockResolvedValue([]),
   ApiError: class ApiError extends Error {},
 }))
 vi.mock('../contexts/ToastContext.jsx', () => ({

@@ -887,9 +887,9 @@ class TestHeartbeat:
              patch(f"{_ANNOTATE}.annotate_transaction_llm", return_value=None):
             auto_annotate(conn, progress_cb=lambda p, t: calls.append((p, t)))
 
-        # One heartbeat per RAG fall-through (nothing processed yet), then one
-        # tick per row in the plain-LLM stage.
-        assert calls == [(0, 3), (0, 3), (0, 3), (1, 3), (2, 3), (3, 3)]
+        # One heartbeat when the rules are done and one per RAG fall-through
+        # (nothing processed yet), then one tick per row in the plain-LLM stage.
+        assert calls == [(0, 3), (0, 3), (0, 3), (0, 3), (1, 3), (2, 3), (3, 3)]
         conn.close()
 
 

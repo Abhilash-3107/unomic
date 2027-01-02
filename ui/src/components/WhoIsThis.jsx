@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { asWords, findNamesake } from '../lib/who.js'
 import { couldnt } from '../lib/errors.js'
+import { appeared } from '../lib/strayPress.js'
 import { capCharacters } from '../lib/text.js'
 import { Button, Field, Input } from './ui'
 
@@ -47,6 +48,8 @@ export default function WhoIsThis({ found, onAnswer, onSkip, shield = false }) {
   // The question itself, not its first button: the Enter that picked the category must not
   // also answer.
   useEffect(() => { root.current.focus({ preventScroll: true }) }, [])
+  // Nor the second press of a double click, here or on what is under it once it goes.
+  useEffect(() => { appeared(); return appeared }, [])
 
   const typed = name.trim()
   useEffect(() => {
@@ -93,7 +96,7 @@ export default function WhoIsThis({ found, onAnswer, onSkip, shield = false }) {
 
   return (
     <div ref={root} tabIndex={-1} role="group" aria-label="Who is this?" aria-busy={saving ? true : undefined} className="focus:outline-none">
-      {shield && <Shield onPress={event => { if (event.detail <= 1) skip() }} />}
+      {shield && <Shield onPress={skip} />}
       <Field label="Name" error={error}>
         <Input
           ref={field}
@@ -114,8 +117,7 @@ export default function WhoIsThis({ found, onAnswer, onSkip, shield = false }) {
             size="sm"
             loading={saving === relationship}
             aria-disabled={saving ? true : undefined}
-            // The second press of a double click may land here after the first picked the category.
-            onClick={event => { if (event.detail <= 1) answer(relationship) }}
+            onClick={() => answer(relationship)}
             className="capitalize"
           >
             {relationship}
@@ -127,7 +129,7 @@ export default function WhoIsThis({ found, onAnswer, onSkip, shield = false }) {
         variant="ghost"
         className="-ml-3 mt-2"
         aria-disabled={saving ? true : undefined}
-        onClick={event => { if (event.detail <= 1) skip() }}
+        onClick={skip}
       >
         Skip
       </Button>

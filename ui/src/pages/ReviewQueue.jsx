@@ -11,6 +11,7 @@ import { formatRupees } from '../components/Amount.jsx'
 import SortCard from '../components/SortCard.jsx'
 import QueuePanel from '../components/QueuePanel.jsx'
 import Steps from '../components/Steps.jsx'
+import CategorisingLine from '../components/CategorisingLine.jsx'
 import BatchList from '../components/check/BatchList.jsx'
 import CheckSide from '../components/check/CheckSide.jsx'
 import PropagateDialog from '../components/PropagateDialog.jsx'
@@ -22,10 +23,11 @@ import { resetCategoryPickerCache } from '../components/CategoryPicker.jsx'
 import { labelOf } from '../lib/categoryOptions.js'
 import { count, joinWords } from '../lib/plural.js'
 import { isDialogOpen } from '../lib/useDialog.js'
+import { useCategorising } from '../lib/useCategorising.js'
 import { TEACH_ME_KEYS } from '../lib/shortcuts.js'
 import { couldnt } from '../lib/errors.js'
 import { useMediaQuery } from '../lib/useMediaQuery.js'
-import { undoChanges, undoWords, useChangeMessage } from '../lib/undo.js'
+import { OFFER_MS, undoChanges, undoWords, useChangeMessage } from '../lib/undo.js'
 import { UNDONE_EVENT, useOnUndone } from '../lib/undone.js'
 import { NOT_AGAIN } from '../lib/words.js'
 import { checkGroups, isRealCategory, sameAnswer } from '../lib/checkGroups.js'
@@ -35,6 +37,10 @@ import { asksWho, findWho, leftUnanswered, saveWho } from '../lib/who.js'
 
 // Module-level category cache
 let _catCache = null
+
+
+// What categorising at work means for the list.
+const NOT_FINAL = 'This list is not final yet.'
 
 // The amount ceiling a suggested policy starts with; editable in Settings > Rules.
 const POLICY_DEFAULT_MAX = 500
@@ -88,6 +94,9 @@ const shownOf = it => ({
   transaction_id: it.transaction_id, category: it.category ?? null, subcategory: it.subcategory || null, source: it.source ?? null,
 })
 
+// How long the finish waits to hear of a payee's others.
+const LOOKUP_MS = 5000
+
 // The refusal of something the person asked for stays until it is dismissed.
 const STAY = { duration: 0 }
 
@@ -138,6 +147,7 @@ function Check({ month, picked }) {
   const inMonth = month ? `?month=${month}` : ''
   const monthPath = month ? `/month/${month}` : '/month'
   const { job, startAnnotation } = useAnnotationJob()
+  const categorising = useCategorising() !== null
   // What is still waiting, first card first. Answered and skipped cards leave it.
   const [queue, setQueue] = useState([])
   const [loading, setLoading] = useState(true)
@@ -163,8 +173,6 @@ function Check({ month, picked }) {
   // The keyboard can fire again before `saving` re-renders (a quick double
   // press of Enter), so the in-flight check reads a ref, not the state.
   const savingRef = useRef(false)
-  // The list row that left because it was answered in its box.
-  const answeredRow = useRef(null)
   function beginSave() {
     if (savingRef.current) return false
     savingRef.current = true
@@ -189,6 +197,10 @@ function Check({ month, picked }) {
   const [mode, setMode] = useState(null)
   // Which grouped answer is being saved: a group's key, or 'sure' for all the fairly sure ones.
   const [batchKey, setBatchKey] = useState(null)
+  // The same for a row answered in its box, until the list has been drawn without it: the list's
+  // own effects, which tell of a row that left, run before this one.
+  const ownSave = useRef(null)
+  useEffect(() => { if (batchKey === null) ownSave.current = null }, [batchKey])
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -214,6 +226,9 @@ function Check({ month, picked }) {
   // "Who is this?" about an answer just given: { found, group, label, res, said, row }. From a
   // row's box the row stays for it (`row`: its group and place); from a card it is a dialog.
   const [who, setWho] = useState(null)
+  // Lookups of a payee's others under way, and messages offering them that are still up.
+  const [lookups, setLookups] = useState(0)
+  const [offers, setOffers] = useState(0)
   const [counts, setCounts] = useState(NO_COUNTS)
   const snoozedCount = counts.set_aside
   // Learned rules when the page opened, so This month can say how many
@@ -242,8 +257,9 @@ function Check({ month, picked }) {
   const viewed = viewId != null ? queue.find(it => it.transaction_id === viewId) : null
   const looking = viewId != null && !viewed ? done.find(d => d.item.transaction_id === viewId) ?? null : null
   const current = viewed ?? looking?.item ?? queue[0]
-  const queueLengthRef = useRef(0)
-  queueLengthRef.current = queue.length
+  // As it is now, for what a save finds when it is done.
+  const queueRef = useRef(queue)
+  queueRef.current = queue
 
   // Everything the page shows about the queue comes from the server: the list,
   // how many payments are set aside, and whether there is anything to sort at
@@ -270,7 +286,7 @@ function Check({ month, picked }) {
     } catch (e) {
       // Never "done": the server was not asked successfully, so nothing is known.
       // With no card on screen the page itself says so, with Retry; a toast is for a failure behind a card that is still there.
-      if (queueLengthRef.current > 0) toast(couldnt('load your transactions to check', e), 'error')
+      if (queueRef.current.length > 0) toast(couldnt('load your transactions to check', e), 'error')
       setLoadError(e)
       return e
     }
@@ -302,7 +318,7 @@ function Check({ month, picked }) {
   }, [pairMonth, loading]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Leaving Check is done with what its answers said.
-  useEffect(() => () => toast.clear?.('check'), [toast])
+  useEffect(() => () => { toast.clear?.('check'); toast.clear?.('check-others') }, [toast])
 
   // What the card needs beside the queue itself. A failure here is said out
   // loud (with Retry) instead of leaving a card with no categories to pick from.
@@ -490,8 +506,9 @@ function Check({ month, picked }) {
     if (viewId == null) return
     // A card opened from the list goes back to the list.
     if (mode === 'batch') { setViewId(null); return }
-    const at = queue.findIndex(it => it.transaction_id === viewId)
-    const next = queue.slice(at + 1).find(it => !answeredIds.has(it.transaction_id))
+    const now = queueRef.current
+    const at = now.findIndex(it => it.transaction_id === viewId)
+    const next = now.slice(at + 1).find(it => !answeredIds.has(it.transaction_id))
     setViewId(next ? next.transaction_id : null)
   }
 
@@ -510,14 +527,14 @@ function Check({ month, picked }) {
 
   // The toast that follows an answer: what happened, and a way to take back that and only
   // that, whatever has been answered since.
-  function announce(message, res, { changes = [res?.change_id].filter(Boolean), type, also } = {}) {
+  function announce(message, res, { changes = [res?.change_id].filter(Boolean), type, also, onGone } = {}) {
     if (!mountedRef.current) return
     saidRef.current = changes
     const own = () => {
       const mine = undoRef.current.filter(e => e.changes.some(c => changes.includes(c)))
       return mine.length ? mine : [{ changes, ids: [] }]
     }
-    say(message, changes, { key: 'check', type, also, onUndo: () => undoEntries(own, null) })
+    say(message, changes, { key: 'check', type, also, onGone, onUndo: () => undoEntries(own, null) })
   }
 
   // After an answer, cards ahead follow the server: the answered group leaves,
@@ -526,23 +543,24 @@ function Check({ month, picked }) {
   // later confirm vouches for what is actually stored. Returns how many
   // re-decided cards left (the answered group isn't counted).
   function settle(answered, reevaluated) {
-    const { next, left } = settled(answered, reevaluated)
-    setQueue(next)
-    return left
-  }
-  function settled(answered, reevaluated) {
     const done = new Set(answered.map(it => it.transaction_id))
     const byId = new Map((reevaluated ?? []).map(r => [r.transaction_id, r]))
-    let left = 0
-    const next = queue.flatMap(it => {
+    // From the list as it is now: a run may have settled others during the save.
+    setQueue(q => q.flatMap(it => {
       if (done.has(it.transaction_id)) return []
       const r = byId.get(it.transaction_id)
       if (!r) return [it]
-      if (r.resolved) { left += 1; return [] }
+      if (r.resolved) return []
       const { transaction_id: _id, resolved: _resolved, ...label } = r
       return [{ ...it, ...label }]
-    })
-    return { next, left }
+    }))
+    return alsoLeft(answered, reevaluated)
+  }
+
+  const alsoLeft = (answered, reevaluated) => {
+    const done = new Set(answered.map(it => it.transaction_id))
+    const left = new Set((reevaluated ?? []).filter(r => r.resolved).map(r => r.transaction_id))
+    return queueRef.current.filter(it => !done.has(it.transaction_id) && left.has(it.transaction_id)).length
   }
 
   // The current card plus the others waiting from the same payee that one answer may cover.
@@ -852,12 +870,12 @@ function Check({ month, picked }) {
       const found = asking && await asking
       if (!found) announce(said, res)
       if (found) {
-        setWho({ found, group, label, res, said })
+        setWho({ found, group: { items: group, name: groupName(group[0]) }, label, res, said })
         return
       }
       // A transfer to a person is followed by what People says of them.
       if (asksWho(label)) {
-        offerOthers(group, label, res, said)
+        offerOthers({ items: group, name: groupName(group[0]) }, labelOf(label), said, res)
         return
       }
       // One correction can fix many: offer the same label for similar
@@ -883,29 +901,29 @@ function Check({ month, picked }) {
   }
 
   // The category picked in the box of a list row: for every transaction of that row. Tags go
-  // with a guess, so another category leaves them behind, as on the card. The payee's others
-  // that the app put elsewhere are said in the message and changed only when asked.
+  // with a guess, so another category leaves them behind, as on the card.
   // Refused with the reason, for the box to say, as long as the row is still there.
   async function answerRow(group, { category, subcategory }, stillOpen) {
     if (!beginSave()) throw new ApiError(409, 'Something else is still being saved. Try again.')
     const at = placeOf(group.key)
     const row = { group, at }
+    const label = { category, subcategory }
+    ownSave.current = group.key
     setBatchKey(group.key)
     try {
       const kept = sameLabel(category, subcategory, group.items[0])
-      const label = { category, subcategory }
       const asking = findWho(group.items[0].transaction_id, label)
       const res = await answer(group.items, { ...label, ...(!kept && { tags: [] }) })
-      const said = sortedMessage(group.items, category, subcategory, settled(group.items, res.reevaluated).left)
+      const said = sortedMessage(group.items, category, subcategory, alsoLeft(group.items, res.reevaluated))
       const found = await asking
       if (found && stillOpen()) {
-        setWho({ found, group: group.items, label, res, said, row })
+        setWho({ found, group, label, res, said, row })
         return
       }
-      const others = await othersOf(group.items)
       leaveRow(row)
       settle(group.items, res.reevaluated)
-      announceWith(others, group.items, label, res, said)
+      announce(said, res)
+      offerOthers(group, labelOf(label), said, res)
     } catch (e) {
       if (e.status !== 409) throw e
       await refresh()
@@ -921,24 +939,7 @@ function Check({ month, picked }) {
   // The row goes, and the keyboard to the one that takes its place.
   function leaveRow({ group, at }) {
     listFocusRef.current = { row: at }
-    answeredRow.current = group.key
-  }
-
-  function announceWith(others, items, label, res, said, options) {
-    const more = others && othersMessage(others.items.length, items.length > 1 ? '' : groupName(items[0]))
-    announce(more ? `${said}${said.endsWith('.') ? '' : '.'} ${more}` : said, res, {
-      ...options,
-      also: others && {
-        label: 'Change them too',
-        onClick: () => setPropagate({ ...others, label: labelOf(label) }),
-      },
-    })
-  }
-
-  // Said again with the offer, once it is known that there is one and the answer still stands.
-  async function offerOthers(items, label, res, said) {
-    const others = await othersOf(items)
-    if (others && undoRef.current.some(e => e.changes.includes(res.change_id))) announceWith(others, items, label, res, said)
+    ownSave.current = group.key
   }
 
   // "Who is this?" left unanswered: the category stands as it was saved.
@@ -948,31 +949,67 @@ function Check({ month, picked }) {
     setWho(null)
     if (row) {
       leaveRow(row)
-      settle(group, res.reevaluated)
+      settle(group.items, res.reevaluated)
     }
     announce(said, res)
-    offerOthers(group, label, res, said)
+    offerOthers(group, labelOf(label), said, res)
   }
 
   async function answerWho(answered) {
     if (!beginSave()) throw new ApiError(409, 'Something else is still being saved. Try again.')
     try {
       const { group, res, row } = who
-      const ids = group.map(it => it.transaction_id)
+      const ids = group.items.map(it => it.transaction_id)
       const saved = await saveWho({ found: who.found, label: who.label, transactionIds: ids }, answered)
       // One step with the answer it was asked about, for Undo and Z alike.
       const changes = [res.change_id, ...saved.changes].filter(Boolean)
       undoRef.current = undoRef.current.map(e => (e.changes.includes(res.change_id) ? { ...e, changes } : e))
-      record(group, it => answeredAs(it, saved.label), saved.label)
+      record(group.items, it => answeredAs(it, saved.label), saved.label)
       setWho(null)
-      if (row) leaveRow(row)
+      if (row) {
+        leaveRow(row)
+        settle(group.items, res.reevaluated)
+      }
       // Their other transactions may have left the list, or say something else now.
       await refresh()
       const { category, subcategory } = saved.label
-      announce(`${sortedMessage(group, category, subcategory, 0)}. ${saved.message}`, res, { changes })
+      announce(`${sortedMessage(group.items, category, subcategory, 0)}. ${saved.message}`, res, { changes })
     } finally {
       endSave()
     }
+  }
+
+  // The answered payee's others that the app put in another category: said in the message of the
+  // answer once they are known, or in one of their own after a later answer, and changed only
+  // when asked. The finish waits for it, as what it offers is done here.
+  async function offerOthers(group, label, said, res) {
+    const message = saidRef.current
+    setLookups(n => n + 1)
+    const others = await Promise.race([othersOf(group.items), new Promise(resolve => { setTimeout(resolve, LOOKUP_MS, null) })])
+    setLookups(n => n - 1)
+    const undone = res.change_id && !undoRef.current.some(e => e.changes.includes(res.change_id))
+    if (!others || undone || !mountedRef.current) return
+    setOffers(n => n + 1)
+    const onGone = () => setOffers(n => n - 1)
+    const own = saidRef.current === message
+    const also = {
+      label: 'Change them too',
+      // Turned down, the message of the answer comes back, with its Undo.
+      onClick: () => setPropagate({ ...others, label, turnedDown: own ? () => announce(said, res) : null }),
+    }
+    if (own) {
+      announce(`${said}${said.endsWith('.') ? '' : '.'} ${othersMessage(others.items.length, group.items.length > 1 ? '' : groupName(group.items[0]))}`, res, { also, onGone })
+    } else {
+      const n = others.items.length
+      toast(`${n} ${n === 1 ? 'other' : 'others'} from ${shortName(group.name)} ${n === 1 ? 'is' : 'are'} not in ${label}.`, 'info', {
+        key: 'check-others', duration: OFFER_MS, action: { ...also, changes: [res.change_id].filter(Boolean) }, onGone,
+      })
+    }
+  }
+
+  function leavePropagation() {
+    setPropagate(null)
+    propagate?.turnedDown?.()
   }
 
   // One label for these transactions.
@@ -1013,11 +1050,13 @@ function Check({ month, picked }) {
     setViewId(id)
   }
 
-  // A row left, or its guess changed, under its open box. After its answer that is as it should be.
+  // A row left, or its guess changed, under its open box. During and after its own answer that
+  // is as it should be.
   function rowGone(group, at) {
-    const answered = answeredRow.current === group.key
-    answeredRow.current = null
-    if (answered) return
+    if (ownSave.current === group.key) {
+      if (batchKey === null) ownSave.current = null
+      return
+    }
     // The list was read again while "Who is this?" was open: the answer stands.
     if (who?.row?.group.key === group.key) {
       setWho(null)
@@ -1141,7 +1180,7 @@ function Check({ month, picked }) {
   // its own is remembered, so nothing is promised before such a payee has been answered.
   const remembers = done.some(d => d.item.counterparty_key && d.outcome !== 'skipped' && d.outcome !== 'paired')
   const finished = verified && queue.length === 0 && !looking && !loadError && answeredCount > 0
-    && counts.set_aside === 0 && !propagate && !who && !policySuggestion && !saving
+    && counts.set_aside === 0 && !propagate && !who && !policySuggestion && !saving && !lookups && !offers
   useEffect(() => {
     if (!finished) return undefined
     let stale = false
@@ -1193,6 +1232,7 @@ function Check({ month, picked }) {
       setQueue(q => q.filter(it => !appliedSet.has(it.transaction_id)))
     } catch (e) {
       toast(couldnt('apply', e), 'error', STAY)
+      propagate.turnedDown?.()
     } finally {
       setApplying(false)
       setPropagate(null)
@@ -1225,7 +1265,7 @@ function Check({ month, picked }) {
         <PropagateDialog
           propagate={propagate}
           onApply={applyPropagation}
-          onDismiss={() => setPropagate(null)}
+          onDismiss={leavePropagation}
           applying={applying}
         />
       )}
@@ -1280,7 +1320,7 @@ function Check({ month, picked }) {
     </Card>
   )
 
-  if (outOfCards && (!verified || finished)) {
+  if (outOfCards && (!verified || finished || lookups > 0)) {
     return (
       <Page>
         {dialogs}
@@ -1296,6 +1336,7 @@ function Check({ month, picked }) {
       <Page>
         {dialogs}
         <PageHeader title="Check" />
+        <CategorisingLine note={NOT_FINAL} className="mb-4" />
         {policyCard}
         <Card className="flex flex-col items-center gap-3 px-6 py-10 text-center">
           {!hasTransactions ? (
@@ -1398,6 +1439,7 @@ function Check({ month, picked }) {
         ]}
       />
       <div className="mt-6 max-nav:mt-3">
+        <CategorisingLine note={NOT_FINAL} className="mb-4" />
         {sideFailures.length > 0 && (
           <div className="mb-4">
             <InlineError
@@ -1408,15 +1450,13 @@ function Check({ month, picked }) {
           </div>
         )}
         {/* On the list the rows themselves say which have none; there it is only for the run. */}
-        {unannotatedLeft > 0 && (!listView || canSort || job != null || sorting) && (
+        {unannotatedLeft > 0 && !categorising && (!listView || canSort) && (
           <Card className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
             <p className="min-w-48 flex-1 text-ink">
-              {job != null || sorting
-                ? 'Categorising is running. What it settles leaves this list.'
-                : `Categorising has not run on ${unannotatedLeft} ${unannotatedLeft === 1 ? 'transaction' : 'transactions'} yet. Choose ${unannotatedLeft === 1 ? 'a category' : 'their categories'}${canSort ? `, or categorise ${unannotatedLeft === 1 ? 'it' : 'them'} now.` : '.'}`}
+              {`Categorising has not run on ${unannotatedLeft} ${unannotatedLeft === 1 ? 'transaction' : 'transactions'} yet. Choose ${unannotatedLeft === 1 ? 'a category' : 'their categories'}${canSort ? `, or categorise ${unannotatedLeft === 1 ? 'it' : 'them'} now.` : '.'}`}
             </p>
-            {canSort && job == null && !sorting && (
-              <Button icon={Sparkles} onClick={sortAutomatically}>Categorise</Button>
+            {canSort && (
+              <Button icon={Sparkles} onClick={sortAutomatically} loading={sorting} disabled={job != null}>Categorise</Button>
             )}
           </Card>
         )}

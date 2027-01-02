@@ -6,10 +6,12 @@ const { mockApi } = vi.hoisted(() => ({ mockApi: { get: vi.fn(), post: vi.fn(), 
 vi.mock('../lib/api.js', () => ({ api: mockApi, ApiError: class extends Error {} }))
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }))
 vi.mock('../contexts/ToastContext.jsx', () => ({ useToast: () => toast }))
-vi.mock('../contexts/AnnotationJobContext.jsx', () => ({ useAnnotationJob: () => ({ job: null }) }))
+const { running } = vi.hoisted(() => ({ running: { job: null } }))
+vi.mock('../contexts/AnnotationJobContext.jsx', () => ({ useAnnotationJob: () => running }))
 vi.mock('../contexts/PrivacyContext.jsx', () => ({ usePrivacy: () => ({ hidden: false }) }))
 vi.mock('../contexts/LedgerContext.jsx', () => ({ useLedger: () => ({ multiple: false }) }))
 
+import { announceDecided } from '../lib/undone.js'
 import ReviewQueue from './ReviewQueue.jsx'
 
 let nextId = 0
@@ -36,6 +38,7 @@ let served
 beforeEach(() => {
   vi.clearAllMocks()
   nextId = 0
+  running.job = null
   queue = sixAndMore()
   served = 0
   mockApi.get.mockImplementation(path => {
@@ -58,9 +61,19 @@ beforeEach(() => {
 })
 
 async function renderCheck(at = '/check') {
-  render(<MemoryRouter initialEntries={[at]}><ReviewQueue /></MemoryRouter>)
+  const page = <MemoryRouter initialEntries={[at]}><ReviewQueue key="check" /></MemoryRouter>
+  const { rerender } = render(page)
   await screen.findByRole('heading', { level: 1, name: /to check/ })
   await act(async () => {})
+  // A categorising run that starts and ends, and leaves only `left` waiting.
+  return async left => {
+    const again = () => act(async () => { rerender(<MemoryRouter initialEntries={[at]}><ReviewQueue key="check" /></MemoryRouter>) })
+    running.job = { id: 'j' }
+    await again()
+    queue = left
+    running.job = null
+    await again()
+  }
 }
 const row = name => screen.getByRole('listitem', { name })
 
@@ -269,10 +282,19 @@ describe('Check with more than five waiting', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it.each([['Yes', () => within(row('FERRY'))], ['Confirm 3', () => screen]])('takes the second press of a double click for nothing on %s', async (name, where) => {
-    await renderCheck()
-    await act(async () => { fireEvent.click(where().getByRole('button', { name }), { detail: 2 }) })
-    expect(mockApi.post).not.toHaveBeenCalled()
+  it('leaves out what a run settled while the answer was being saved, and does not say the answered row went', async () => {
+    let saved
+    mockApi.post.mockReturnValue(new Promise(resolve => { saved = resolve }))
+    const ranTo = await renderCheck()
+    await pickIn(await openBox('KIOSK'), 'Transport')
+    await ranTo(queue.filter(it => !['KIOSK', 'MOREAU'].includes(it.payee)))
+    expect(screen.queryByRole('listitem', { name: 'MOREAU' })).not.toBeInTheDocument()
+    expect(toast).not.toHaveBeenCalled()
+    await act(async () => { saved({ updated: 1, reevaluated: [], change_id: 'u1' }) })
+    expect(screen.queryByRole('listitem', { name: 'MOREAU' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('listitem', { name: 'KIOSK' })).not.toBeInTheDocument()
+    expect(row('MYSTERY')).toBeInTheDocument()
+    expect(toast.mock.calls.map(c => c[0])).toEqual(['Categorised as Transport'])
   })
 
   const others = [
@@ -306,6 +328,71 @@ describe('Check with more than five waiting', () => {
     expect(mockApi.post).toHaveBeenLastCalledWith('/changes/u2/undo')
     await act(async () => { fireEvent.keyDown(window, { key: 'z' }) })
     expect(mockApi.post).toHaveBeenLastCalledWith('/changes/u1/undo')
+  })
+
+  it('closes on the save, and adds the others to the message when they are known', async () => {
+    let found
+    const get = mockApi.get.getMockImplementation()
+    mockApi.get.mockImplementation(path => (path.includes('/similar') ? new Promise(resolve => { found = resolve }) : get(path)))
+    await renderCheck()
+    await pickIn(await openBox('KIOSK'), 'Transport')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(toast.mock.calls.map(c => c[0])).toEqual(['Categorised as Transport'])
+    expect(within(row('FERRY')).getByRole('button', { name: 'Change' })).not.toHaveAttribute('aria-disabled')
+    await act(async () => { found(others) })
+    expect(toast.mock.calls.at(-1)[0]).toBe('Categorised as Transport. 2 others from KIOSK are in another category.')
+  })
+
+  it('says the others in a message of their own once another answer has been given', async () => {
+    let found
+    const get = mockApi.get.getMockImplementation()
+    mockApi.get.mockImplementation(path => (path.includes('/similar') ? new Promise(resolve => { found = resolve }) : get(path)))
+    await renderCheck()
+    await pickIn(await openBox('KIOSK'), 'Transport')
+    await act(async () => { fireEvent.click(within(row('FERRY')).getByRole('button', { name: 'Yes' })) })
+    await act(async () => { found(others) })
+    const [message, , options] = toast.mock.calls.at(-1)
+    expect(message).toBe('2 others from KIOSK are not in Transport.')
+    expect([options.key, options.action.label, options.also]).toEqual(['check-others', 'Change them too', undefined])
+  })
+
+  it('does not offer the others of an answer that was taken back meanwhile', async () => {
+    let found
+    const get = mockApi.get.getMockImplementation()
+    mockApi.get.mockImplementation(path => (path.includes('/similar') ? new Promise(resolve => { found = resolve }) : get(path)))
+    await renderCheck()
+    await pickIn(await openBox('KIOSK'), 'Transport')
+    await act(async () => { fireEvent.keyDown(window, { key: 'z' }) })
+    await act(async () => { found(others) })
+    expect(toast.mock.calls.at(-1)[0]).toBe('Undone')
+  })
+
+  it('brings the message with Undo back after "No thanks"', async () => {
+    withOthers()
+    await renderCheck()
+    await pickIn(await openBox('KIOSK'), 'Transport')
+    await act(async () => { toast.mock.calls.at(-1)[2].also.onClick() })
+    toast.mockClear()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'No thanks' })) })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(toast.mock.calls.map(([message, , { action, also }]) => [message, action.label, also])).toEqual([['Categorised as Transport', 'Undo', undefined]])
+  })
+
+  it('holds the finish while the others of the last payee are on offer', async () => {
+    withOthers()
+    queue = Array.from({ length: 6 }, () => card('KIOSK'))
+    await renderCheck()
+    const box = await openBox('KIOSK')
+    queue = []
+    await pickIn(box, 'Transport')
+    const { also, onGone } = toast.mock.calls.at(-1)[2]
+    expect(also.label).toBe('Change them too')
+    expect(screen.getByRole('link', { name: 'Back to This month' })).toBeInTheDocument()
+    await act(async () => { onGone(); also.onClick() })
+    expect(screen.getByRole('dialog', { name: /Apply "Transport" to similar/ })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Back to This month' })).toBeInTheDocument()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'No thanks' })) })
+    expect(screen.queryByRole('link', { name: 'Back to This month' })).not.toBeInTheDocument()
   })
 
   it('looks for the others of a payee that had no category too', async () => {
@@ -522,6 +609,15 @@ describe('Who is this?', () => {
     await pick('MOREAU 2')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(posts.map(p => p[0])).toEqual(['/annotations/bulk-label', '/annotations/bulk-label'])
+  })
+
+  it('goes with its row when the list is read again, and the answer is said', async () => {
+    await renderCheck()
+    await pick('MOREAU')
+    await act(async () => { announceDecided(['t9']) })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('listitem', { name: 'MOREAU' })).not.toBeInTheDocument()
+    expect(toast.mock.calls.map(c => c[0])).toEqual(['Categorised as Transfers > Peer Transfer'])
   })
 
   it('is asked in a dialog after the card, once the last card is answered too, before the finish', async () => {

@@ -47,8 +47,8 @@ function Category({ txn, ann, choose }) {
       data-category-of={txn.id}
       aria-haspopup="dialog"
       aria-expanded={choose.openId === txn.id}
-      onClick={event => { if (event.detail <= 1) choose.onChoose(txn, event.currentTarget) }}
-      className="relative -mx-2 -my-0.5 inline-flex min-w-0 max-w-[calc(100%+1rem)] rounded-control px-2 py-0.5 text-left hover:bg-hover aria-expanded:bg-hover pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-bottom-2 pointer-coarse:after:-top-3"
+      onClick={event => choose.onChoose(txn, event.currentTarget)}
+      className="relative -mx-2 -mb-0.5 -mt-0.5 inline-flex min-w-0 max-w-[calc(100%+1rem)] rounded-control px-2 py-0.5 text-left hover:bg-hover aria-expanded:bg-hover pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-bottom-2 pointer-coarse:after:-top-3"
     >
       {pill}
       <span className="sr-only">, change category</span>
