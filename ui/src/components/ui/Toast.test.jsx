@@ -48,7 +48,16 @@ describe('ToastStack', () => {
     const onAction = vi.fn()
     render(<ToastStack toasts={[{ ...info, action: { label: 'Undo', onClick } }]} onDismiss={() => {}} onAction={onAction} />)
     await userEvent.setup().click(screen.getByRole('button', { name: 'Undo' }))
-    expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }))
+    expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }), expect.objectContaining({ label: 'Undo' }))
+  })
+
+  it('carries a second action before the first', async () => {
+    const onAction = vi.fn()
+    const toast = { ...info, action: { label: 'Undo', onClick() {} }, also: { label: 'Change them too', onClick() {} } }
+    render(<ToastStack toasts={[toast]} onDismiss={() => {}} onAction={onAction} />)
+    expect(screen.getAllByRole('button').map(b => b.textContent).slice(0, 2)).toEqual(['Change them too', 'Undo'])
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Change them too' }))
+    expect(onAction).toHaveBeenCalledWith(toast, toast.also)
   })
 
   it('shows a message that is not a string as written', () => {
@@ -149,7 +158,7 @@ describe('a toast while a modal dialog is open', () => {
     const button = screen.getByRole('button', { name: 'Undo' })
     fireEvent.mouseDown(button)
     fireEvent.click(button)
-    expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }))
+    expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }), expect.objectContaining({ label: 'Undo' }))
     expect(onClose).not.toHaveBeenCalled()
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })

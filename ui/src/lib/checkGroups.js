@@ -1,4 +1,5 @@
 import { payeeName, groupName } from '../components/PayeeHeading.jsx'
+import { labelOf } from './categoryOptions.js'
 
 // How Check groups what is waiting when there is a lot of it: one row per payee and
 // category, so one answer never covers money going both ways or two different categories.
@@ -6,8 +7,10 @@ import { payeeName, groupName } from '../components/PayeeHeading.jsx'
 // A guess of Uncategorized, or no guess at all, is not an answer to vouch for.
 export const isRealCategory = category => !!category && category !== 'Uncategorized'
 
-export const sameAnswer = (a, b) =>
-  a.group_key === b.group_key && (a.category ?? '') === (b.category ?? '') && (a.subcategory ?? '') === (b.subcategory ?? '')
+// The guess as text, empty for both ways of having none: those are one row, and one answer.
+const guessOf = item => (isRealCategory(item.category) ? `${item.category}|${item.subcategory ?? ''}` : '')
+
+export const sameAnswer = (a, b) => a.group_key === b.group_key && guessOf(a) === guessOf(b)
 
 // The server's line for a weak guess (WEAK_GUESS_BELOW in pipeline/suggestions.py).
 const WEAK_BELOW = 0.5
@@ -24,11 +27,27 @@ function fairlySure(item) {
 // answer, a rule, a known payee. What a model says about a payment does not.
 const TELLS = /^(You(r)? |Remembered payee|This looks like your own name|This matches your own entry in People|Similar to .+, which you|Matches |\d+ similar transactions? you )/
 
+const tellingLine = guess => [guess?.why, guess?.reason].find(line => line && TELLS.test(line)) ?? null
+
 function reasonOf(item) {
   if (!isRealCategory(item.category)) return null
   if ((item.suggestions ?? []).some(s => s.pair_with)) return 'Could be a transfer between your own accounts'
   const guess = (item.suggestions ?? []).find(s => s.category === item.category)
-  return [guess?.why, guess?.reason].find(line => line && TELLS.test(line)) ?? null
+  return tellingLine(guess)
+}
+
+// What else it could be: the suggestions of all its transactions but the one the row shows,
+// each once. Pairing with another transaction is no category, so it stays on the card.
+const MAX_OTHERS = 3
+function othersOf(items) {
+  const seen = new Set([labelOf(items[0])])
+  const others = []
+  for (const s of items.flatMap(it => it.suggestions ?? [])) {
+    if (s.pair_with || !isRealCategory(s.category) || seen.has(labelOf(s))) continue
+    seen.add(labelOf(s))
+    others.push({ category: s.category, subcategory: s.subcategory || null, reason: tellingLine(s) })
+  }
+  return others.slice(0, MAX_OTHERS)
 }
 
 // The bank's name for the payee, where the name shown is another: two rows called Zomato may be
@@ -52,7 +71,7 @@ export function checkGroups(queue) {
     const pair = items.some(it => (it.suggestions ?? []).some(s => s.pair_with))
     const name = items.length > 1 ? groupName(first) : payeeName(first)
     return {
-      key: `${first.group_key}|${first.category ?? ''}|${first.subcategory ?? ''}`,
+      key: `${first.group_key}|${guessOf(first)}`,
       name,
       printed: printedOf(first, name),
       items,
@@ -62,6 +81,8 @@ export function checkGroups(queue) {
       canAgree: isRealCategory(first.category) && !pair,
       sure: items.every(fairlySure),
       reason: reasonOf(first),
+      others: othersOf(items),
+      pair,
     }
   })
 }

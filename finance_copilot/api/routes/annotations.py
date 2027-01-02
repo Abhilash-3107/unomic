@@ -13,7 +13,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from finance_copilot.actions.write_common import after_response
-from finance_copilot.actions.write_labels import CHANGED_ELSEWHERE
+from finance_copilot.actions.write_labels import CHANGED_ELSEWHERE, Shown
 from finance_copilot.api.deps import get_db
 from finance_copilot.api.live_jobs import JobRunner, live_job_ids, tracks_live_job
 from finance_copilot.changes import apply_now
@@ -492,6 +492,9 @@ class BulkLabelRequest(BaseModel):
     # The label on the card the user answered: confirming the group sends the
     # card's own label, so no member is stamped with a label nobody saw.
     label: GroupLabel
+    # What the screen showed of them. With it, 409 `answered_elsewhere` refuses the request
+    # when one has been answered by the person since.
+    seen: list[Shown] = Field(default_factory=list)
 
 
 @router.post("/bulk-label")
@@ -509,7 +512,7 @@ def bulk_label(body: BulkLabelRequest, conn: sqlite3.Connection = Depends(get_db
     values = body.label.model_dump(exclude_unset=True)
     values.setdefault("subcategory", None)
     out, change_id = apply_now(
-        conn, "set_category", {"transaction_ids": body.transaction_ids, "values": values})
+        conn, "set_category", {"transaction_ids": body.transaction_ids, "values": values, "shown": body.seen})
     return {"updated": len(out.updated), **_answered(out, change_id)}
 
 
@@ -572,6 +575,7 @@ class ApplySimilarRequest(BaseModel):
 @router.get("/{annotation_id}/similar")
 def similar_candidates(
     annotation_id: str,
+    same_payee: bool = False,
     conn: sqlite3.Connection = Depends(get_db),
 ):
     """Machine-labeled neighbours of this annotation's transaction, for bulk fix-up.
@@ -579,7 +583,8 @@ def similar_candidates(
     A human correction is worth 5-20 corrections when propagated: return every
     machine-sourced annotation whose transaction is either ≥ apply_similar_floor
     cosine-similar or shares the same UPI counterparty identity. Human-sourced
-    annotations are never offered for overwriting.
+    annotations are never offered for overwriting. `same_payee` keeps to transactions of
+    the payee in the same direction, and compares no text.
     """
     ann = get_annotation(conn, annotation_id)
     if ann is None:
@@ -593,14 +598,15 @@ def similar_candidates(
 
     candidate_ids: dict[str, float | None] = {}  # transaction_id → similarity
 
-    try:
-        vec = get_embedding_single(build_embed_text(txn))
-        for m in find_similar(conn, vec, top_k=50, exclude_transaction_ids=[txn["id"]]):
-            similarity = 1.0 - m["distance"]
-            if similarity >= settings.apply_similar_floor:
-                candidate_ids[m["transaction_id"]] = round(similarity, 4)
-    except Exception as e:
-        logger.warning("apply-similar | embedding unavailable, identity-only | %s", e)
+    if not same_payee:
+        try:
+            vec = get_embedding_single(build_embed_text(txn))
+            for m in find_similar(conn, vec, top_k=50, exclude_transaction_ids=[txn["id"]]):
+                similarity = 1.0 - m["distance"]
+                if similarity >= settings.apply_similar_floor:
+                    candidate_ids[m["transaction_id"]] = round(similarity, 4)
+        except Exception as e:
+            logger.warning("apply-similar | embedding unavailable, identity-only | %s", e)
 
     # Same-counterparty candidates via the indexed, resolved counterparty_key
     # (truncation variants of one payee share it; see pipeline/counterparty.py).
@@ -631,6 +637,8 @@ def similar_candidates(
     frozen = ids_touching_closed(conn, [r["transaction_id"] for r in rows])
     for r in rows:
         if r["source"] not in _MACHINE_SOURCES or r["transaction_id"] in frozen:
+            continue
+        if same_payee and r["debit_credit"] != txn["debit_credit"]:
             continue
         item = dict(r)
         item["similarity"] = candidate_ids.get(r["transaction_id"])

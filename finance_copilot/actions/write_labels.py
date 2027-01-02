@@ -33,7 +33,12 @@ from finance_copilot.db.queries.categories import (
     require_category_ids,
     resolve_category_ids,
 )
-from finance_copilot.db.queries.common import dump_string_list, is_unknown, parse_string_list
+from finance_copilot.db.queries.common import (
+    UNCATEGORIZED,
+    dump_string_list,
+    is_unknown,
+    parse_string_list,
+)
 from finance_copilot.db.queries.feedback_stats import classify_feedback, record_feedback
 from finance_copilot.db.queries.learned_rules import list_learned_rules, suppress_learned_rule
 from finance_copilot.db.queries.months import (
@@ -52,12 +57,14 @@ from finance_copilot.pipeline.annotate import (
 )
 from finance_copilot.pipeline.embed import embed_transaction, embed_transactions
 from finance_copilot.pipeline.pairing import check_can_pair
-from finance_copilot.pipeline.sources import MACHINE_SOURCES, MODEL_SOURCES
+from finance_copilot.pipeline.sources import MACHINE_SOURCES, MODEL_SOURCES, VERIFIED_SOURCES
 
 logger = logging.getLogger(__name__)
 
 CHANGED_ELSEWHERE = "That transaction's category changed elsewhere. Reload and try again."
 _ALREADY_SORTED = "This transaction was just categorised. Reopen it to change its category."
+ANSWERED_ELSEWHERE = "You have answered this elsewhere in the meantime. Nothing was changed."
+_OWN_ANSWERS = VERIFIED_SOURCES | {"pair"}
 _LABEL_COLUMNS = ("category", "subcategory", "category_id", "subcategory_id")
 
 
@@ -270,6 +277,30 @@ def _edit(conn: sqlite3.Connection, existing: dict, values: dict) -> bool:
 LabelSource = AnnotationCreate.model_fields["source"].annotation
 
 
+class Shown(BaseModel):
+    """What a screen showed of one transaction when the person answered it; no category or
+    source where it had none."""
+    model_config = ConfigDict(extra="forbid")
+
+    transaction_id: str
+    category: str | None = None
+    subcategory: str | None = None
+    source: str | None = None
+
+
+def _refuse_answered_since(conn: sqlite3.Connection, shown: list[Shown]) -> None:
+    """The person's own answer, given elsewhere since, is not replaced unseen. A guess that
+    changed meanwhile is."""
+    for seen in shown:
+        now = get_annotation_by_transaction(conn, seen.transaction_id)
+        if now is None or now["source"] not in _OWN_ANSWERS or now["category"] in (None, UNCATEGORIZED):
+            continue
+        if (now["category"], now["subcategory"], now["source"]) != (seen.category, seen.subcategory, seen.source):
+            error = ActionError("conflict", ANSWERED_ELSEWHERE)
+            error.extra["code"] = "answered_elsewhere"
+            raise error
+
+
 @action(name="set_category", effect="write", summary="Categorise transactions",
         tier="change", destructive=False, idempotent=True, always=True)
 class SetCategory:
@@ -283,6 +314,7 @@ class SetCategory:
         # "answer": the same category for every transaction named, labelled or not.
         how: Literal["new", "edit", "answer"] = "answer"
         source: LabelSource = "manual"  # of a new label; not for agents
+        shown: list[Shown] = Field(default_factory=list)  # for "answer", from a screen
 
     class Output(_Taught):
         updated: list[str] = Field(default_factory=list)
@@ -340,6 +372,7 @@ class SetCategory:
         if inp.how != "edit" and "category" not in values:
             raise ActionError("invalid_input", "Name a category.")
         if inp.how == "answer":
+            _refuse_answered_since(conn, inp.shown)
             return SetCategory._answer(conn, inp.transaction_ids, values, change)
         tid = inp.transaction_ids[0]
         who, name = _who(conn, [tid]), _name(conn, tid)

@@ -9,12 +9,13 @@ import { Input, Kbd } from './ui'
 // through it, Enter picks and Escape gives the keyboard back. When nothing matches what was
 // typed, it can be created: as a category, or as a subcategory of the one being chosen.
 // `inline` puts the list under the box in the flow, for a container that scrolls.
+// `initialQuery` is what was typed elsewhere already.
 export default function CategoryTypeahead({
   tree, chosenCategory, chosenSubcategory = null, onPick, onCreate, onDone, inputRef, label = 'Another category',
-  inline = false,
+  inline = false, initialQuery = '',
 }) {
   const listId = useId()
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(initialQuery)
   const [active, setActive] = useState(0)
   const [listOpen, setListOpen] = useState(false)
   const [busy, setBusy] = useState(false)
