@@ -64,10 +64,26 @@ function usePlaceOnReturn(ready) {
   const back = useRef(left?.key === key ? left.top : null)
   useLayoutEffect(() => () => { left = { key: now.current, top: document.querySelector('main')?.scrollTop ?? 0 } }, [])
   useLayoutEffect(() => {
-    if (!ready || back.current === null) return
     const main = document.querySelector('main')
-    if (main) main.scrollTop = back.current
+    const top = back.current
+    if (!ready || top === null || !main) return undefined
     back.current = null
+    main.scrollTop = top
+    if (main.scrollTop >= top - 1 || !window.ResizeObserver) return undefined
+    // What is under the figures is still to come, and the page too short to go all the way: it
+    // goes on as the page grows, until it is there or the person moves.
+    const moves = ['wheel', 'touchstart', 'pointerdown', 'keydown']
+    const growing = new ResizeObserver(() => {
+      main.scrollTop = top
+      if (main.scrollTop >= top - 1) stop()
+    })
+    function stop() {
+      growing.disconnect()
+      moves.forEach(kind => window.removeEventListener(kind, stop))
+    }
+    growing.observe(main.lastElementChild)
+    moves.forEach(kind => window.addEventListener(kind, stop, { passive: true }))
+    return stop
   }, [ready])
 }
 

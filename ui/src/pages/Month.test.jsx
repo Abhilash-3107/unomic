@@ -680,6 +680,30 @@ describe('the way back to This month', () => {
     await waitFor(() => expect(main.scrollTop).toBe(320))
   })
 
+  // What is under the figures comes later: until then the page is too short to go all the way.
+  it.each([
+    ['gets there as the page grows', () => {}, 320],
+    ['stops when the person scrolls meanwhile', main => fireEvent.wheel(main), 132],
+  ])('%s', async (_, meanwhile, ends) => {
+    let grow
+    vi.stubGlobal('ResizeObserver', class { constructor(f) { grow = f } observe() {} disconnect() { grow = () => {} } })
+    try {
+      const main = await leaveAt(320)
+      let top = 0
+      let most = 132
+      Object.defineProperty(main, 'scrollTop', { configurable: true, get: () => top, set: v => { top = Math.min(v, most) } })
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+      await waitFor(() => expect(main.scrollTop).toBe(132))
+      meanwhile(main)
+      most = 900
+      act(() => grow())
+      expect(main.scrollTop).toBe(ends)
+      main.scrollTop = 40
+      act(() => grow())
+      expect(main.scrollTop).toBe(40)
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('a link to it opens it at the top', async () => {
     const main = await leaveAt(320)
     fireEvent.click(screen.getByRole('link', { name: 'October' }))
