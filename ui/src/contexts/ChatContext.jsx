@@ -214,12 +214,13 @@ export function ChatProvider({ children }) {
   // A change just approved can be one of the model.
   useOnUndone(refreshStatus)
 
-  const checking = status?.state === 'checking'
+  // Both end by themselves.
+  const passing = ['checking', 'downloading'].includes(status?.state)
   useEffect(() => {
-    if (!checking) return undefined
+    if (!passing) return undefined
     const timer = setInterval(refreshStatus, CHECK_POLL_MS)
     return () => clearInterval(timer)
-  }, [checking, refreshStatus])
+  }, [passing, refreshStatus])
 
   // Solon is always on the screens. Without this it is there to be read, and says why it
   // takes no question where the message box would be.

@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, screen, within, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from '../test/router.jsx'
-import { chatServer, DID_NOT_PASS, NO_MODEL, NOT_CHECKED, READY } from '../test/chatServer.js'
+import { chatServer, DID_NOT_PASS, DOWNLOADING, NO_MODEL, NOT_CHECKED, READY } from '../test/chatServer.js'
 import { PrivacyProvider } from '../contexts/PrivacyContext.jsx'
 import { ToastProvider } from '../contexts/ToastContext.jsx'
 import { ChatProvider, CHECK_POLL_MS } from '../contexts/ChatContext.jsx'
@@ -27,6 +27,15 @@ describe('Ask Solon in Settings', () => {
     const el = await section()
     expect(await within(el).findByRole('link', { name: 'Add a model' })).toHaveAttribute('href', '/settings/categorising')
     expect(el).toHaveTextContent(NO_MODEL.reason)
+    expect(within(el).queryByRole('button', { name: /Check/ })).toBeNull()
+  })
+
+  it('says that the model is downloading, with nothing to add', async () => {
+    chatServer({ status: DOWNLOADING })
+    show()
+    const el = await section()
+    expect(await within(el).findByText(DOWNLOADING.reason)).toBeInTheDocument()
+    expect(within(el).queryByRole('link', { name: 'Add a model' })).toBeNull()
     expect(within(el).queryByRole('button', { name: /Check/ })).toBeNull()
   })
 

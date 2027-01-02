@@ -194,6 +194,7 @@ _elsewhere: set[Connected] = set()
 _KNOWN_AT_OPENAI = ("gpt-6-luna",)
 
 NO_MODEL = "No AI model is connected, so Solon can't answer yet."
+DOWNLOADING = "Your AI model is still downloading. Solon can answer once it is done."
 NOT_CHECKED = "We haven't checked this model. Its answers may be wrong."
 DID_NOT_PASS = "This model did not pass our check. Its answers may be wrong."
 
@@ -202,6 +203,13 @@ def _last(conn: sqlite3.Connection, model: Connected) -> sqlite3.Row | None:
     return conn.execute(
         "SELECT * FROM chat_checks WHERE provider = ? AND address = ? AND model = ? AND suite_version = ?",
         (model.provider, model.address, model.model, SUITE_VERSION)).fetchone()
+
+
+def _downloading(conn: sqlite3.Connection) -> bool:
+    """Whether the built-in model was chosen and is on its way."""
+    return settings.llm_provider == "local" and local_llm.extra_installed() and conn.execute(
+        "SELECT 1 FROM annotation_jobs WHERE kind = 'model_download' AND status IN ('queued', 'running')",
+    ).fetchone() is not None
 
 
 def _known(model: Connected) -> bool:
@@ -224,7 +232,7 @@ def status(conn: sqlite3.Connection) -> dict:
         host = model.host if model.away or model.provider != "ollama" else "ollama.com"
     can_answer, warning, reason = True, None, _failed.get(model) if model else None
     if model is None:
-        state, can_answer, reason = "no_model", False, NO_MODEL
+        state, can_answer, reason = ("downloading", False, DOWNLOADING) if _downloading(conn) else ("no_model", False, NO_MODEL)
     elif row is not None and not _passed(row):  # what was seen here counts over what we know
         state, warning = "not_passed", DID_NOT_PASS
     elif row is not None or _known(model):

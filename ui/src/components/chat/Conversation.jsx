@@ -108,7 +108,7 @@ export default function Conversation({ threadKey, panel = false, focusRequest, o
       stop={stop}
       host={status?.host}
       model={status?.model}
-      noModel={status?.state === 'no_model'}
+      noModel={['no_model', 'downloading'].includes(status?.state)}
       refresh={reload}
       reload={() => open(threadKey)}
     />

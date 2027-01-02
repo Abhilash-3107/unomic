@@ -14,6 +14,10 @@ export const NO_MODEL = {
   ...READY, state: 'no_model', can_answer: false, reason: "No AI model is connected, so Solon can't answer yet.", model: null, hosted: false, host: null, hide_amounts: false,
 }
 
+export const DOWNLOADING = {
+  ...NO_MODEL, state: 'downloading', reason: 'Your AI model is still downloading. Solon can answer once it is done.',
+}
+
 const enc = new TextEncoder()
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 

@@ -5,24 +5,25 @@ import { useChat } from '../../contexts/ChatContext.jsx'
 import { useToast } from '../../contexts/ToastContext.jsx'
 import { api } from '../../lib/api.js'
 import { couldnt } from '../../lib/errors.js'
+import { MODEL_SETTINGS, useAddModelPath } from '../../lib/useAddModelPath.js'
 import CheckProgress from './CheckProgress.jsx'
 
-const WHERE = '/settings/categorising'
-
-// In place of the message box while no question can be taken: with no model connected, and
-// while the built-in one, which does one thing at a time, is being checked. `takesFocus`: the
+// In place of the message box while no question can be taken: with no model connected, while
+// the built-in one downloads (the progress card shows how far it is), and while that one, which
+// does one thing at a time, is being checked. `takesFocus`: the
 // box would have had the keyboard, which a phone leaves to a tap.
 export default function CannotAnswer({ takesFocus }) {
   const { status, refreshStatus, closePanel } = useChat()
   const { pathname } = useLocation()
   const toast = useToast()
   const [busy, setBusy] = useState(false)
-  const checking = status.state === 'checking'
+  const where = useAddModelPath()
+  const { state } = status
   const action = useRef(null)
   // The box has gone and taken the keyboard with it.
   useEffect(() => {
     if (takesFocus && document.activeElement === document.body) action.current?.focus({ preventScroll: true })
-  }, [takesFocus, checking])
+  }, [takesFocus, state])
   // And back to the box, where this had it.
   useLayoutEffect(() => () => {
     if (document.activeElement?.closest('[data-cannot-answer]')) {
@@ -32,7 +33,7 @@ export default function CannotAnswer({ takesFocus }) {
 
   // Beside that page already: it is uncovered.
   function add(event) {
-    if (pathname !== WHERE) return
+    if (where !== MODEL_SETTINGS || pathname !== where) return
     event.preventDefault()
     closePanel()
   }
@@ -52,10 +53,10 @@ export default function CannotAnswer({ takesFocus }) {
 
   return (
     <Card as="section" aria-label="Solon can't answer yet" data-cannot-answer className="space-y-3 text-left">
-      <p aria-live="polite" className="text-ink">{status.reason}</p>
-      {checking
-        ? <CheckProgress stopRef={action} progress={status.progress} className="" onStop={stop} />
-        : <Button ref={action} as={Link} to={WHERE} onClick={add} variant="primary">Add a model</Button>}
+      {/* With nothing to press, the words hold the keyboard. */}
+      <p ref={state === 'downloading' ? action : undefined} tabIndex={-1} aria-live="polite" className="text-ink focus:outline-none">{status.reason}</p>
+      {state === 'checking' && <CheckProgress stopRef={action} progress={status.progress} className="" onStop={stop} />}
+      {state === 'no_model' && <Button ref={action} as={Link} to={where} onClick={add} variant="primary">Add a model</Button>}
     </Card>
   )
 }

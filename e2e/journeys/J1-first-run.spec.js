@@ -134,7 +134,6 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
     await expect(panel.getByText("No AI model is connected, so Solon can't answer yet.")).toBeVisible()
     await expect(box).toHaveCount(0)
     await panel.getByRole('link', { name: 'Add a model' }).click()
-    await page.getByRole('link', { name: 'Choose which AI to use' }).click()
     await expect(page).toHaveURL(/#\/welcome\/ai$/)
     await expect(panel).toHaveCount(0)
     await choose()
