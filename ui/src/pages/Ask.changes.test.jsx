@@ -296,7 +296,9 @@ describe('what the review found no test for', () => {
       later()
       await userEvent.click(await approveButton())
       const before = known ? 1 : 2
-      await userEvent.click(await screen.findByRole('button', { name: 'Agree and continue' }))
+      const yes = await screen.findByRole('button', { name: 'Agree and continue' })
+      later()
+      await userEvent.click(yes)
       await waitFor(() => expect(posts(server)).toHaveLength(before + 1))
       expect(posts(server).at(-1)).toEqual({ after: 'ch1', mode: 'ask' })
       expect(screen.queryByText(/Agree to send/)).toBeNull()

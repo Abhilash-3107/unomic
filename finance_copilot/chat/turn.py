@@ -65,6 +65,11 @@ class Busy(Exception):
     """Why no turn starts now. The message is for the person."""
 
 
+class Moved(Exception):
+    """The model was changed before the turn started, so nothing was asked."""
+
+
+MOVED = "The model was just changed, so this was not sent. Send it again."
 BEING_CHECKED = "The built-in model is being checked. Try again when it finishes."
 _STOP_WAIT_S = 5.0  # for a stopped turn to end, before a new one is refused
 _GRACE_S = 0.25  # for the server to notice that the last request was closed
@@ -608,15 +613,18 @@ def _ask_again(conn: sqlite3.Connection, turn: Turn) -> None:
 
 def begin(
     conn: sqlite3.Connection, conversation_id: str, question: str | None, provider: ChatProvider, *, save: bool,
-    hide: bool, after: str | None = None, mode: str | None = None,
+    hide: bool, after: str | None = None, mode: str | None = None, still: Callable[[], bool] = lambda: True,
 ) -> Turn:
     """Claim the conversation, store the question and start answering. With `after`, a
     change approved, it goes on from that change. With neither the last question is asked
-    again, and its answer replaced: a failed or stopped one, or a whole one with no change. Raises Busy, store.Replaced,
-    ActionError (a restore has its turn) and sqlite3.OperationalError."""
+    again, and its answer replaced: a failed or stopped one, or a whole one with no change.
+    `still` says whether `provider` is the one connected: it was not yet stopped by a change
+    made before the conversation was claimed. Raises Busy, Moved, store.Replaced, ActionError (a restore has its turn) and sqlite3.OperationalError."""
     turn = Turn(conversation_id, question, provider, hide)
     _claim(turn)
     try:
+        if not still():  # a change from here on finds the turn, and stops it
+            raise Moved
         if get_dev_mode(conn):  # once: a switch made while it answers counts from the next
             turn.trace = measure.Trace(hidden=hide)
         if not save:

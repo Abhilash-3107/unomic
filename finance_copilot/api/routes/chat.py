@@ -183,6 +183,7 @@ def ask(conversation_id: str, body: Question, request: Request, conn: sqlite3.Co
     now = check.status(conn)
     if not now["can_answer"]:
         raise HTTPException(status_code=409, detail=now["reason"])
+    wanted = check.connected()
     provider = current_provider()
     if provider is None:  # taken away a moment ago
         raise HTTPException(status_code=409, detail=check.NO_MODEL)
@@ -192,9 +193,12 @@ def ask(conversation_id: str, body: Question, request: Request, conn: sqlite3.Co
             raise HTTPException(status_code=409, detail=f"Agree to send your questions to {host} first.")
         started = turn.begin(
             conn, conversation_id, body.text, provider, save=check.save(conn),
-            hide=hosted and check.hide_amounts(conn), after=body.after, mode=body.mode)
+            hide=hosted and check.hide_amounts(conn), after=body.after, mode=body.mode,
+            still=lambda: check.connected() == wanted)
     except check.Unreachable:
         raise HTTPException(status_code=409, detail=turn.STOPPED["unreachable"]) from None
+    except turn.Moved:
+        raise HTTPException(status_code=409, detail=turn.MOVED) from None
     except turn.Busy as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
     except store.Replaced:

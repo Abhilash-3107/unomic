@@ -11,6 +11,7 @@ import { ChatProvider } from '../../contexts/ChatContext.jsx'
 import Sidebar from '../Sidebar.jsx'
 import BottomBar from '../BottomBar.jsx'
 import CommandPalette from '../CommandPalette.jsx'
+import { SEEN_MS } from '../ApprovalPrompt.jsx'
 import ChatPanel from './ChatPanel.jsx'
 import { Drawer } from '../ui'
 
@@ -129,6 +130,7 @@ describe('Cmd K', () => {
     await userEvent.keyboard('how much on food{Enter}')
     expect(server.turns).toHaveLength(0)
     expect(await screen.findByRole('textbox', { name: 'Your question' })).toHaveValue('how much on food')
+    await act(async () => { await new Promise(r => setTimeout(r, SEEN_MS + 20)) })
     await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }))
     await waitFor(() => expect(server.turns).toHaveLength(1))
     expect(server.sent('POST /chat/conversations/c1/messages')[0].body).toEqual({ text: 'how much on food', mode: 'ask' })

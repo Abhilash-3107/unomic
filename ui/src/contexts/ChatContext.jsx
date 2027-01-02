@@ -327,25 +327,26 @@ export function ChatProvider({ children }) {
     }
   }, [fetched, put])
 
-  // Refused because of the model, which the screen had not heard of: there is none, or it is to
-  // be agreed to first. What stands in for the box says so, and not the answer too. A question
+  // Refused because of the model, which the screen had not heard of: there is none, it is to be
+  // agreed to first, or it is another than `before`, when the question was sent. What stands in for the box says so, and not the answer too. A question
   // not taken waits there or goes back to the box. What the server has kept goes on once agreed.
-  const notTaken = useCallback(id => {
+  const notTaken = useCallback((id, before) => {
     const now = held.current.get(id)
     const { can_answer: can, consent_needed: needed } = statusNow.current ?? {}
-    if ((can && !needed) || !now?.turn) return false
+    const other = before?.host !== statusNow.current?.host || before?.model !== statusNow.current?.model
+    if ((can && !needed && !other) || !now?.turn) return false
     const { question, stored, after, old = null } = now.turn
     const next = { ...now, turn: null, messages: old ? [...now.messages, ...old] : now.messages }
     if (question && !stored) {
       const at = now.messages.findLastIndex(m => m.role === 'user')
       next.messages = now.messages.filter((_, i) => i !== at)
-      if (can) next.waiting = question
+      if (can && needed) next.waiting = question
       else next.input = together(now.input, question)
       // It holds nothing, so the list does not show it either.
       if (!next.messages.length) setConversations(list => list.filter(c => c.id !== id))
     } else {
       next.goOn = after ?? now.goOn
-      if (can) next.resume = after ?? true
+      if (can && needed) next.resume = after ?? true
     }
     put(id, next)
     return true
@@ -405,6 +406,7 @@ export function ChatProvider({ children }) {
     const { signal } = controller
     controllers.current.set(key, controller)
     let id = key
+    const before = statusNow.current
     const turn = change => update(id, t => (t.turn ? { turn: { ...t.turn, ...change(t.turn) } } : {}))
     // A whole answer asked again comes back where the new one does not.
     const fail = (error, canRetry) => update(id, t => (t.turn ? {
@@ -484,7 +486,12 @@ export function ChatProvider({ children }) {
         // A refusal can mean that no model is connected any more, or that consent is wanted.
         if (e.status === 409) {
           await refreshStatus()
-          if (signal.aborted || notTaken(id)) return
+          if (signal.aborted) return
+          if (notTaken(id, before)) {
+            // No card says it.
+            if (statusNow.current.can_answer && !statusNow.current.consent_needed) toast(e.message, 'error')
+            return
+          }
         }
         fail(e.message || "Couldn't get an answer.", e.status !== 404 && e.status !== 422)
         if (e.status === 409) refused(id, question)
@@ -496,7 +503,7 @@ export function ChatProvider({ children }) {
     } finally {
       if (controllers.current.get(id) === controller) controllers.current.delete(id)
     }
-  }, [update, write, say, listed, refreshStatus, refreshApprovals, reload, refused, notTaken, textOf])
+  }, [update, write, say, listed, refreshStatus, refreshApprovals, reload, refused, notTaken, textOf, toast])
 
   // True when the message was taken. What else is in the box stays there.
   const send = useCallback((text, key = current.current) => {

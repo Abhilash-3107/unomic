@@ -276,8 +276,8 @@ test.describe('J14 Ask Solon', () => {
     await expect(consent.getByRole('textbox')).toHaveValue('one')
 
     // In another window. Nothing is ever sent to this address.
-    await app.api.put('/config/llm', { llm_provider: 'openai', llm_base_url: 'https://other.example.com/v1', llm_model: 'another-model' })
-    await consent.getByRole('button', { name: 'Agree and continue' }).click()
+    await app.api.put('/config/llm', { llm_provider: 'openai', llm_base_url: 'https://other.invalid/v1', llm_model: 'another-model' })
+    await answer(page, consent.getByRole('button', { name: 'Agree and continue' }))
     await expect(consent).toContainText('Solon will use another-model')
     await expect(consent.getByRole('textbox')).toHaveValue('one')
     expect((await app.api.get('/chat/status')).consent_needed).toBe(true)
@@ -464,7 +464,7 @@ test.describe('J14 Ask Solon', () => {
     await say(page, 'Put my last Uber ride in Travel')
     await expect(change(page)).toBeVisible()
     // As the server says it once the model runs elsewhere.
-    await page.route('**/api/chat/status', async (route) => {
+    await page.route('**/api/chat/status*', async (route) => {
       const response = await route.fetch()
       await route.fulfill({ response, json: { ...(await response.json()), hosted: true, host: 'example.com', consent_needed: true } })
     })
@@ -713,7 +713,7 @@ test.describe('J14 Ask Solon', () => {
     await expect(box(page)).toHaveCount(0)
     await expect(consent.getByRole('textbox', { name: 'Your question' })).toHaveValue('How much did I spend on food in October?')
     expect(app.stub.chatRequests(), 'sent before it was agreed to').toEqual([])
-    await consent.getByRole('button', { name: 'Agree and continue' }).click()
+    await answer(page, consent.getByRole('button', { name: 'Agree and continue' }))
 
     const words = log(page).getByText(/on food in October\.$/)
     await expect(words).toContainText('₹')
@@ -884,7 +884,7 @@ test.describe('J14 Ask Solon', () => {
     const wide = page.viewportSize().width >= 800
     let checking = true
     const reason = 'The built-in model is being checked. Try again when it finishes.'
-    await page.route('**/api/chat/status', async (route) => {
+    await page.route('**/api/chat/status*', async (route) => {
       const response = await route.fetch()
       await route.fulfill({ response, json: { ...(await response.json()), ...(checking && { state: 'checking', can_answer: false, reason, progress: { done: 7, total: 24 } }) } })
     })

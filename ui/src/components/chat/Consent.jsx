@@ -1,12 +1,14 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Button, Card, Switch } from '../ui'
 import { useChat } from '../../contexts/ChatContext.jsx'
 import { useToast } from '../../contexts/ToastContext.jsx'
 import { couldnt } from '../../lib/errors.js'
+import { SEEN_MS } from '../ApprovalPrompt.jsx'
 import { modelName } from '../../lib/modelName.js'
 
 // Before the first question to a model somewhere else: which model it is, whether amounts are
-// hidden from it, and a yes. It takes the place of the message box.
+// hidden from it, and a yes. It takes the place of the message box. Another model is another card (its `key`), so
+// that a press which began on one cannot end on the next.
 export default function Consent({ threadKey, waiting, onNotNow }) {
   const { status, refreshStatus, saveStatus, agree, setWaiting, notNow } = useChat()
   const toast = useToast()
@@ -15,6 +17,15 @@ export default function Consent({ threadKey, waiting, onNotNow }) {
   const switchId = useId()
   const questionId = useId()
   const question = useRef(null)
+  const shownAt = useRef(0)
+  useLayoutEffect(() => {
+    shownAt.current = performance.now()
+    // The keyboard goes on to the card that takes this one's place.
+    return () => {
+      if (!document.activeElement?.closest('[data-consent]')) return
+      queueMicrotask(() => document.querySelector('[data-consent]')?.querySelector('textarea, button')?.focus({ preventScroll: true }))
+    }
+  }, [])
   // The model may have come back to this computer since the server last asked.
   useEffect(() => { refreshStatus({ look: true }) }, [refreshStatus])
   // It took the place of the box the question was typed in.
@@ -23,7 +34,7 @@ export default function Consent({ threadKey, waiting, onNotNow }) {
   }, [])
 
   async function save(action) {
-    if (busy) return
+    if (busy || performance.now() - shownAt.current < SEEN_MS) return
     setBusy(true)
     try {
       await action()

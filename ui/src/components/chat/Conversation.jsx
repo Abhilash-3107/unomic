@@ -106,6 +106,8 @@ export default function Conversation({ threadKey, panel = false, focusRequest, o
       retry={retry}
       goOn={goOn}
       stop={stop}
+      host={status?.host}
+      model={status?.model}
       noModel={status?.state === 'no_model'}
       refresh={reload}
       reload={() => open(threadKey)}
@@ -114,7 +116,7 @@ export default function Conversation({ threadKey, panel = false, focusRequest, o
 }
 
 function Open({
-  thread, threadKey, panel, focusRequest, onNotNow, consent, canAnswer, noModel, warning, send, retry, goOn, stop, refresh, reload,
+  thread, threadKey, panel, focusRequest, onNotNow, consent, canAnswer, host, model, noModel, warning, send, retry, goOn, stop, refresh, reload,
 }) {
   const box = useRef(null)
   const standIn = useRef(null)
@@ -260,7 +262,7 @@ function Open({
         {/* The box has gone with its Stop, and the answer goes on. */}
         {writing && <div className="mb-3 flex justify-end"><Button size="sm" onClick={stopHere}>Stop answering</Button></div>}
         {canAnswer
-          ? <Consent threadKey={threadKey} waiting={thread.waiting} onNotNow={onNotNow} />
+          ? <Consent key={`${host} ${model}`} threadKey={threadKey} waiting={thread.waiting} onNotNow={onNotNow} />
           : <CannotAnswer takesFocus={Boolean(focusRequest)} />}
       </div>
     )

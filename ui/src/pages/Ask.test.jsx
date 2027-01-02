@@ -12,6 +12,7 @@ import ChatPanel from '../components/chat/ChatPanel.jsx'
 import RecentChats from '../components/chat/RecentChats.jsx'
 import { PageHeader } from '../components/ui'
 import Ask from './Ask.jsx'
+import { SEEN_MS } from '../components/ApprovalPrompt.jsx'
 
 let wide
 beforeEach(() => {
@@ -832,6 +833,21 @@ describe('the side panel', () => {
 
 describe('the first time with a hosted model', () => {
   const NEW = { ...READY, consent_needed: true }
+  // The card answers nothing until it has been on the screen for a moment.
+  let skipped
+  beforeEach(() => {
+    skipped = 0
+    const now = performance.now.bind(performance)
+    vi.spyOn(performance, 'now').mockImplementation(() => now() + skipped)
+  })
+  afterEach(() => vi.restoreAllMocks())
+  const later = () => { skipped += SEEN_MS + 1 }
+  const yes = () => screen.findByRole('button', { name: 'Agree and continue' })
+  const agree = async () => {
+    const button = await yes()
+    later()
+    await userEvent.click(button)
+  }
 
   it('names the model, hides amounts to begin with, and takes the place of the box', async () => {
     chatServer({ status: NEW })
@@ -849,9 +865,11 @@ describe('the first time with a hosted model', () => {
   it('can send amounts too, then agrees', async () => {
     const server = chatServer({ status: NEW })
     app()
+    await yes()
+    later()
     await userEvent.click(await screen.findByRole('switch', { name: 'Hide amounts from this cloud hosted model' }))
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Hide amounts from this cloud hosted model' })).not.toBeChecked())
-    await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }))
+    await agree()
     expect(await box()).toHaveFocus()
     expect(server.sent('PUT /chat/settings').map(c => c.body)).toEqual([{ hide_amounts: false }, { agree: { host: READY.host, model: READY.model } }])
   })
@@ -872,7 +890,7 @@ describe('the first time with a hosted model', () => {
     expect(question).toHaveValue('zzq')
     await userEvent.type(question, ' edited')
     expect(server.turns).toHaveLength(0)
-    await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }))
+    await agree()
     await waitFor(() => expect(posts(server)).toEqual([{ text: 'zzq edited', mode: 'ask' }]))
   })
 
@@ -887,7 +905,7 @@ describe('the first time with a hosted model', () => {
     expect(await screen.findByRole('textbox', { name: 'Your question' })).toHaveValue('zzq')
     expect(screen.getByRole('textbox')).toHaveFocus()
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }))
+    await agree()
     await waitFor(() => expect(server.turns).toHaveLength(1))
     expect(posts(server).at(-1)).toEqual({ text: 'zzq', mode: 'ask' })
     expect(within(log()).getAllByText('zzq')).toHaveLength(1)
@@ -906,19 +924,55 @@ describe('the first time with a hosted model', () => {
   it('agrees to the model on the screen, and asks again where another tab has changed it', async () => {
     const server = await withQuestion(chatServer({ status: NEW }))
     server.status = { ...OTHER }
-    await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }))
+    await agree()
     expect(await screen.findByText(/Solon will use another-model/)).toBeInTheDocument()
     expect(server.sent('PUT /chat/settings').at(-1).body).toEqual({ agree: { host: NEW.host, model: NEW.model } })
     expect(screen.getByRole('textbox', { name: 'Your question' })).toHaveValue('zzq')
     expect(posts(server)).toEqual([])
-    await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }))
+    await agree()
     await waitFor(() => expect(posts(server)).toEqual([{ text: 'zzq', mode: 'ask' }]))
+  })
+
+  it('takes no press that began on another model, nor one just as the card appears', async () => {
+    const server = await withQuestion(chatServer({ status: NEW }))
+    later()
+    const user = userEvent.setup()
+    await user.pointer({ keys: '[MouseLeft>]', target: await yes() })
+    server.status = { ...OTHER }
+    await act(async () => { window.dispatchEvent(new Event('focus')); await new Promise(r => setTimeout(r, 0)) })
+    expect(screen.getByText(/Solon will use another-model/)).toBeInTheDocument()
+    await user.pointer({ keys: '[/MouseLeft]', target: await yes() })
+    expect(server.sent('PUT /chat/settings')).toEqual([])
+    await user.click(await yes())
+    await user.click(screen.getByRole('switch'))
+    expect(server.sent('PUT /chat/settings')).toEqual([])
+    // The keyboard was in the card, and still is.
+    expect(document.activeElement.closest('[data-consent]')).not.toBeNull()
+    later()
+    const button = await yes()
+    button.focus()
+    await user.keyboard('{Enter}')
+    expect(server.sent('PUT /chat/settings').map(c => c.body)).toEqual([{ agree: { host: OTHER.host, model: OTHER.model } }])
+    await waitFor(() => expect(posts(server)).toEqual([{ text: 'zzq', mode: 'ask' }]))
+  })
+
+  it('puts the words back, and says why, where the model was changed as they were sent', async () => {
+    const server = chatServer()
+    app()
+    await box()
+    server.stored.c1 = { id: 'c1', title: '', mode: 'ask', messages: [] }
+    server.status = { ...READY, model: 'another-model' }
+    server.refuse = { status: 409, detail: 'The model was just changed, so this was not sent. Send it again.' }
+    await ask('zzq')
+    expect(await screen.findByText(/The model was just changed/)).toBeInTheDocument()
+    expect(await box()).toHaveValue('zzq')
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   })
 
   it('sends nothing to a model that needs no agreement but is not the one agreed to', async () => {
     const server = await withQuestion(chatServer({ status: NEW }))
     server.status = { ...OTHER, consent_needed: false }
-    await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }))
+    await agree()
     expect(await box()).toHaveValue('zzq')
     expect(posts(server)).toEqual([])
   })
@@ -947,7 +1001,7 @@ describe('the first time with a hosted model', () => {
     server.status = { ...NEW }
     server.refuse = { status: 409, detail: 'Agree to send your questions to api.openai.com first.' }
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
-    await userEvent.click(await screen.findByRole('button', { name: 'Agree and continue' }))
+    await agree()
     await waitFor(() => expect(posts(server)).toHaveLength(2))
     expect(posts(server)[1]).toEqual({ retry: true, mode: 'ask' })
     expect(screen.queryByText(/Agree to send/)).toBeNull()
@@ -961,7 +1015,7 @@ describe('the first time with a hosted model', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Not now' }))
     await userEvent.click(screen.getByRole('button', { name: 'Ask Solon' }))
     expect(screen.queryByRole('textbox', { name: 'Your question' })).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }))
+    await agree()
     expect(await box()).toHaveValue('zzq')
     expect(server.turns).toHaveLength(0)
   })

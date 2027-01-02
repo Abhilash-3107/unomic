@@ -157,10 +157,9 @@ def look_again(conn: sqlite3.Connection) -> None:
 
 def settings_changed(before: Connected | None) -> None:
     """The model's settings were saved, or its file removed; `before` is what was connected
-    until then. Answers under way stop if they come from somewhere no longer connected."""
+    until then. Answers under way stop if they come from a model no longer connected."""
     _elsewhere.clear()  # a model is asked about again when it is next used
-    now = connected()
-    if (now and (now.provider, now.address)) != (before and (before.provider, before.address)):
+    if connected() != before:
         turn.stop(reason="model_changed")
 
 

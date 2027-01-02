@@ -236,6 +236,7 @@ def test_an_ollama_slow_to_say_where_it_runs_ends_the_check_and_keeps_the_result
 CHANGES = {
     "no model": {"llm_provider": "none"},
     "another address": {"llm_base_url": "http://127.0.0.1:9/v1"},
+    "another model there": {"llm_model": "m-here"},
 }
 
 
@@ -259,6 +260,31 @@ def test_changing_the_model_stops_the_answer_under_way(hosted, client, how):
     assert not thread.is_alive() and hosted.broken.wait(5), "the model call was not closed"
     assert told[-1][0] == "done"
     assert told[-1][1]["message"]["stopped"] == "The model was changed, so this answer was stopped."
+
+
+@pytest.mark.parametrize("what", ["text", "retry"])
+def test_a_model_changed_while_its_server_is_asked_about_it_gets_no_question(model, client, monkeypatch, what):
+    """Ollama is asked where the model runs, which takes a while, and no turn is there to stop yet."""
+    _with_ollama(model, monkeypatch)
+    conversation = new(client)
+    hello = {"lines": ndjson({"message": {"content": "Hi."}, "done": True})}
+    if what == "retry":
+        model.responses += [HERE, hello]
+        assert post(client, conversation, {"text": "first"}).status_code == 200
+    before = saved("SELECT id, text FROM chat_messages")
+    asked = len(model.requests)
+    model.responses += [{"delay": 1, **HERE}, hello]
+    answers: list = []
+    body = {"text": "SECRET"} if what == "text" else {"retry": True}
+    thread = threading.Thread(target=lambda: answers.append(post(client, conversation, body)))
+    thread.start()
+    _until(lambda: len(model.requests) > asked)
+    assert client.put("/api/config/llm", json={"ollama_model": "another"}).status_code == 200
+    thread.join(10)
+    assert (answers[0].status_code, answers[0].json()["detail"]) == (
+        409, "The model was just changed, so this was not sent. Send it again.")
+    assert saved("SELECT id, text FROM chat_messages") == before and not turn._running
+    assert [path for path, _, _ in model.requests[asked:]] == ["/api/show"]
 
 
 def test_saving_the_same_model_again_stops_nothing(model, client):
