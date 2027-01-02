@@ -13,7 +13,7 @@ vi.mock('../lib/api.js', () => ({
   api: mockApi,
   runAnnotationJob: vi.fn(),
   pollAnnotationJob: vi.fn(),
-  getActiveAnnotationJob: vi.fn().mockResolvedValue(null),
+  getActiveAnnotationJobs: vi.fn().mockResolvedValue([]),
   ApiError: class ApiError extends Error {},
 }))
 vi.mock('../contexts/ToastContext.jsx', () => ({
@@ -112,6 +112,9 @@ beforeEach(() => {
     return Promise.resolve([])
   })
 })
+
+// The note and the pairing wait under "More" in the open payment.
+const openMore = async () => fireEvent.click(await within(await screen.findByRole('dialog')).findByRole('button', { name: /^More/ }))
 
 describe('Transactions', () => {
   it('summarises exactly the filtered rows in one line', async () => {
@@ -371,6 +374,7 @@ describe('Transactions', () => {
     renderPage()
     await user.click((await screen.findAllByText('Mystery'))[0])
     await screen.findByText('As printed on the statement')
+    await openMore()
 
     const lists = () => callsTo('/transactions?').filter(p => p.includes('sort=')).length
     const before = lists()
@@ -709,6 +713,7 @@ describe('Transactions panel keys', () => {
     renderPage()
     await user.click((await screen.findAllByText('Mystery'))[0])
     await screen.findByText('As printed on the statement')
+    await openMore()
     const tags = screen.getByPlaceholderText(/type and press Enter/)
     await user.click(tags)
     await user.type(tags, 'trip')
@@ -892,6 +897,7 @@ describe('Transactions unpairing a transfer', () => {
     expect(await screen.findByText(/Paired with the transaction on 3 Nov in SBI savings/)).toBeInTheDocument()
     expect(screen.getByText('Moved to SBI savings')).toBeInTheDocument() // the row; the panel line carries its full stop
 
+    await openMore()
     await userEvent.setup().click(screen.getByRole('button', { name: 'Unpair' }))
     await waitFor(() => expect(screen.queryByText(/Paired with the transaction/)).not.toBeInTheDocument())
     expect(mockApi.post).toHaveBeenCalledWith('/transfers/unpair', { transaction_id: 'p1' })
@@ -911,6 +917,7 @@ describe('Transactions unpairing a transfer', () => {
   ])('the toast says what is waiting in Check when %s', async (_name, toSort, expected) => {
     unpairBody = { ...unpairBody, to_sort: toSort }
     renderPage(['/transactions?txn=p1'])
+    await openMore()
     await userEvent.setup().click(await screen.findByRole('button', { name: 'Unpair' }))
     await waitFor(() => expect(toastSpy.mock.calls.at(-1)[0]).toBe(expected))
   })
@@ -931,6 +938,7 @@ describe('Transactions unpairing a transfer', () => {
 
   it('Undo from the toast pairs them again and the row says so again', async () => {
     renderPage(['/transactions?txn=p1'])
+    await openMore()
     await userEvent.setup().click(await screen.findByRole('button', { name: 'Unpair' }))
     await screen.findByText('Categorise this transaction')
     const { action } = toastSpy.mock.calls.at(-1)[2]
@@ -943,6 +951,7 @@ describe('Transactions unpairing a transfer', () => {
   it('says so when the unpair fails and leaves the pair as it was', async () => {
     mockApi.post.mockRejectedValue(Object.assign(new Error('That payment is not paired.'), { status: 409 }))
     renderPage(['/transactions?txn=p1'])
+    await openMore()
     await userEvent.setup().click(await screen.findByRole('button', { name: 'Unpair' }))
     await waitFor(() => expect(toastSpy.mock.calls.at(-1)[1]).toBe('error'))
     expect(screen.getByText(/Paired with the transaction on 3 Nov/)).toBeInTheDocument()

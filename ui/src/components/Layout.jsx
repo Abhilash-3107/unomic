@@ -3,6 +3,7 @@ import { Outlet, useLocation } from 'react-router-dom'
 import Sidebar from './Sidebar.jsx'
 import BottomBar from './BottomBar.jsx'
 import AnnotationProgress from './AnnotationProgress.jsx'
+import CategorisingNews from './CategorisingNews.jsx'
 import ApprovalCard from './ApprovalCard.jsx'
 import CommandPalette from './CommandPalette.jsx'
 import ShortcutSheet from './ShortcutSheet.jsx'
@@ -17,7 +18,7 @@ import { useLedger } from '../contexts/LedgerContext.jsx'
 import { useSideMenu } from '../lib/useSideMenu.js'
 
 export default function Layout() {
-  const { job } = useAnnotationJob()
+  const { job, lineShown } = useAnnotationJob()
   const { entries } = useAddQueue()
   const { error: ledgerError, reload: reloadLedger } = useLedger()
   const { pathname } = useLocation()
@@ -33,6 +34,11 @@ export default function Layout() {
     event.preventDefault()
     mainRef.current?.focus()
   }
+
+  // A page with the large line says it all about categorising, and the adding screen about
+  // its files; away from them, the card speaks for both.
+  const adding = pathname === '/add'
+  const saidOnPage = job?.kind === 'annotate' && (lineShown || (adding && entries.length > 0))
 
   return (
     <div data-app-shell className="flex h-dvh overflow-hidden bg-ground text-ink">
@@ -58,9 +64,13 @@ export default function Layout() {
             <Outlet />
           </ErrorBoundary>
         </main>
-        {/* The adding screen shows its own progress; away from it, this speaks for the
-            files too. On a phone it is a line between the page and the bar. */}
-        {(pathname !== '/add' || (entries.length === 0 && !job?.statement_id)) && <AnnotationProgress job={job} files={entries} slim={!sideMenu} />}
+        {/* On a phone it is a line between the page and the bar. */}
+        <AnnotationProgress
+          job={saidOnPage ? null : job}
+          files={adding ? [] : lineShown ? entries.filter(e => ['needs', 'locked', 'failed'].includes(e.status)) : entries}
+          slim={!sideMenu}
+        />
+        <CategorisingNews />
         <ApprovalCard floating={sideMenu} chat={sideMenu && /^\/ask(\/|$)/.test(pathname)} />
         {!sideMenu && <BottomBar />}
       </div>

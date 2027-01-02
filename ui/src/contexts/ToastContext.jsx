@@ -51,7 +51,9 @@ function newest(list) {
 }
 
 // useToast() returns toast(message, type, options): type is 'info' (default), 'success'
-// or 'error'; options is a duration in milliseconds or { duration, key, action: { label, onClick } }.
+// or 'error'; options is a duration in milliseconds or { duration, key, action: { label, onClick }, also }.
+// `also` is a second action beside the first, in the same form.
+// `onGone` is called once the toast has gone, whichever way.
 // A duration of 0 stays until it is dismissed: for the refusal of something the person asked.
 // A `key` names what a toast is about: the next one with it takes its place, and
 // toast.clear(key) takes it away. toast.clear() takes away all but errors and the ones that stay.
@@ -71,15 +73,21 @@ export function ToastProvider({ children }) {
   useOnUndone(({ ids }) => setToasts(list => list.filter(t => !t.action?.changes?.some(c => ids.includes(c)))))
 
   const show = useCallback((message, type = 'info', options) => {
-    const { duration, action, key } = typeof options === 'object' && options !== null ? options : { duration: options }
+    const { duration, action, also, key, onGone } = typeof options === 'object' && options !== null ? options : { duration: options }
     const id = ++counter.current
     const ms = duration ?? (action ? ACTION_MS : type === 'error' ? ERROR_MS : DEFAULT_MS)
-    const next = { id, message, type, action, key, duration: ms }
+    const next = { id, message, type, action, also, key, onGone, duration: ms }
     // A repeat of a plain toast replaces it; a toast with an action is never replaced or
     // merged, because each one carries its own way to take something back.
     const repeat = t => (key && t.key === key) || (!action && !t.action && t.type === type && t.message === message)
     setToasts(list => newest([...list.filter(t => !repeat(t)), next]))
   }, [])
+  const before = useRef([])
+  useEffect(() => {
+    const gone = before.current.filter(t => !toasts.includes(t))
+    before.current = toasts
+    for (const t of gone) t.onGone?.()
+  }, [toasts])
   const toast = useMemo(() => Object.assign((...args) => show(...args), { clear }), [show, clear])
 
   useEffect(() => {
@@ -87,9 +95,9 @@ export function ToastProvider({ children }) {
     if (parked) toast(parked.message, parked.type, parked.duration)
   }, [toast])
 
-  const runAction = useCallback(t => {
+  const runAction = useCallback((t, action) => {
     dismiss(t.id)
-    t.action.onClick()
+    action.onClick()
   }, [dismiss])
 
   // A message stays as written until it is shown, so hiding amounts also hides the ones

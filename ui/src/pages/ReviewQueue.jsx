@@ -3,7 +3,7 @@ import { checkPath, monthName, MONTH_PATTERN } from '../lib/months.js'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, ListChecks, Sparkles, Undo2 } from 'lucide-react'
 import dayjs from 'dayjs'
-import { api } from '../lib/api.js'
+import { api, ApiError } from '../lib/api.js'
 import { annotationSummary } from '../lib/annotationSummary.js'
 import { useDevMode } from '../contexts/DevModeContext.jsx'
 import { useToast } from '../contexts/ToastContext.jsx'
@@ -12,6 +12,7 @@ import Amount, { formatRupees } from '../components/Amount.jsx'
 import SortCard from '../components/SortCard.jsx'
 import QueuePanel from '../components/QueuePanel.jsx'
 import Steps from '../components/Steps.jsx'
+import CategorisingLine from '../components/CategorisingLine.jsx'
 import BatchList from '../components/check/BatchList.jsx'
 import CheckSide from '../components/check/CheckSide.jsx'
 import { pickerTitle } from '../components/MonthPicker.jsx'
@@ -21,10 +22,11 @@ import { resetCategoryPickerCache } from '../components/CategoryPicker.jsx'
 import { labelOf } from '../lib/categoryOptions.js'
 import { count, joinWords } from '../lib/plural.js'
 import { isDialogOpen } from '../lib/useDialog.js'
+import { useCategorising } from '../lib/useCategorising.js'
 import { TEACH_ME_KEYS } from '../lib/shortcuts.js'
 import { couldnt } from '../lib/errors.js'
 import { useMediaQuery } from '../lib/useMediaQuery.js'
-import { undoChanges, undoWords, useChangeMessage } from '../lib/undo.js'
+import { OFFER_MS, undoChanges, undoWords, useChangeMessage } from '../lib/undo.js'
 import { UNDONE_EVENT, useOnUndone } from '../lib/undone.js'
 import { NOT_AGAIN } from '../lib/words.js'
 import { checkGroups, isRealCategory, sameAnswer } from '../lib/checkGroups.js'
@@ -32,6 +34,9 @@ import { shortName } from '../lib/text.js'
 
 // Module-level category cache
 let _catCache = null
+
+// What categorising at work means for the list.
+const NOT_FINAL = 'This list is not final yet.'
 
 function PropagateDialog({ propagate, onApply, onDismiss, applying }) {
   const { label, items } = propagate
@@ -135,6 +140,21 @@ function sortedMessage(group, category, subcategory, alsoSorted) {
   return `${base}. ${count(alsoSorted, 'similar transaction')} ${alsoSorted === 1 ? 'was' : 'were'} categorised too.`
 }
 
+// "2 others from Meadow Bakery are in another category."
+function othersMessage(group, n) {
+  const who = group.length > 1 ? '' : ` from ${shortName(groupName(group[0]))}`
+  return `${n} ${n === 1 ? 'other' : 'others'}${who} ${n === 1 ? 'is' : 'are'} in another category.`
+}
+
+// What the list showed of a transaction, sent with its answer, so that one the person gave
+// elsewhere since is not replaced unseen.
+const shownOf = it => ({
+  transaction_id: it.transaction_id, category: it.category ?? null, subcategory: it.subcategory || null, source: it.source ?? null,
+})
+
+// How long the finish waits to hear of a payee's others.
+const LOOKUP_MS = 5000
+
 // The refusal of something the person asked for stays until it is dismissed.
 const STAY = { duration: 0 }
 
@@ -185,6 +205,7 @@ function Check({ month, picked }) {
   const inMonth = month ? `?month=${month}` : ''
   const monthPath = month ? `/month/${month}` : '/month'
   const { job, startAnnotation } = useAnnotationJob()
+  const categorising = useCategorising() !== null
   // What is still waiting, first card first. Answered and skipped cards leave it.
   const [queue, setQueue] = useState([])
   const [loading, setLoading] = useState(true)
@@ -234,6 +255,10 @@ function Check({ month, picked }) {
   const [mode, setMode] = useState(null)
   // Which grouped answer is being saved: a group's key, or 'sure' for all the fairly sure ones.
   const [batchKey, setBatchKey] = useState(null)
+  // The same for a row answered in its box, until the list has been drawn without it: the list's
+  // own effects, which tell of a row that left, run before this one.
+  const ownSave = useRef(null)
+  useEffect(() => { if (batchKey === null) ownSave.current = null }, [batchKey])
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -256,6 +281,9 @@ function Check({ month, picked }) {
   const devMode = useDevMode()
   const [propagate, setPropagate] = useState(null) // {annotationId, label, items}
   const [applying, setApplying] = useState(false)
+  // Lookups of a payee's others under way, and messages offering them that are still up.
+  const [lookups, setLookups] = useState(0)
+  const [offers, setOffers] = useState(0)
   const [counts, setCounts] = useState(NO_COUNTS)
   const snoozedCount = counts.set_aside
   // Learned rules when the page opened, so This month can say how many
@@ -284,8 +312,9 @@ function Check({ month, picked }) {
   const viewed = viewId != null ? queue.find(it => it.transaction_id === viewId) : null
   const looking = viewId != null && !viewed ? done.find(d => d.item.transaction_id === viewId) ?? null : null
   const current = viewed ?? looking?.item ?? queue[0]
-  const queueLengthRef = useRef(0)
-  queueLengthRef.current = queue.length
+  // As it is now, for what a save finds when it is done.
+  const queueRef = useRef(queue)
+  queueRef.current = queue
 
   // Everything the page shows about the queue comes from the server: the list,
   // how many payments are set aside, and whether there is anything to sort at
@@ -312,7 +341,7 @@ function Check({ month, picked }) {
     } catch (e) {
       // Never "done": the server was not asked successfully, so nothing is known.
       // With no card on screen the page itself says so, with Retry; a toast is for a failure behind a card that is still there.
-      if (queueLengthRef.current > 0) toast(couldnt('load your transactions to check', e), 'error')
+      if (queueRef.current.length > 0) toast(couldnt('load your transactions to check', e), 'error')
       setLoadError(e)
       return e
     }
@@ -344,7 +373,7 @@ function Check({ month, picked }) {
   }, [pairMonth, loading]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Leaving Check is done with what its answers said.
-  useEffect(() => () => toast.clear?.('check'), [toast])
+  useEffect(() => () => { toast.clear?.('check'); toast.clear?.('check-others') }, [toast])
 
   // What the card needs beside the queue itself. A failure here is said out
   // loud (with Retry) instead of leaving a card with no categories to pick from.
@@ -425,7 +454,7 @@ function Check({ month, picked }) {
   // card, so Enter cannot activate something the user never chose.
   useEffect(() => {
     if (!loading && !isDialogOpen()) cardRef.current?.focus({ preventScroll: true })
-  }, [loading, current?.transaction_id, propagate])
+  }, [loading, current?.transaction_id, viewId, propagate])
 
   const own = useMemo(() => (current
     ? { category: current.category ?? '', subcategory: current.subcategory ?? '', tags: tagsOf(current) }
@@ -473,6 +502,11 @@ function Check({ month, picked }) {
     if (listView) {
       const rows = [...document.querySelectorAll('[data-check-row]')]
       const at = listFocusRef.current
+      if (at.row != null) {
+        (rows[Math.min(at.row, rows.length - 1)])?.focus()
+        if (rows.length) listFocusRef.current = null
+        return
+      }
       const target = typeof at === 'number'
         ? rows[Math.min(at, rows.length - 1)]
         : rows.find(row => row.dataset.checkRow === groupKeyOf(queue, at.id)) ?? rows[0]
@@ -484,10 +518,8 @@ function Check({ month, picked }) {
     }
   }, [loading, busy, listView, queue, verified, propagate])
   const rowsNow = () => [...document.querySelectorAll('[data-check-row]')]
-  const noteRow = key => {
-    const at = rowsNow().findIndex(row => row.dataset.checkRow === key)
-    listFocusRef.current = Math.max(at, 0)
-  }
+  const placeOf = key => Math.max(rowsNow().findIndex(row => row.dataset.checkRow === key), 0)
+  const noteRow = key => { listFocusRef.current = placeOf(key) }
 
   // "/" asks for the category filter, which may only exist once the choices are open.
   const focusFilter = useRef(false)
@@ -495,7 +527,7 @@ function Check({ month, picked }) {
     if (!focusFilter.current || !picking) return
     focusFilter.current = false
     typeaheadRef.current?.focus()
-  }, [picking])
+  }, [picking, viewId])
 
   // One tally per resolved card: a card re-decided after an undo moves between
   // buckets instead of being counted twice.
@@ -506,10 +538,12 @@ function Check({ month, picked }) {
   }, [outcomes])
   const handled = Object.keys(outcomes).length
 
-  // 'edited' corrected a guess; 'sorted' answered a payment that had no real guess;
+  // 'confirmed' agreed with the guess; 'edited' corrected it; 'sorted' answered a payment that had no real guess;
   // 'paired' is a transfer between the user's own accounts (pairAnswer).
-  function answeredAs(item) {
-    return isRealCategory(item.category) ? 'edited' : 'sorted'
+  function answeredAs(item, label) {
+    if (!isRealCategory(item.category)) return 'sorted'
+    const sameTags = !label.tags || JSON.stringify(label.tags) === JSON.stringify(tagsOf(item))
+    return sameTags && sameLabel(label.category, label.subcategory, item) ? 'confirmed' : 'edited'
   }
 
   function record(group, outcomeOf, label = null) {
@@ -527,8 +561,9 @@ function Check({ month, picked }) {
     if (viewId == null) return
     // A card opened from the list goes back to the list.
     if (mode === 'batch') { setViewId(null); return }
-    const at = queue.findIndex(it => it.transaction_id === viewId)
-    const next = queue.slice(at + 1).find(it => !answeredIds.has(it.transaction_id))
+    const now = queueRef.current
+    const at = now.findIndex(it => it.transaction_id === viewId)
+    const next = now.slice(at + 1).find(it => !answeredIds.has(it.transaction_id))
     setViewId(next ? next.transaction_id : null)
   }
 
@@ -547,14 +582,14 @@ function Check({ month, picked }) {
 
   // The toast that follows an answer: what happened, and a way to take back that and only
   // that, whatever has been answered since.
-  function announce(message, res, { changes = [res?.change_id].filter(Boolean), type } = {}) {
+  function announce(message, res, { changes = [res?.change_id].filter(Boolean), type, also, onGone } = {}) {
     if (!mountedRef.current) return
     saidRef.current = changes
     const own = () => {
       const mine = undoRef.current.filter(e => e.changes.some(c => changes.includes(c)))
       return mine.length ? mine : [{ changes, ids: [] }]
     }
-    say(message, changes, { key: 'check', type, onUndo: () => undoEntries(own, null) })
+    say(message, changes, { key: 'check', type, also, onGone, onUndo: () => undoEntries(own, null) })
   }
 
   // After an answer, cards ahead follow the server: the answered group leaves,
@@ -565,17 +600,16 @@ function Check({ month, picked }) {
   function settle(answered, reevaluated) {
     const done = new Set(answered.map(it => it.transaction_id))
     const byId = new Map((reevaluated ?? []).map(r => [r.transaction_id, r]))
-    let left = 0
-    const next = queue.flatMap(it => {
+    // From the list as it is now: a run may have settled others during the save.
+    setQueue(q => q.flatMap(it => {
       if (done.has(it.transaction_id)) return []
       const r = byId.get(it.transaction_id)
       if (!r) return [it]
-      if (r.resolved) { left += 1; return [] }
+      if (r.resolved) return []
       const { transaction_id: _id, resolved: _resolved, ...label } = r
       return [{ ...it, ...label }]
-    })
-    setQueue(next)
-    return left
+    }))
+    return queueRef.current.filter(it => !done.has(it.transaction_id) && byId.get(it.transaction_id)?.resolved).length
   }
 
   // The current card plus the others waiting from the same payee that one answer may cover.
@@ -739,7 +773,8 @@ function Check({ month, picked }) {
       setPropagate(null)
       // On the list the keyboard goes to the row of what came back.
       if (show == null) listFocusRef.current = { id: back[0] ?? ids[0] }
-      const reloadError = await refresh({ first: back })
+      // One card at a time, what came back is asked first; on the list it goes back to its place.
+      const reloadError = await refresh({ first: mode === 'batch' ? [] : back })
       const unread = reloadError ? ` ${couldnt('reload the list', reloadError)}` : ''
       if (stays) toast(`${message}${unread}`, type, STAY)
       else if (unread) toast(`Undone.${unread}`, 'error')
@@ -775,7 +810,7 @@ function Check({ month, picked }) {
       const label = { category: current.category, subcategory: current.subcategory || null }
       const res = group.length > 1
         // One answer for the whole group: the label on this card, as seen.
-        ? await api.post('/annotations/bulk-label', { transaction_ids: group.map(it => it.transaction_id), label })
+        ? await api.post('/annotations/bulk-label', { transaction_ids: group.map(it => it.transaction_id), label, seen: group.map(shownOf) })
         : await api.post(`/annotations/${current.annotation_id}/confirm`, { category: current.category })
       record(group, () => 'confirmed', label)
       moveOnFrom(new Set(group.map(it => it.transaction_id)))
@@ -870,47 +905,151 @@ function Check({ month, picked }) {
     if (!picked && form.pairWith) { await pairAnswer(); return }
     if (!beginSave()) return
     try {
-      await writesRef.current
       const label = {
         category: picked?.category ?? form.category,
         subcategory: (picked ? picked.subcategory : form.subcategory) || null,
         tags: form.tags,
       }
       const group = applyToGroup ? groupFromHere() : [current]
-      // The server decides how each payment is labelled: a plain manual label
-      // where nothing has labelled it, a correction where a sorting run got
-      // there first. So a bare card never trips over an annotation that
-      // appeared since the list loaded.
-      const res = await api.post('/annotations/bulk-label', { transaction_ids: group.map(it => it.transaction_id), label })
-      record(group, answeredAs, label)
-      moveOnFrom(new Set(group.map(it => it.transaction_id)))
-      if (res.change_id) pushUndo({ changes: [res.change_id], ids: group.map(it => it.transaction_id) })
-      const alsoSorted = settle(group, res.reevaluated)
-      announce(sortedMessage(group, label.category, label.subcategory, alsoSorted), res)
-      notePersonalLabel(group, label.category, label.subcategory)
-      syncCounts()
+      const res = await answer(group, label)
+      announce(sortedMessage(group, label.category, label.subcategory, settle(group, res.reevaluated)), res)
       // One correction can fix many: offer the same label for similar
       // machine-annotated transactions (best-effort; never blocks the save).
       // A payment with no annotation has no neighbours to compare with; its
       // payee group already covers that need.
       if (!current.annotation_id) return
-      try {
-        const similar = await api.get(`/annotations/${current.annotation_id}/similar`)
-        const fixable = similar.filter(s => s.differs)
-        if (fixable.length > 0) {
-          setPropagate({
-            answerChange: res.change_id ?? null,
-            annotationId: current.annotation_id,
-            label: labelOf({ category: label.category, subcategory: label.subcategory }),
-            items: fixable,
-          })
-        }
-      } catch { /* similar lookup is optional */ }
+      const items = await differing(`/annotations/${current.annotation_id}/similar`)
+      if (items.length > 0) {
+        setPropagate({ answerChange: res.change_id ?? null, annotationId: current.annotation_id, label: labelOf(label), items })
+      }
     } catch (e) {
+      if (e.status === 409) {
+        // Answered elsewhere, or its month was closed: nothing was written.
+        toast(e.message, 'info', STAY)
+        await refresh()
+        return
+      }
       toast(couldnt('save that answer', e), 'error', STAY)
     } finally {
       endSave()
     }
+  }
+
+  // The category picked in the box of a list row: for every transaction of that row. Tags go
+  // with a guess, so another category leaves them behind, as on the card.
+  // Refused with the reason, for the box to say, as long as the row is still there.
+  async function answerRow(group, { category, subcategory }) {
+    if (!beginSave()) throw new ApiError(409, 'Something else is still being saved. Try again.')
+    const at = placeOf(group.key)
+    ownSave.current = group.key
+    setBatchKey(group.key)
+    try {
+      const kept = sameLabel(category, subcategory, group.items[0])
+      const res = await answer(group.items, { category, subcategory, ...(!kept && { tags: [] }) })
+      listFocusRef.current = { row: at }
+      const said = sortedMessage(group.items, category, subcategory, settle(group.items, res.reevaluated))
+      announce(said, res)
+      offerOthers(group, labelOf({ category, subcategory }), said, res)
+    } catch (e) {
+      if (e.status !== 409) throw e
+      await refresh()
+      if (group.items.some(it => servedRef.current.has(it.transaction_id))) throw e
+      toast(e.message, 'info', STAY)
+      listFocusRef.current = { row: at }
+    } finally {
+      setBatchKey(null)
+      endSave()
+    }
+  }
+
+  // The answered payee's others that the app put in another category: said in the message of the
+  // answer once they are known, or in one of their own after a later answer, and changed only
+  // when asked. The finish waits for it, as what it offers is done here.
+  async function offerOthers(group, label, said, res) {
+    const message = saidRef.current
+    setLookups(n => n + 1)
+    const others = await Promise.race([othersOf(group), new Promise(resolve => { setTimeout(resolve, LOOKUP_MS, null) })])
+    setLookups(n => n - 1)
+    const undone = res.change_id && !undoRef.current.some(e => e.changes.includes(res.change_id))
+    if (!others || undone || !mountedRef.current) return
+    setOffers(n => n + 1)
+    const onGone = () => setOffers(n => n - 1)
+    const own = saidRef.current === message
+    const also = {
+      label: 'Change them too',
+      // Turned down, the message of the answer comes back, with its Undo.
+      onClick: () => setPropagate({ ...others, label, turnedDown: own ? () => announce(said, res) : null }),
+    }
+    if (own) {
+      announce(`${said}${said.endsWith('.') ? '' : '.'} ${othersMessage(group.items, others.items.length)}`, res, { also, onGone })
+    } else {
+      const n = others.items.length
+      toast(`${n} ${n === 1 ? 'other' : 'others'} from ${shortName(group.name)} ${n === 1 ? 'is' : 'are'} not in ${label}.`, 'info', {
+        key: 'check-others', duration: OFFER_MS, action: { ...also, changes: [res.change_id].filter(Boolean) }, onGone,
+      })
+    }
+  }
+
+  function leavePropagation() {
+    setPropagate(null)
+    propagate?.turnedDown?.()
+  }
+
+  // One label for these transactions.
+  async function answer(group, label) {
+    await writesRef.current
+    const ids = group.map(it => it.transaction_id)
+    // The server decides how each payment is labelled: a plain manual label
+    // where nothing has labelled it, a correction where a sorting run got
+    // there first. So a bare card never trips over an annotation that
+    // appeared since the list loaded.
+    const res = await api.post('/annotations/bulk-label', { transaction_ids: ids, label, seen: group.map(shownOf) })
+    record(group, it => answeredAs(it, label), label)
+    moveOnFrom(new Set(ids))
+    if (res.change_id) pushUndo({ changes: [res.change_id], ids })
+    notePersonalLabel(group, label.category, label.subcategory)
+    syncCounts()
+    return res
+  }
+
+  // The transactions in another category than the one just given. Only an offer hangs on
+  // it, so a failure is none.
+  async function differing(path) {
+    try {
+      return (await api.get(path)).filter(s => s.differs)
+    } catch {
+      return []
+    }
+  }
+
+  // The answered payee's others that the app put in another category, or null.
+  async function othersOf(group) {
+    const [first] = group.items
+    const annotationId = group.items.find(it => it.annotation_id)?.annotation_id
+      ?? (await api.get(`/transactions/${first.transaction_id}`).catch(() => null))?.annotation_id
+    if (!annotationId) return null
+    const items = await differing(`/annotations/${annotationId}/similar?same_payee=true`)
+    return items.length ? { annotationId, items } : null
+  }
+
+  // From a row's box to its card; `words` were typed there and match no category.
+  function openCard(group, words) {
+    const id = group.items[0].transaction_id
+    noteRow(group.key)
+    if (words) {
+      setDraft({ txnId: id, picking: true, typed: words })
+      focusFilter.current = true
+    }
+    setViewId(id)
+  }
+
+  // A row left, or its guess changed, under its open box. During and after its own answer that
+  // is as it should be.
+  function rowGone(group, at) {
+    if (ownSave.current === group.key) return
+    const waits = queue.some(it => it.transaction_id === group.items[0].transaction_id)
+    toast(waits ? `The guess for ${shortName(group.name)} has changed.` : `${shortName(group.name)} no longer needs checking.`, 'info')
+    listFocusRef.current = waits ? { id: group.items[0].transaction_id } : { row: at }
   }
 
   // Choose a category for the current card: a suggestion, or a typed pick. The
@@ -1024,7 +1163,7 @@ function Check({ month, picked }) {
   // its own is remembered, so nothing is promised before such a payee has been answered.
   const remembers = done.some(d => d.item.counterparty_key && d.outcome !== 'skipped' && d.outcome !== 'paired')
   const finished = verified && queue.length === 0 && !looking && !loadError && answeredCount > 0
-    && counts.set_aside === 0 && !propagate && !policySuggestion && !saving
+    && counts.set_aside === 0 && !propagate && !policySuggestion && !saving && !lookups && !offers
   useEffect(() => {
     if (!finished) return undefined
     let stale = false
@@ -1076,6 +1215,7 @@ function Check({ month, picked }) {
       setQueue(q => q.filter(it => !appliedSet.has(it.transaction_id)))
     } catch (e) {
       toast(couldnt('apply', e), 'error', STAY)
+      propagate.turnedDown?.()
     } finally {
       setApplying(false)
       setPropagate(null)
@@ -1105,7 +1245,7 @@ function Check({ month, picked }) {
     <PropagateDialog
       propagate={propagate}
       onApply={applyPropagation}
-      onDismiss={() => setPropagate(null)}
+      onDismiss={leavePropagation}
       applying={applying}
     />
   )
@@ -1150,7 +1290,7 @@ function Check({ month, picked }) {
     </Card>
   )
 
-  if (outOfCards && (!verified || finished)) {
+  if (outOfCards && (!verified || finished || lookups > 0)) {
     return (
       <Page>
         {propagateDialog}
@@ -1166,6 +1306,7 @@ function Check({ month, picked }) {
       <Page>
         {propagateDialog}
         <PageHeader title="Check" />
+        <CategorisingLine note={NOT_FINAL} className="mb-4" />
         {policyCard}
         <Card className="flex flex-col items-center gap-3 px-6 py-10 text-center">
           {!hasTransactions ? (
@@ -1268,6 +1409,7 @@ function Check({ month, picked }) {
         ]}
       />
       <div className="mt-6 max-nav:mt-3">
+        <CategorisingLine note={NOT_FINAL} className="mb-4" />
         {sideFailures.length > 0 && (
           <div className="mb-4">
             <InlineError
@@ -1278,15 +1420,13 @@ function Check({ month, picked }) {
           </div>
         )}
         {/* On the list the rows themselves say which have none; there it is only for the run. */}
-        {unannotatedLeft > 0 && (!listView || canSort || job != null || sorting) && (
+        {unannotatedLeft > 0 && !categorising && (!listView || canSort) && (
           <Card className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
             <p className="min-w-48 flex-1 text-ink">
-              {job != null || sorting
-                ? 'Categorising is running. What it settles leaves this list.'
-                : `Categorising has not run on ${unannotatedLeft} ${unannotatedLeft === 1 ? 'transaction' : 'transactions'} yet. Choose ${unannotatedLeft === 1 ? 'a category' : 'their categories'}${canSort ? `, or categorise ${unannotatedLeft === 1 ? 'it' : 'them'} now.` : '.'}`}
+              {`Categorising has not run on ${unannotatedLeft} ${unannotatedLeft === 1 ? 'transaction' : 'transactions'} yet. Choose ${unannotatedLeft === 1 ? 'a category' : 'their categories'}${canSort ? `, or categorise ${unannotatedLeft === 1 ? 'it' : 'them'} now.` : '.'}`}
             </p>
-            {canSort && job == null && !sorting && (
-              <Button icon={Sparkles} onClick={sortAutomatically}>Categorise</Button>
+            {canSort && (
+              <Button icon={Sparkles} onClick={sortAutomatically} loading={sorting} disabled={job != null}>Categorise</Button>
             )}
           </Card>
         )}
@@ -1301,7 +1441,7 @@ function Check({ month, picked }) {
         <div className="grid items-start gap-4 @min-[56rem]:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
           {listView ? (
             <>
-              <BatchList groups={groups} reveal={revealed} saving={batchKey} onConfirm={confirmMany} onOpen={g => { noteRow(g.key); setViewId(g.items[0].transaction_id) }} />
+              <BatchList groups={groups} reveal={revealed} saving={batchKey} onConfirm={confirmMany} onAnswer={answerRow} onOpen={openCard} onGone={rowGone} locked={busy} />
               <Card as="aside" aria-label="How far along">
                 <p className="text-muted">Checked</p>
                 <p className="text-[2rem] font-medium leading-tight tracking-[-0.02em] text-ink">{checkedSoFar.done} of {checkedSoFar.of}</p>
@@ -1352,6 +1492,7 @@ function Check({ month, picked }) {
                 onUndo={undoLast}
                 cardRef={cardRef}
                 typeaheadRef={typeaheadRef}
+                typed={mine?.typed}
                 position={{ index: position, total: timeline.length }}
                 progress={{ done: handled, total }}
                 onPrevious={canGoBack ? () => go(-1) : null}

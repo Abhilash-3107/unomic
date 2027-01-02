@@ -356,8 +356,8 @@ class Turn:
                 greeted = asking and len(asked) == 1 and is_greeting(self.question)
                 offered = [] if greeted else [
                     replace(t, allowed=t.name in allowed) for t in tools.chat_tools(conn)]
-                system = _GREETED if greeted else prompt.system_text(
-                    start or prompt.facts(conn, clock.today()), hide)
+                known = start or prompt.facts(conn, clock.today())
+                system = _GREETED + prompt.name_line(known, hide) if greeted else prompt.system_text(known, hide)
                 if asking:
                     *told, question = turns[-1]
                     sent = history(system, [*turns[:-1], told], question.content)

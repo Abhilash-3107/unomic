@@ -2,6 +2,7 @@ import { useState } from 'react'
 import ConfirmDialog from './ConfirmDialog.jsx'
 import { Button } from './ui'
 import { api } from '../lib/api.js'
+import { useAnnotationJob } from '../contexts/AnnotationJobContext.jsx'
 import { useToast } from '../contexts/ToastContext.jsx'
 import { useChangeMessage } from '../lib/undo.js'
 import { couldnt } from '../lib/errors.js'
@@ -14,6 +15,7 @@ import { statementSpan } from '../lib/dates.js'
 export default function RemoveStatement({ id, onRemoved }) {
   const toast = useToast()
   const say = useChangeMessage()
+  const { watchJobs } = useAnnotationJob()
   const [statement, setStatement] = useState(null)
 
   async function ask() {
@@ -30,6 +32,7 @@ export default function RemoveStatement({ id, onRemoved }) {
     setStatement(null)
     try {
       const gone = await api.delete(`/statements/${id}`)
+      watchJobs()
       say(`Removed ${shortName(statement.account_label)} - ${statementSpan(statement)}`, gone?.change_id, { type: 'info' })
       onRemoved()
     } catch (e) {

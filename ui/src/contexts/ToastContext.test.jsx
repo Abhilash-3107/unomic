@@ -44,6 +44,27 @@ describe('toasts and privacy mode', () => {
   })
 })
 
+describe('a toast that goes', () => {
+  it('tells the page once, whether it is closed, replaced or runs out', () => {
+    vi.useFakeTimers()
+    try {
+      let toast
+      const Raise = () => { toast = useToast(); return null }
+      render(<PrivacyProvider><ToastProvider><Raise /></ToastProvider></PrivacyProvider>)
+      const gone = vi.fn()
+      act(() => toast('One', 'info', { key: 'k', onGone: () => gone('one') }))
+      expect(gone).not.toHaveBeenCalled()
+      act(() => toast('Two', 'info', { key: 'k', onGone: () => gone('two') }))
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification' }))
+      act(() => toast('Three', 'info', { duration: 1000, onGone: () => gone('three') }))
+      act(() => { vi.advanceTimersByTime(1100) })
+      expect(gone.mock.calls.flat()).toEqual(['one', 'two', 'three'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 function renderApp() {
   return render(<PrivacyProvider><ToastProvider><p>app</p></ToastProvider></PrivacyProvider>)
 }

@@ -16,7 +16,7 @@ If you point Unomic at Ollama on another machine, transactions are sent to that 
 The app does download things: itself from PyPI, and the built-in matching model the first time it is needed.
 A built-in language model is downloaded only if you ask for it.
 
-### With an online model for categorising
+### With a cloud hosted model for categorising
 
 Settings > Categorising lets you use your own key with Claude, GPT or any OpenAI-compatible service.
 The model is asked only about transactions that your rules, remembered payees and history could not place.
@@ -29,10 +29,10 @@ For each of those the provider is sent:
 Amounts are not hidden here.
 The placeholders described below are for Solon only.
 
-### With Solon on an online model
+### With Solon on a cloud hosted model
 
 Solon asks before your first question.
-The provider is then sent your question and what Solon looks up to answer it, with amounts replaced by placeholders unless you turn that off.
+The provider is then sent your name if you gave one, your question and what Solon looks up to answer it, with amounts replaced by placeholders unless you turn that off.
 [Solon and other assistants](assistants.md#solon) lists exactly what that covers, and what a provider could still work out.
 
 ### With Claude Code, Codex or Cursor connected

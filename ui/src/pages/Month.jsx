@@ -11,6 +11,7 @@ import ActionMenu from '../components/ActionMenu.jsx'
 import ConfirmDialog from '../components/ConfirmDialog.jsx'
 import Amount from '../components/Amount.jsx'
 import Note from '../components/Note.jsx'
+import CategorisingLine from '../components/CategorisingLine.jsx'
 import AddedNote from '../components/AddedNote.jsx'
 import { addReport, useAddQueue } from '../contexts/AddQueueContext.jsx'
 import { useAnnotationJob } from '../contexts/AnnotationJobContext.jsx'
@@ -25,6 +26,7 @@ import { count } from '../lib/plural.js'
 import { checkPath, closedDay, closeBlocker, learnedSentence, monthName, monthTitle, MONTH_PATTERN, uncategorisedParts } from '../lib/months.js'
 import { shownLeft, spendRows } from '../lib/spend.js'
 import { txnFilterPath } from '../lib/txnLink.js'
+import { useCategorising } from '../lib/useCategorising.js'
 import { useLoad } from '../lib/useLoad.js'
 import { useMediaQuery } from '../lib/useMediaQuery.js'
 import { useMonthData } from '../lib/useMonthData.js'
@@ -105,7 +107,7 @@ export default function Month() {
   useOnUndone(({ ids }) => setSaid(s => (s?.tokens.some(t => ids.includes(t)) ? null : s)))
 
   // Files still being added, and categorising at work: the figures are read again as they
-  // move.
+  // move, categorising a tenth at a time.
   const queue = useAddQueue()
   const job = useAnnotationJob()?.job ?? null
   const sent = location.state?.added
@@ -115,7 +117,9 @@ export default function Month() {
     months: [...new Set([...(sent.months ?? []), ...live.months])].sort(),
     failed: [...new Set([...(sent.failed ?? []), ...live.failed])],
   } : sent
-  const moved = `${live ? `${live.transactions}:${live.pending}` : ''}|${job?.id ?? ''}`
+  const categorising = useCategorising()
+  const tenths = categorising?.total ? Math.floor((categorising.done / categorising.total) * 10) : ''
+  const moved = `${live ? `${live.transactions}:${live.pending}` : ''}|${job?.id ?? ''}|${tenths}`
   const seenMove = useRef(moved)
   const reloadRef = useRef(null)
   useEffect(() => {
@@ -198,10 +202,13 @@ export default function Month() {
   // what to do next.
   const lastMonth = data?.months?.at(-1)
   const following = lastMonth ? dayjs(`${lastMonth}-01`).add(1, 'month') : null
-  const due = month === lastMonth && following?.endOf('month').isBefore(dayjs(), 'day')
+  // What categorising can still change in this month. Until it is done the month asks for
+  // nothing else, and says that its figures are not final.
+  const unsettled = categorising !== null && !closed && (!checklist || uncategorised > 0)
+  const due = !unsettled && month === lastMonth && following?.endOf('month').isBefore(dayjs(), 'day')
     ? following.format('MMMM') : null
 
-  const blocker = !closed && checklist?.month_over.done ? closeBlocker(checklist, month) : null
+  const blocker = !closed && !unsettled && checklist?.month_over.done ? closeBlocker(checklist, month) : null
   const closedOn = state.data?.closed_at ? closedDay(state.data.closed_at) : null
   const learned = state.data?.summary?.learned
 
@@ -217,7 +224,7 @@ export default function Month() {
 
   // What is still open in this month, said in one note. Where the note says how many have
   // no category, the line under the title does not say it again.
-  const open = !closed && !checked && guesses + uncategorised > 0
+  const open = !closed && !checked && !unsettled && guesses + uncategorised > 0
   const setAside = figures?.guesses?.set_aside ?? 0
   const inAll = waiting.data ? (waiting.data.unsorted ?? 0) + (waiting.data.guesses ?? 0) : null
   const many = n => (n === 1 ? 'has' : 'have')
@@ -245,7 +252,7 @@ export default function Month() {
   const subtitle = summary.data && (
     <>
       {count(summary.data.count, 'transaction')}
-      {uncategorised === 0 ? (state.data ? ', all categorised' : '') : !open && (
+      {uncategorised === 0 ? (state.data ? ', all categorised' : '') : !open && !unsettled && (
         <>, <Link to={uncategorisedPath} className={LINK}>{noCategory}</Link></>
       )}
       {short && `, up to ${short}`}
@@ -278,6 +285,7 @@ export default function Month() {
         <InlineError what="your month" error={insights.error} onRetry={reload} />
       ) : (
         <div className="flex flex-col gap-3 nav:gap-4">
+          {unsettled && <CategorisingLine note="These figures are not final yet." />}
           {due && (
             <Note
               title={`${due} is over`}

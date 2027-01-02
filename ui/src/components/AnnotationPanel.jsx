@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { ChevronDown, ChevronRight, Plus, Trash2, Pencil } from 'lucide-react'
 import dayjs from 'dayjs'
 import { api } from '../lib/api.js'
@@ -15,10 +16,11 @@ import { Button, Drawer, Field, Input, InlineError, Pill, IconButton } from './u
 import { couldnt } from '../lib/errors.js'
 import { noteLabel } from './PayeeHeading.jsx'
 import { WAITING_WORDS, categoryText } from './CategoryPill.jsx'
-import { capCharacters, shortName, renamedWords } from '../lib/text.js'
+import { capCharacters, shortName, renamedWords, withTag } from '../lib/text.js'
 import { useMonthStates } from '../contexts/MonthStatesContext.jsx'
 import { closedMessage, monthOf } from '../lib/months.js'
 import { labelOf } from '../lib/categoryOptions.js'
+import { count } from '../lib/plural.js'
 
 // Same limits as the API, counted in characters the same way.
 const MAX_NAME = 80
@@ -26,7 +28,7 @@ const MAX_NOTE = 500
 
 // ─── GroupsSection ────────────────────────────────────────────────────────────
 
-function GroupsSection({ txnId, locked = false }) {
+function GroupsSection({ txnId, locked = false, onCount }) {
   const toast = useToast()
   const say = useChangeMessage()
   // An undo can put the transaction back in a group, or take it out: ask again.
@@ -34,7 +36,6 @@ function GroupsSection({ txnId, locked = false }) {
   useOnUndone(() => setUndone(n => n + 1))
   const [groups, setGroups] = useState([])
   const [loading, setLoading] = useState(true)
-  const [open, setOpen] = useState(true)
   const [search, setSearch] = useState('')
   const [suggestions, setSuggestions] = useState([])
   const [showSuggestions, setShowSuggestions] = useState(false)
@@ -48,6 +49,8 @@ function GroupsSection({ txnId, locked = false }) {
     }).catch(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
   }, [txnId, undone])
+
+  useEffect(() => { onCount(groups.length) }, [groups.length, onCount])
 
   async function searchGroups(q) {
     setSearch(q)
@@ -100,20 +103,9 @@ function GroupsSection({ txnId, locked = false }) {
   const showCreate = search.trim() && !suggestions.some(g => g.name.toLowerCase() === search.toLowerCase())
 
   return (
-    <div className="mt-1 border-t border-border pt-3">
-      <button
-        type="button"
-        onClick={() => setOpen(o => !o)}
-        aria-expanded={open}
-        className="mb-2 flex w-full items-center gap-2 rounded-control text-sm font-medium text-ink pointer-coarse:min-h-11"
-      >
-        {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-        Groups
-        {groups.length > 0 && <Pill>{groups.length}</Pill>}
-      </button>
-
-      {open && (
-        <div className="flex flex-col gap-2">
+    <div className="grid gap-1.5">
+      <span className="text-sm font-medium text-ink">Groups</span>
+      <div className="flex flex-col gap-2">
           {loading ? (
             <p className="text-sm text-muted">Loading…</p>
           ) : groups.length > 0 ? (
@@ -170,8 +162,7 @@ function GroupsSection({ txnId, locked = false }) {
               </div>
             )}
           </div>
-        </div>
-      )}
+      </div>
     </div>
   )
 }
@@ -218,6 +209,7 @@ function RenameForm({ txn, onRenamed, onCancel }) {
 
   return (
     <form
+      data-form="rename"
       className="mt-3 flex flex-col gap-3 rounded-control border border-border bg-raised p-3"
       onSubmit={e => { e.preventDefault(); if (name.trim()) save(name.trim()) }}
     >
@@ -271,39 +263,20 @@ function RenameForm({ txn, onRenamed, onCancel }) {
 // shows (the UPI note when nothing of theirs is there yet), replaces it, and a
 // save with the field emptied clears it so the UPI note shows again. Like a
 // name it is a label: the printed line, category and learned rules are untouched.
-function NoteForm({ txn, onNoted, onCancel }) {
-  const toast = useToast()
-  const say = useChangeMessage()
-  const [note, setNote] = useState(txn.note ?? '')
-  const [saving, setSaving] = useState(false)
-
-  async function save(value) {
-    const text = value.trim()
-    // Nothing to change: the text is what the row shows already, or there is no
-    // note of the user's to clear.
-    if (text === (txn.note ?? '') || (!text && !txn.note_is_yours)) { onCancel(); return }
-    setSaving(true)
-    try {
-      const updated = await api.put(`/transactions/${txn.id}/note`, { note: text || null })
-      onNoted(updated)
-      say(`Note ${text ? 'saved' : 'cleared'} for ${shortName(txn.payee || txn.raw_description)}`, updated.change_id, { onlyIfChanged: true })
-    } catch (e) {
-      toast(couldnt('save the note', e), 'error')
-    } finally {
-      setSaving(false)
-    }
-  }
-
+// The panel holds the draft, because its Update button saves it too.
+function NoteForm({ value, onChange, onSave, onCancel, saving, clearable, inputRef }) {
   return (
     <form
-      className="mt-3 flex flex-col gap-3 rounded-control border border-border bg-raised p-3"
-      onSubmit={e => { e.preventDefault(); save(note) }}
+      data-form="note"
+      className="flex flex-col gap-3 rounded-control border border-border bg-raised p-3"
+      onSubmit={e => { e.preventDefault(); onSave(value) }}
     >
       <Field label="Your note">
         <Input
+          ref={inputRef}
           autoFocus
-          value={note}
-          onChange={e => setNote(capCharacters(e.target.value, MAX_NOTE))}
+          value={value}
+          onChange={e => onChange(capCharacters(e.target.value, MAX_NOTE))}
         />
       </Field>
       <div className="flex flex-wrap items-center gap-2">
@@ -313,8 +286,8 @@ function NoteForm({ txn, onNoted, onCancel }) {
         <Button size="sm" variant="ghost" onClick={onCancel}>
           Cancel
         </Button>
-        {txn.note_is_yours && (
-          <Button size="sm" variant="ghost" disabled={saving} onClick={() => save('')} className="ml-auto">
+        {clearable && (
+          <Button size="sm" variant="ghost" disabled={saving} onClick={() => onSave('')} className="ml-auto">
             Clear note
           </Button>
         )}
@@ -387,24 +360,37 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
   const month = monthOf(txn.txn_date)
   const locked = useMonthStates().isClosed(month)
   const [renaming, setRenaming] = useState(false)
-  const [noting, setNoting] = useState(false)
+  // The note being typed, or null while the note form is closed.
+  const [noteDraft, setNoteDraft] = useState(null)
+  const noting = noteDraft !== null
+  const [noteSaving, setNoteSaving] = useState(false)
+  const noteInput = useRef(null)
+  // Text in the Tags field that is not a tag yet. It stays in the field (making a tag of it
+  // on leaving would move whatever is being clicked) and Update takes it along.
+  const [pendingTag, setPendingTag] = useState('')
   const renameButton = useRef(null)
   const noteButton = useRef(null)
-  const pairedRef = useRef(null)
+  const moreButton = useRef(null)
+  const moreRegion = useRef(null)
   const [unpairing, setUnpairing] = useState(false)
-  const openForm = renaming ? 'rename' : noting ? 'note' : null
-  const lastForm = useRef(null)
+  const wasOpen = useRef({ rename: false, note: false })
+  // Everything that is not the payee, amount or category waits under "More". It stays
+  // mounted while closed, so nothing half typed in it is lost.
+  const [moreOpen, setMoreOpen] = useState(false)
+  const moreId = useId()
+  const [groupCount, setGroupCount] = useState(0)
 
-  // A form takes its button's place while open; when the last one closes, focus
-  // goes back to that form's button so a keyboard user is not left at the top
-  // of the page. Switching straight from one form to the other leaves focus
-  // where the newly opened form put it.
+  // A form takes its button's place while open; when it closes, focus goes back to
+  // that button so a keyboard user is not left at the top of the page. Switching
+  // straight from one form to the other leaves focus where the newly opened form
+  // put it.
   useEffect(() => {
-    if (!openForm && lastForm.current) {
-      (lastForm.current === 'rename' ? renameButton : noteButton).current?.focus()
-    }
-    lastForm.current = openForm
-  }, [openForm])
+    const was = wasOpen.current
+    wasOpen.current = { rename: renaming, note: noting }
+    if ((renaming && !was.rename) || (noting && !was.note)) return
+    if (was.rename && !renaming) renameButton.current?.focus()
+    else if (was.note && !noting) noteButton.current?.focus()
+  }, [renaming, noting])
   const [form, setForm] = useState({ category: '', subcategory: '', tags: [] })
   const [saving, setSaving] = useState(false)
 
@@ -426,17 +412,77 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [labelled])
 
+  const who = shortName(txn?.payee || txn?.raw_description || '')
+  // Nothing to change: the text is what the row shows already, or there is no
+  // note of the user's to clear.
+  const noteChanges = text => text !== (txn.note ?? '') && Boolean(text || txn.note_is_yours)
+  const noteDirty = noting && noteChanges(noteDraft.trim())
+
+  async function writeNote() {
+    const text = noteDraft.trim()
+    const updated = await api.put(`/transactions/${txn.id}/note`, { note: text || null })
+    onNoted?.(updated)
+    return { changeId: updated.change_id, done: text ? 'saved' : 'cleared' }
+  }
+
+  const sayNoted = noted => say(`Note ${noted.done} for ${who}`, noted.changeId, { onlyIfChanged: true })
+
+  function showNote() {
+    flushSync(() => setMoreOpen(true))
+    noteInput.current?.focus()
+  }
+
+  // The note form's own Save and Clear note.
+  async function saveNote(value) {
+    const text = value.trim()
+    if (!noteChanges(text)) { setNoteDraft(null); return }
+    setNoteSaving(true)
+    try {
+      const updated = await api.put(`/transactions/${txn.id}/note`, { note: text || null })
+      setNoteDraft(null)
+      onNoted?.(updated)
+      sayNoted({ changeId: updated.change_id, done: text ? 'saved' : 'cleared' })
+    } catch (e) {
+      toast(couldnt('save the note', e), 'error')
+    } finally {
+      setNoteSaving(false)
+    }
+  }
+
+  // A note typed and not yet saved goes with Update too, first: words are kept
+  // whatever becomes of the category. Returns false when it could not be saved.
+  async function saveDraftNote() {
+    if (!noteDirty) return undefined
+    try {
+      const noted = await writeNote()
+      // The form closes without taking the focus: the panel is on its way out, or
+      // an error about the category is about to be read.
+      wasOpen.current.note = false
+      setNoteDraft(null)
+      return noted
+    } catch (e) {
+      toast(couldnt('save the note', e), 'error')
+      showNote()
+      return false
+    }
+  }
+
+  const tagsToSave = withTag(form.tags, pendingTag)
+
   async function handleSave() {
     if (!form.category) {
       toast('Category is required', 'error')
       return
     }
+    if (noteSaving) return
     setSaving(true)
+    const noted = await saveDraftNote()
+    if (noted === false) { setSaving(false); return }
     try {
       const payload = {
         category:    form.category,
         subcategory: form.subcategory || null,
-        tags:        form.tags,
+        tags:        tagsToSave,
       }
       let saved
       if (annotation?.id) {
@@ -449,10 +495,13 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
           source: 'manual',
         })
       }
-      say(`Categorised ${shortName(txn.payee || txn.raw_description)} as ${labelOf(payload)}`, saved.change_id)
+      // One Undo takes back both.
+      const also = noted ? ` and ${noted.done} your note` : ''
+      say(`Categorised ${who} as ${labelOf(payload)}${also}`, [noted?.changeId, saved.change_id])
       onSaved?.(txn.id, saved)
       onClose?.()
     } catch (e) {
+      if (noted) sayNoted(noted)
       toast(couldnt('save', e, month), 'error')
     } finally {
       setSaving(false)
@@ -466,14 +515,18 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
     } finally {
       setUnpairing(false)
       // The line this button sat on is gone: keep the keyboard in the panel.
-      pairedRef.current?.focus()
+      moreButton.current?.focus()
     }
   }
 
   async function handleConfirm() {
+    if (noteSaving) return
     setSaving(true)
     try {
-      await onConfirm(txn, annotation)
+      const noted = await saveDraftNote()
+      if (noted === false) return
+      // The page says what was confirmed, with the note's change under the same Undo.
+      if (await onConfirm(txn, annotation, noted) === false && noted) sayNoted(noted)
     } finally {
       setSaving(false)
     }
@@ -489,8 +542,9 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
     ? (Array.isArray(annotation.tags) ? annotation.tags : annotation.tags.split(',').filter(Boolean))
     : []
   // Once something is changed the answer is the form's, saved as any other.
+  const tagsDirty = tagsToSave.join(',') !== savedTags.join(',')
   const unchanged = guess && form.category === annotation.category
-    && (form.subcategory || '') === (annotation.subcategory || '') && form.tags.join(',') === savedTags.join(',')
+    && (form.subcategory || '') === (annotation.subcategory || '') && !tagsDirty && !pendingTag.trim()
 
   // A guess held back is not an answer: no source or confidence of its own beside it.
   const src = txn?.waiting_on_pair ? 'pending' : annotation?.source
@@ -501,9 +555,10 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
   function dismiss() {
     const at = document.activeElement
     if (at instanceof HTMLElement && at.closest('dialog')) {
-      if (openForm && at.closest('form')) {
-        setRenaming(false)
-        setNoting(false)
+      const form = at.closest('form[data-form]')
+      if (form) {
+        if (form.dataset.form === 'rename') setRenaming(false)
+        else setNoteDraft(null)
         return
       }
       if (at.matches('input:not([type="checkbox"]):not([type="radio"]), textarea, select')) {
@@ -511,8 +566,37 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
         return
       }
     }
+    // Words out of sight are shown before they can be thrown away. Cancel still discards.
+    if (!moreOpen && noteDirty) { showNote(); return }
+    if (!moreOpen && tagsDirty) {
+      flushSync(() => setMoreOpen(true))
+      moreRegion.current?.querySelector('input[aria-label="Tags"]')?.focus()
+      return
+    }
     onClose?.()
   }
+
+  const holds = [
+    noteDirty ? 'unsaved note' : txn.note && noteLabel(txn) === 'Your note' && 'note',
+    tagsToSave.length > 0 && count(tagsToSave.length, 'tag'),
+    groupCount > 0 && count(groupCount, 'group'),
+    txn.transfer && 'paired transfer',
+  ].filter(Boolean).join(', ')
+  const moreHint = holds.charAt(0).toUpperCase() + holds.slice(1)
+  // The stage that labelled it and how sure it was are internals: dev mode only. A
+  // payment still to sort says so for everyone, above "More".
+  const sourcePill = annotation && (devMode || src === 'pending') && (
+    <div className="flex items-center gap-2">
+      <Pill>{sourceLabel(src)}</Pill>
+      {/* Manual annotations are human truth, and a pair is a fact: a
+          confidence next to either reads as a contradiction. */}
+      {devMode && src !== 'manual' && src !== 'pair' && !txn.waiting_on_pair && (
+        <div className="flex-1">
+          <ConfidenceBar confidence={annotation.confidence} />
+        </div>
+      )}
+    </div>
+  )
 
   const title = loadError ? "Couldn't load this transaction" : annotation ? 'Edit this transaction' : 'Categorise this transaction'
 
@@ -546,7 +630,8 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
               size="sm"
               variant="ghost"
               icon={Pencil}
-              onClick={() => { setNoting(false); setRenaming(true) }}
+              // A note form out of sight under "More" keeps what was typed in it.
+              onClick={() => { if (moreOpen) setNoteDraft(null); setRenaming(true) }}
             >
               Rename
             </Button>
@@ -559,123 +644,134 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
             onCancel={() => setRenaming(false)}
           />
         )}
-        {noting ? (
-          <NoteForm
-            txn={txn}
-            onNoted={updated => { setNoting(false); onNoted?.(updated) }}
-            onCancel={() => setNoting(false)}
-          />
-        ) : (
-          <div className="mt-2 flex items-start gap-3">
-            {txn.note && (
-              <div className="min-w-0 flex-1 break-words rounded-control bg-raised px-3 py-1.5 text-sm text-ink">
-                <span className="mr-1.5 whitespace-nowrap text-muted">{noteLabel(txn)}</span>{txn.note}
-              </div>
-            )}
-            <Button
-              ref={noteButton}
-              size="sm"
-              variant="ghost"
-              icon={Pencil}
-              onClick={() => { setRenaming(false); setNoting(true) }}
-              className={txn.note ? 'shrink-0' : '-ml-2.5'}
-            >
-              {txn.note ? 'Edit note' : 'Add a note'}
-            </Button>
-          </div>
-        )}
-        {/* Focus parks here after Unpair, which removes the line above it. */}
-        <div ref={pairedRef} tabIndex={-1} className="outline-none">
-          {txn.transfer && (
-            <div className="mt-3 flex items-start gap-3 rounded-control border border-border bg-raised px-3 py-2">
-              <p className="min-w-0 flex-1 break-words text-sm text-ink">
-                <span className="font-medium">{txn.transfer.text}.</span>{' '}
-                Paired with the transaction on {dayjs(txn.transfer.txn_date).format('D MMM')} in {txn.transfer.account_label}.
-                Not counted as spending or income.
-                {locked && <span id="unpair-locked" className="mt-1 block text-muted">{closedMessage(month)}</span>}
-              </p>
-              <Button size="sm" variant="ghost" onClick={handleUnpair} disabled={unpairing || !onUnpair || locked} aria-describedby={locked ? 'unpair-locked' : undefined}>
-                Unpair
-              </Button>
-            </div>
-          )}
-        </div>
-        {txn.waiting_on_pair && annotation && (
-          <p className="mt-3 break-words rounded-control border border-warning bg-raised px-3 py-2 text-sm text-ink">
-            <span className="font-medium text-warning">{WAITING_WORDS}.</span>{' '}
-            The guess was {categoryText(annotation)}. It is in Check, where you can pair it with the other transaction,
-            or pick a category here.
-          </p>
-        )}
-        {(txn.account_label || txn.channel || txn.running_balance != null) && (
-          <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
-            {txn.account_label && (
-              <>
-                <dt className="text-muted">Account</dt>
-                <dd className="break-words text-right text-ink">{txn.account_label}</dd>
-              </>
-            )}
-            {txn.channel && (
-              <>
-                <dt className="text-muted">Paid by</dt>
-                <dd className="text-right text-ink">{txn.channel}</dd>
-              </>
-            )}
-            {txn.running_balance != null && (
-              <>
-                <dt className="text-muted">Balance after this</dt>
-                <dd className="text-right text-ink"><Amount value={txn.running_balance} tone="neutral" /></dd>
-              </>
-            )}
-          </dl>
-        )}
-        <p className="mt-3 text-sm font-medium text-muted">As printed on the statement</p>
-        <p className="mt-1 break-words text-sm leading-relaxed text-muted">{txn.raw_description}</p>
-        {/* The stage that labelled it and how sure it was are internals: dev mode only. A payment still
-            to sort says so for everyone. */}
-        {annotation && (devMode || src === 'pending') && (
-          <div className="mt-3 flex items-center gap-2">
-            <Pill>{sourceLabel(src)}</Pill>
-            {/* Manual annotations are human truth, and a pair is a fact: a
-                confidence next to either reads as a contradiction. */}
-            {devMode && src !== 'manual' && src !== 'pair' && !txn.waiting_on_pair && (
-              <div className="flex-1">
-                <ConfidenceBar confidence={annotation.confidence} />
-              </div>
-            )}
-          </div>
-        )}
       </div>
 
-      {/* Dev mode: collapsible reasoning trace (backend only sends it when DEV_MODE is on) */}
-      {annotation?.reasoning && <div className="-mx-5"><ReasoningPanel reasoning={annotation.reasoning} /></div>}
-
-      {/* Form */}
       <div className="flex flex-col gap-4 pt-4">
         {loadError ? (
           <InlineError what="this transaction's details" error={loadError} onRetry={onRetryLoad} />
         ) : (
           <>
             {locked && <p className="text-sm text-muted" data-closed-note>{closedMessage(month)}</p>}
+            {txn.waiting_on_pair && annotation && (
+              <p className="break-words rounded-control border border-warning bg-raised px-3 py-2 text-sm text-ink">
+                <span className="font-medium text-warning">{txn.waiting_reason ?? WAITING_WORDS}.</span>{' '}
+                The guess was {categoryText(annotation)}. It is in Check, where you can{' '}
+                {txn.waiting_reason ? 'say yes' : 'pair it with the other transaction'}, or pick a category here.
+              </p>
+            )}
             {guess && <GuessNotice txnId={txn.id} annotation={annotation} />}
-            {/* A disabled fieldset disables everything inside it: the category, the tags and the groups. */}
-            <fieldset disabled={locked} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
+            {src === 'pending' && !txn.waiting_on_pair && sourcePill}
+            {/* A disabled fieldset disables everything inside it. */}
+            <fieldset disabled={locked} className="m-0 min-w-0 border-0 p-0">
               <CategoryPicker
                 category={form.category}
                 subcategory={form.subcategory}
                 onChange={vals => setForm(f => ({ ...f, ...vals }))}
               />
-
-              <div className="grid gap-1.5">
-                <span className="text-sm font-medium text-ink">Tags</span>
-                <TagInput tags={form.tags} onChange={tags => setForm(f => ({ ...f, tags }))} aria-label="Tags" />
-              </div>
-
             </fieldset>
-            {/* Outside the locked fieldset: the groups stay readable, only adding and removing are off. */}
-            <GroupsSection txnId={txn.id} locked={locked} />
           </>
         )}
+
+        <div className="border-t border-border pt-2">
+          <button
+            ref={moreButton}
+            type="button"
+            onClick={() => setMoreOpen(o => !o)}
+            aria-expanded={moreOpen}
+            aria-controls={moreId}
+            className="flex min-h-9 w-full items-center gap-2 rounded-control text-left text-sm font-medium text-ink pointer-coarse:min-h-11"
+          >
+            {moreOpen ? <ChevronDown size={14} aria-hidden="true" className="shrink-0" /> : <ChevronRight size={14} aria-hidden="true" className="shrink-0" />}
+            More{' '}
+            {moreHint && <span className="min-w-0 font-normal text-muted">{moreHint}</span>}
+          </button>
+
+          <div ref={moreRegion} id={moreId} hidden={!moreOpen} className="flex flex-col gap-4 pt-3">
+            {noting ? (
+              <NoteForm
+                value={noteDraft}
+                onChange={setNoteDraft}
+                onSave={saveNote}
+                onCancel={() => setNoteDraft(null)}
+                saving={saving || noteSaving}
+                clearable={txn.note_is_yours}
+                inputRef={noteInput}
+              />
+            ) : (
+              <div className="flex items-center gap-3">
+                {txn.note && (
+                  <div className="min-w-0 flex-1 break-words rounded-control bg-raised px-3 py-1.5 text-sm text-ink">
+                    <span className="mr-1.5 whitespace-nowrap text-muted">{noteLabel(txn)}</span>{txn.note}
+                  </div>
+                )}
+                <Button
+                  ref={noteButton}
+                  size="sm"
+                  variant="ghost"
+                  icon={Pencil}
+                  onClick={() => { setRenaming(false); setNoteDraft(txn.note ?? '') }}
+                  className={txn.note ? 'shrink-0' : '-ml-2.5'}
+                >
+                  {txn.note ? 'Edit note' : 'Add a note'}
+                </Button>
+              </div>
+            )}
+            {!loadError && (
+              <>
+                <fieldset disabled={locked} className="m-0 min-w-0 border-0 p-0">
+                  <div className="grid gap-1.5">
+                    <span className="text-sm font-medium text-ink">Tags</span>
+                    <TagInput tags={form.tags} onChange={tags => setForm(f => ({ ...f, tags }))} aria-label="Tags" onPending={setPendingTag} />
+                  </div>
+                </fieldset>
+                {/* Outside a locked fieldset: the groups stay readable, only adding and removing are off. */}
+                <GroupsSection txnId={txn.id} locked={locked} onCount={setGroupCount} />
+              </>
+            )}
+            {txn.transfer && (
+              <div className="flex items-start gap-3 rounded-control border border-border bg-raised px-3 py-2">
+                <p className="min-w-0 flex-1 break-words text-sm text-ink">
+                  <span className="font-medium">{txn.transfer.text}.</span>{' '}
+                  Paired with the transaction on {dayjs(txn.transfer.txn_date).format('D MMM')} in {txn.transfer.account_label}.
+                  Not counted as spending or income.
+                  {locked && <span id="unpair-locked" className="mt-1 block text-muted">{closedMessage(month)}</span>}
+                </p>
+                <Button size="sm" variant="ghost" onClick={handleUnpair} disabled={unpairing || !onUnpair || locked} aria-describedby={locked ? 'unpair-locked' : undefined}>
+                  Unpair
+                </Button>
+              </div>
+            )}
+            {(txn.account_label || txn.channel || txn.running_balance != null) && (
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
+                {txn.account_label && (
+                  <>
+                    <dt className="text-muted">Account</dt>
+                    <dd className="break-words text-right text-ink">{txn.account_label}</dd>
+                  </>
+                )}
+                {txn.channel && (
+                  <>
+                    <dt className="text-muted">Paid by</dt>
+                    <dd className="text-right text-ink">{txn.channel}</dd>
+                  </>
+                )}
+                {txn.running_balance != null && (
+                  <>
+                    <dt className="text-muted">Balance after this</dt>
+                    <dd className="text-right text-ink"><Amount value={txn.running_balance} tone="neutral" /></dd>
+                  </>
+                )}
+              </dl>
+            )}
+            <div>
+              <p className="text-sm font-medium text-muted">As printed on the statement</p>
+              <p className="mt-1 break-words text-sm leading-relaxed text-muted">{txn.raw_description}</p>
+            </div>
+            {src !== 'pending' && sourcePill}
+            {/* Dev mode: collapsible reasoning trace (backend only sends it when DEV_MODE is on) */}
+            {annotation?.reasoning && <div className="-mx-5"><ReasoningPanel reasoning={annotation.reasoning} /></div>}
+          </div>
+        </div>
       </div>
     </Drawer>
   )

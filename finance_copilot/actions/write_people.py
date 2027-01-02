@@ -1,4 +1,8 @@
-"""The people the user knows."""
+"""The people the user knows.
+
+Adding or changing one also categorises the transactions already there that are with them
+(pipeline/annotate.apply_person). That is done in `apply`, never after it, so that a request
+shows every transaction it would change and one undo takes all of it back."""
 from __future__ import annotations
 
 import sqlite3
@@ -7,8 +11,9 @@ from pydantic import BaseModel, Field
 
 from finance_copilot.actions.errors import ActionError
 from finance_copilot.actions.registry import ActionInput, action, in_summary
-from finance_copilot.actions.write_common import PatchInput
+from finance_copilot.actions.write_common import PatchInput, count
 from finance_copilot.db.queries.people import (
+    MIN_MATCH_LENGTH,
     create_person,
     delete_person,
     find_duplicate_person,
@@ -25,9 +30,8 @@ def _clean(
     upi = (upi or "").strip() or None
     if not name:
         raise ActionError("invalid_input", "Give the person a name.")
-    # A short match is a collision hazard: names are matched by word prefix, so 'ma' would
-    # fire on MAHESH, MANOJ and MAX Fashion. A VPA (with '@') is matched exactly.
-    if check_token and upi and "@" not in upi and len(upi) < 3:
+    # A short match is a collision hazard. A VPA (with '@') is matched exactly.
+    if check_token and upi and "@" not in upi and len(upi) < MIN_MATCH_LENGTH:
         raise ActionError("invalid_input", "Match token must be at least 3 characters (it matches by name prefix).")
     clash = find_duplicate_person(conn, name, upi, exclude_id)
     if clash:
@@ -43,11 +47,32 @@ def _person(conn: sqlite3.Connection, person_id: str) -> dict:
     return person
 
 
+def _categorise(conn: sqlite3.Connection, before: dict | None, person_id: str, change) -> _Saved:
+    from finance_copilot.pipeline.annotate import apply_person
+
+    found = apply_person(conn, before, _person(conn, person_id))
+    change.consequence = " ".join(
+        f"{'This transaction' if n == 1 else f'These {n} transactions'} will {what}."
+        for n, what in ((found.left_out, "no longer count as spending or income"),
+                        (found.counted, "count as spending or income again")) if n)
+    return _Saved(person_id=person_id, updated=found.updated, consequence=change.consequence or None)
+
+
+def _with(updated: int) -> str:
+    """The end of a summary, which reads the same once done and while it is asked for."""
+    return f", with {count(updated, 'transaction')} updated" if updated else ""
+
+
 class _Person(BaseModel):
     person_id: str
 
 
-@action(name="add_person", effect="write", summary="Add a person",
+class _Saved(_Person):
+    updated: int = Field(0, description="How many transactions already there were categorised because of it")
+    consequence: str | None = Field(None, description="What that does to the figures, when it changes them")
+
+
+@action(name="add_person", effect="write", summary="Add a person; guesses on their transactions follow",
         tier="change", destructive=False, idempotent=True)
 class AddPerson:
     class Input(ActionInput):
@@ -55,17 +80,18 @@ class AddPerson:
         upi: str | None = Field(None, description="Words or a UPI address their transactions are recognised by")
         relationship: str | None = Field(None, description="Who they are to the user, such as friend or family")
 
-    Output = _Person
+    Output = _Saved
 
     @staticmethod
-    def apply(conn, inp, change) -> _Person:
+    def apply(conn, inp, change) -> _Saved:
         name, upi = _clean(conn, inp.name, inp.upi)
         person = create_person(conn, name, upi, inp.relationship or None)
-        change.summary = f"Added {in_summary(name)} to People"
-        return _Person(person_id=person["id"])
+        saved = _categorise(conn, None, person["id"], change)
+        change.summary = f"Added {in_summary(name)} to People{_with(saved.updated)}"
+        return saved
 
 
-@action(name="update_person", effect="write", summary="Change a person's name, match or relationship",
+@action(name="update_person", effect="write", summary="Change a person; guesses on their transactions follow",
         tier="change", destructive=False, idempotent=True, always=True)
 class UpdatePerson:
     unclearable = {"name": "A person needs a name."}
@@ -77,10 +103,10 @@ class UpdatePerson:
             None, description="Words or a UPI address their transactions are recognised by. Empty text clears it")
         relationship: str | None = Field(None, description="Who they are to the user. Empty text clears it")
 
-    Output = _Person
+    Output = _Saved
 
     @staticmethod
-    def apply(conn, inp, change) -> _Person:
+    def apply(conn, inp, change) -> _Saved:
         current = _person(conn, inp.person_id)
         sent = inp.model_fields_set
         name, upi = _clean(
@@ -93,9 +119,13 @@ class UpdatePerson:
         )
         relationship = (inp.relationship or None) if "relationship" in sent else current["relationship"]
         update_person(conn, inp.person_id, name, upi, relationship)
+        saved = _categorise(conn, current, inp.person_id, change)
         was = current["name"]
-        change.summary = f"Renamed {in_summary(was)} to {in_summary(name)}" if name != was else f"Changed {in_summary(was)} in People"
-        return _Person(person_id=inp.person_id)
+        if name != was:
+            change.summary = f"Renamed {in_summary(was)} to {in_summary(name)}{_with(saved.updated)}"
+        else:
+            change.summary = f"Changed {in_summary(was)} in People{_with(saved.updated)}"
+        return saved
 
 
 @action(name="delete_person", effect="write", summary="Delete a person; groups keep the name",

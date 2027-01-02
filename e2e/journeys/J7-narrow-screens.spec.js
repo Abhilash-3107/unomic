@@ -4,7 +4,7 @@
 // others (the checkbox, the search box, the menu) are where a person expects them.
 // The checks hold at every width, so they run in every project.
 import { test, expect } from '../fixtures.js'
-import { fewWaiting, goTo, open, openEveryTotal, openMore, sectionOf } from '../lib/ui.js'
+import { fewWaiting, goTo, lendToSomeone, open, openEveryTotal, openMore, openSettingsView, sectionOf } from '../lib/ui.js'
 import { loadLongLedger } from '../lib/longLedger.js'
 import { readyChat } from '../lib/chat.js'
 
@@ -60,6 +60,14 @@ test.describe('J7 narrow screens', () => {
           await expect(view).toHaveAttribute('aria-current', 'page')
           await noSidewaysScroll(page)
         }
+        // What is closed at first fits too: a category's list, and the two rule forms.
+        await list.getByRole('link', { name: 'Categories', exact: true }).click()
+        await page.getByRole('button', { name: /^Food & Dining \d+ subcategories/ }).click()
+        await noSidewaysScroll(page)
+        await list.getByRole('link', { name: 'Payees and rules', exact: true }).click()
+        await page.getByRole('button', { name: 'Add rule', exact: true }).click()
+        await page.getByRole('button', { name: 'Add small payment rule' }).click()
+        await noSidewaysScroll(page)
       }
       if (name === 'Groups') {
         await page.getByRole('button', { name: /^Expand/ }).first().click()
@@ -146,6 +154,12 @@ test.describe('J7 narrow screens', () => {
       const details = page.locator('details').filter({ has: page.getByText(part, { exact: true }) })
       await details.getByText(part, { exact: true }).click()
       await expectAmounts(details.locator('ul > li'), part)
+    }
+    // The two long lists show their first rows; every row is checked once they are opened.
+    for (const list of ['Categories', 'Repeats every month']) {
+      const card = page.getByRole('region', { name: list })
+      await card.getByRole('button', { name: /^Show all \d+$/ }).click()
+      await expect(card.getByRole('button', { name: 'Show fewer' })).toBeVisible()
     }
     for (const list of ['Categories', 'Repeats every month', 'Where you go most']) {
       await expectAmounts(page.getByRole('region', { name: list }).locator('ul > li'), list)
@@ -257,8 +271,13 @@ test.describe('J7 narrow screens', () => {
     await expectAmounts(page.getByRole('main').locator('ul > li').filter({ has: page.getByRole('button', { name: /^Remove .* from group$/ }) }), 'the payments in a group')
   })
 
-  test('People shows the totals, and what each person sent and received', async ({ page }) => {
+  test('People shows the totals once something is owed, and what each person sent and received', async ({ page, app }) => {
     await open(page, '/people')
+    await expect(page.getByRole('list', { name: 'People' }).getByRole('listitem').first()).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'You are owed' })).toHaveCount(0)
+    await expect(page.getByRole('searchbox')).toHaveCount(0)
+    await lendToSomeone(app)
+    await page.reload()
     await expect(page.getByRole('heading', { name: 'You are owed' })).toBeVisible()
     const people = page.getByRole('list', { name: 'People' }).getByRole('listitem')
     await expect(people.first()).toBeVisible()
@@ -437,6 +456,14 @@ test.describe('J7 narrow screens', () => {
     await expect(more).toHaveAttribute('aria-current', 'true')
   })
 
+  test('the list of keyboard shortcuts is offered where there is a keyboard, not on a touch screen', async ({ page, hasTouch }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await open(page, '/month')
+    const sheet = await openMore(page)
+    await expect(sheet.getByRole('button', { name: 'Search' })).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Keyboard shortcuts' })).toHaveCount(hasTouch ? 0 : 1)
+  })
+
   // Instrument Sans has no rupee or won. The signs come from the app's own font, never the system's.
   test('currency signs are drawn by a font the app ships, and no file is fetched for nothing', async ({ page }) => {
     const fonts = []
@@ -522,7 +549,8 @@ test.describe('J7 narrow screens, while categorising runs', () => {
       await page.route('**/api/annotations/jobs?active=1', (route) => route.fulfill({ json: [job] }))
       await page.route('**/api/annotations/jobs/job-1', (route) => route.fulfill({ json: job }))
       await page.setViewportSize({ width, height: 780 })
-      await open(page, '/check')
+      // This month and Check say it in their own large line; every other page has this one.
+      await openSettingsView(page, 'Categorising')
 
       const line = page.getByRole('link', { name: /Categorising your transactions/ })
       const box = async (locator) => {
@@ -535,7 +563,8 @@ test.describe('J7 narrow screens, while categorising runs', () => {
       expect(Math.abs(at.bottom - bar.top), 'directly above the bar').toBeLessThanOrEqual(1)
       expect(main.bottom, 'the page ends where the line begins').toBeLessThanOrEqual(at.top + 1)
 
-      await page.getByRole('button', { name: 'Yes', exact: true }).first().click()
+      await page.getByRole('button', { name: 'Advanced' }).click()
+      await page.getByRole('switch', { name: 'Developer mode' }).click()
       const toast = page.getByRole('button', { name: 'Dismiss notification' }).first().locator('..')
       await expect(toast).toBeVisible()
       await expect.poll(async () => (await box(toast)).bottom, 'a toast sits above the line').toBeLessThanOrEqual(at.top)
@@ -631,6 +660,9 @@ test.describe('J7 narrow screens, a year on Money Map', () => {
         await open(page, route)
         const categories = page.getByRole('region', { name: 'Categories' })
         await expect(categories.getByRole('button', { name: /^Food & Dining/ })).toBeVisible()
+        // Every row is looked at, so a list that shows only its first rows is opened.
+        const more = page.getByRole('main').getByRole('button', { name: /^Show all \d+$/ })
+        while (await more.count()) await more.first().click()
         for (const name of ['Housing', 'Food & Dining', 'Bills & Utilities', 'Entertainment', 'Transport', 'Shopping']) {
           const text = categories.getByText(name, { exact: true })
           const box = await text.evaluate((el) => ({ shown: el.clientWidth, needed: el.scrollWidth }))

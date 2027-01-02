@@ -116,7 +116,7 @@ describe('restore points', () => {
   it('has words for none, and for a list that did not load', async () => {
     points = []
     render(<RestorePoints />)
-    expect(await screen.findByText('No restore points yet')).toBeInTheDocument()
+    expect(await screen.findByText('None yet.')).toBeInTheDocument()
   })
 
   it('offers Retry when the list did not load', async () => {
