@@ -115,7 +115,8 @@ describe('the question', () => {
 
   it('says that someone of that name is there already, until another name is typed', () => {
     show({ ...NEW, namesake: friend })
-    expect(screen.getByText('Already in People as a friend. Your answer goes to them.')).toBeInTheDocument()
+    const above = screen.getByText('Already in People as a friend. Your answer goes to them.')
+    expect(screen.getByRole('button', { name: 'Friend' }).compareDocumentPosition(above)).toBe(Node.DOCUMENT_POSITION_PRECEDING)
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Taru' } })
     expect(screen.queryByText(/Already in People/)).not.toBeInTheDocument()
     expect(mockApi.get).not.toHaveBeenCalled()
@@ -150,6 +151,10 @@ describe('the question', () => {
     await press('Friend')
     expect(screen.getByText('Already in People as your sister. Your answer goes to them.')).toBeInTheDocument()
     expect(field).not.toHaveAccessibleDescription(/Couldn't/)
+    // What a press brought stands under the choices, so that it does not move them.
+    const under = screen.getByText(/Already in People/)
+    expect(screen.getByRole('button', { name: 'Friend' }).compareDocumentPosition(under)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(screen.getByRole('button', { name: 'Skip' }).compareDocumentPosition(under)).toBe(Node.DOCUMENT_POSITION_PRECEDING)
     // The buttons pressed from stay in their order, with what she is already after them.
     expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Friend', 'Family', 'Colleague', 'Landlord', 'Other', 'Sister', 'Skip'])
     fireEvent.change(field, { target: { value: 'asha r' } })

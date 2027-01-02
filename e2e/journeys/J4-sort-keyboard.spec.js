@@ -1343,8 +1343,20 @@ test.describe('J4 Who is this?', () => {
     await page.locator(`[data-category-of="${first.id}"]`).click()
     await choices(page).getByRole('option', { name: 'Transfers > Peer Transfer', exact: true }).last().click()
     await question(page).getByLabel('Name').fill('Asha')
-    await question(page).getByRole('button', { name: 'Friend' }).click()
+    await page.waitForTimeout(600) // drawn, and past the moment in which a press is not taken
+    const friend = question(page).getByRole('button', { name: 'Friend' })
+    const where = await friend.boundingBox()
+    const unmoved = async () => {
+      const now = await friend.boundingBox()
+      for (const side of ['x', 'y']) expect(Math.abs(now[side] - where[side]), `the pressed button's ${side}`).toBeLessThan(1)
+    }
+    await page.route('**/api/people/who', (route) => route.fulfill({ status: 409, json: { detail: 'Something else is still being saved. Try again.' } }), { times: 1 })
+    await friend.click()
+    await expect(question(page).getByText("Couldn't save that. Something else is still being saved. Try again.")).toBeVisible()
+    await unmoved()
+    await friend.click()
     await expect(question(page).getByText('Already in People as your sister. Your answer goes to them.')).toBeVisible()
+    await unmoved()
     const asha = async () => (await app.api.get('/people')).find((p) => p.name === 'Asha')
     expect(await asha()).toMatchObject({ relationship: 'sister', payees: [] })
     await page.waitForTimeout(600) // a quick second press is no answer

@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { asWords } from '../lib/who.js'
 import { couldnt } from '../lib/errors.js'
 import { appeared } from '../lib/strayPress.js'
 import { capCharacters } from '../lib/text.js'
 import { Button, Field, Input } from './ui'
+import { cx } from './ui/cx.js'
 
 const RELATIONSHIPS = ['friend', 'family', 'colleague', 'landlord', 'other']
 const MAX_NAME = 80
@@ -21,6 +22,14 @@ function Shield({ onPress }) {
     return () => node.removeEventListener('pointerdown', keep)
   }, [])
   return createPortal(<div ref={el} data-who-shield className="fixed inset-0 z-sticky" onClick={onPress} />, document.body)
+}
+
+// What is known of the name given.
+function KnownNote({ person, typed }) {
+  if (!person) return null
+  return typed && !same(typed, person.name)
+    ? <>This renames {person.name} in People.</>
+    : <>Already in People{asWords(person.relationship)}. Your answer goes to them.</>
 }
 
 /**
@@ -45,6 +54,7 @@ export default function WhoIsThis({ found, family = false, onAnswer, onSkip, shi
   const busy = useRef(false)
   const root = useRef(null)
   const field = useRef(null)
+  const errorId = useId()
 
   // The question itself, not its first button: the Enter that picked the category must not
   // also answer.
@@ -54,8 +64,8 @@ export default function WhoIsThis({ found, family = false, onAnswer, onSkip, shi
 
   const typed = name.trim()
   const told = met && same(typed, met.name) ? met.person : null
-  const known = told ?? existing ?? (namesake && same(typed, namesake.name) ? namesake : null)
-  const renames = known && typed && !same(typed, known.name)
+  const shown = existing ?? (namesake && same(typed, namesake.name) ? namesake : null)
+  const known = told ?? shown
   // What they are already may be none of these ("dad"). Heard of after a press, it goes last:
   // the button pressed is to be pressed again.
   const more = known?.relationship && !RELATIONSHIPS.includes(known.relationship) ? [known.relationship] : []
@@ -98,19 +108,20 @@ export default function WhoIsThis({ found, family = false, onAnswer, onSkip, shi
   return (
     <div ref={root} tabIndex={-1} role="group" aria-label="Who is this?" aria-busy={saving ? true : undefined} className="focus:outline-none">
       {shield && <Shield onPress={skip} />}
-      <Field label="Name" error={error}>
+      <Field label="Name">
         <Input
           ref={field}
           value={name}
           autoComplete="off"
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
           readOnly={Boolean(saving)}
           onChange={e => { setName(capCharacters(e.target.value, MAX_NAME)); setError(null) }}
         />
       </Field>
-      <p role="status" className="text-sm text-muted">
-        {renames
-          ? <span className="mt-1.5 block break-words">This renames {known.name} in People.</span>
-          : known && <span className="mt-1.5 block">Already in People{asWords(known.relationship)}. Your answer goes to them.</span>}
+      {/* Overtaken by what a press brought, it keeps its room, so the choices stay. */}
+      <p role="status" className={cx('break-words text-sm text-muted', shown && 'mt-1.5', told && 'invisible')}>
+        <KnownNote person={shown} typed={typed} />
       </p>
       {family
         ? <div className="mt-3">{answerButton('family', 'Add as family')}</div>
@@ -119,15 +130,22 @@ export default function WhoIsThis({ found, family = false, onAnswer, onSkip, shi
             {choices.map(relationship => answerButton(relationship, relationship[0].toUpperCase() + relationship.slice(1)))}
           </div>
         )}
-      <Button
-        size="sm"
-        variant="ghost"
-        className="-ml-3 mt-2"
-        aria-disabled={saving ? true : undefined}
-        onClick={skip}
-      >
-        Skip
-      </Button>
+      {/* What a press brought stands here, in two lines of room kept for it: a sheet grows
+          upwards, and would take the button just pressed from under the finger. */}
+      <div className="mt-2 min-h-20 pointer-coarse:min-h-[5.75rem]">
+        <p id={errorId} role="status" className={cx('break-words text-sm', error ? 'text-negative' : 'text-muted')}>
+          {error ?? <KnownNote person={told} typed={typed} />}
+        </p>
+        <Button
+          size="sm"
+          variant="ghost"
+          className={cx('-ml-3', (error || told) && 'mt-1')}
+          aria-disabled={saving ? true : undefined}
+          onClick={skip}
+        >
+          Skip
+        </Button>
+      </div>
     </div>
   )
 }
