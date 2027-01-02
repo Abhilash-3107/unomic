@@ -15,7 +15,13 @@ from finance_copilot.chat import prompt
 from finance_copilot.config import settings
 from finance_copilot.db.connection import get_migrated_db
 from finance_copilot.db.queries.app_settings import set_your_name
-from finance_copilot.db.queries.people import first_name, is_own_name, own_name_in_line
+from finance_copilot.db.queries.people import (
+    first_name,
+    is_own_name,
+    may_be_own_name,
+    own_name_in_line,
+    relationship_subcategory,
+)
 from finance_copilot.pipeline.annotate import auto_annotate, rescore_review_queue
 from finance_copilot.pipeline.pairing import pair_transfers
 
@@ -169,6 +175,34 @@ def test_which_payees_are_the_user(name, payee, own):
 ])
 def test_which_lines_without_a_payee_name_the_user(line, own):
     assert own_name_in_line(NAME, line) is own
+
+
+@pytest.mark.parametrize("name, payee, own", [
+    ("vihaan", "VIHAAN SATHE", True),
+    ("Vihaan", "VIHAAN PRAKASH SATHE", True),
+    ("Vihan", "VIHAAN SATHE", True),
+    ("Mr Vihaan", "VIHAAN SATHE", True),
+    ("Vihaan", "VIHAAN", False),
+    ("Vihaan", "MEERA VIHAAN", False),
+    ("Vihaan", "VIHAANA SATHE", False),
+    ("Vihaan", "VIHAAN STORES", False),
+    ("Vihaan", "VIHAAN 9000000001", False),
+    ("Ravi", "RAVI TRADERS", False),
+    ("Jo", "JO MARCHETTI", False),
+    (NAME, "VIHAAN DESHMUKH", False),  # the surname is known, and is another
+    ("", "VIHAAN SATHE", False),
+])
+def test_a_first_name_alone_is_enough_to_ask(name, payee, own):
+    assert may_be_own_name(name, payee) is own
+    assert is_own_name(name, payee) is (own and len(name.split()) > 2)
+
+
+@pytest.mark.parametrize("relationship, family", [
+    ("sister", True), ("Mom", True), (" my mum ", True), ("elder sister", True), ("mother-in-law", True),
+    ("step-brother", True), ("cousin", True), ("family", True), ("friend", False), ("flatmate", False),
+    ("business partner", False), ("friend's brother", False), ("in law", False), ("", False), (None, False)])
+def test_which_relationships_are_family(relationship, family):
+    assert relationship_subcategory(relationship) == ("Family" if family else "Peer Transfer")
 
 
 def test_a_name_that_begins_like_a_way_of_paying_is_still_a_name():
@@ -335,6 +369,15 @@ def test_a_bank_transfer_to_oneself_is_a_guess_that_waits(app):
     assert {t: _row(conn, t)["category"] for t in ("me", "pay", "shop")} == {
         "me": "Self Transfers", "pay": "Income", "shop": "Transfers"}
     assert set(_queue(client)) == {"me"} and _went_out(client) == 1800.0
+
+
+def test_a_first_name_alone_suggests_and_hides_no_money(app):
+    client, conn = app
+    _pay(conn, "me", "VIHAAN SATHE")
+    _pay(conn, "namesake", "VIHAAN DESHMUKH")
+    conn.commit()
+    assert client.put("/api/config/you", json={"name": "vihaan"}).json()["updated"] == 2
+    assert set(_queue(client)) == {"me", "namesake"} and _went_out(client) == 1800.0
 
 
 def test_saving_the_name_looks_once_at_what_waits(app):

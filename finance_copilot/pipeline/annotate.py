@@ -49,11 +49,11 @@ from finance_copilot.db.queries.months import (
 )
 from finance_copilot.db.queries.people import (
     SELF_RELATIONSHIP,
-    is_own_name,
     is_self_relationship,
     match_entries,
     match_tokens,
     matched_transaction_ids,
+    may_be_own_name,
     own_name_in_line,
     person_token_matches,
     relationship_category,
@@ -286,7 +286,7 @@ def _says_more_than_the_channel(rule: AnnotationCreate | None) -> bool:
 
 def _names_the_user(own_name: str, txn: TxnRow) -> bool:
     if txn["counterparty_key"]:
-        return is_own_name(own_name, txn["counterparty_key"])
+        return may_be_own_name(own_name, txn["counterparty_key"])
     return own_name_in_line(own_name, txn["raw_description"])
 
 

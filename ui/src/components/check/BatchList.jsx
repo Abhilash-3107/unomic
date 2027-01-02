@@ -26,6 +26,14 @@ function RowCategory({ category, subcategory, saved }) {
   )
 }
 
+// "4 Nov", or from the first to the last of several: "4 to 22 Nov", "28 Oct to 4 Nov".
+function daysOf(items) {
+  const dates = items.map(item => item.txn_date).sort()
+  const [from, to] = [dayjs(dates[0]), dayjs(dates.at(-1))]
+  if (from.isSame(to, 'day')) return to.format('D MMM')
+  return `${from.format(from.isSame(to, 'month') ? 'D' : 'D MMM')} to ${to.format('D MMM')}`
+}
+
 // One payee: who, how much and why, the guess, and the answer. Laid out by the width of the
 // list and not of the window, which the menu and Ask Solon share. Where there is room the guess
 // has what the name can spare; on a phone the name has the width, and the guess stands with the answer under it (above it
@@ -44,8 +52,8 @@ function Row({ group, saved, busy, disabled, locked, choosing, onAgree, onChoose
         <p className="text-ink [overflow-wrap:anywhere]">{group.name}</p>
         <p className="text-sm text-muted @min-[34rem]:whitespace-nowrap">
           {group.items.length > 1
-            ? <>{count(group.items.length, 'transaction')}, <Amount value={group.total} debitCredit={first.debit_credit === 'credit' ? 'credit' : undefined} /></>
-            : <><Amount value={group.total} debitCredit={first.debit_credit === 'credit' ? 'credit' : undefined} />, {dayjs(first.txn_date).format('D MMM')}</>}
+            && <>{count(group.items.length, 'transaction')}, </>}
+          <Amount value={group.total} debitCredit={first.debit_credit === 'credit' ? 'credit' : undefined} />, <span className="whitespace-nowrap">{daysOf(group.items)}</span>
         </p>
         {group.printed && <p className="text-sm text-muted [overflow-wrap:anywhere]">{group.printed} on your statement</p>}
         {/* The reason is read whole, on its own line. */}

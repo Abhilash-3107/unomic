@@ -23,7 +23,7 @@ Your transactions, balances and categories stay as they are, and so does the AI 
 - "Change" in Check opens a small box at the row: pick a category and it is saved, in two clicks.
 - A category can be changed the same way in the Transactions list.
 - After Peer Transfer, or a yes to such a guess, Unomic asks who it is.
-  One press adds the person to People and categorises the guesses on that payee's other transactions, and one Undo takes it all back.
+  One press, or your own word such as "sister", adds the person to People and categorises the guesses on that payee's other transactions, and one Undo takes it all back.
   The answer counts for exactly that payee, which can be taken off the person again in People.
 - A person in People can be matched by a name of several words, and adding one categorises what is already there.
 - The transaction panel starts with payee, amount and category, and keeps the rest under More.

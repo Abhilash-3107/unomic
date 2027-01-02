@@ -21,6 +21,7 @@ from finance_copilot.parsers.line import (
     says_something,
     without_title,
 )
+from finance_copilot.parsers.payee import BUSINESS, classify_payee
 
 # Relationships that mean "family" - payments to these people are labelled
 # Transfers › Family rather than the generic Transfers › Peer Transfer. Kept as a
@@ -31,8 +32,16 @@ _FAMILY_RELATIONSHIPS = frozenset(
     {
         "dad", "mom", "father", "mother", "parent", "sister", "brother",
         "sibling", "wife", "husband", "spouse", "son", "daughter", "family",
+        # Typed in the person's own words.
+        "mum", "mummy", "mommy", "mama", "maa", "ma", "amma", "papa", "daddy", "baba", "appa", "parents", "sis", "didi",
+        "bro", "bhai", "bhaiya", "partner", "child", "kid", "aunt", "aunty", "auntie", "uncle", "cousin", "niece",
+        "nephew", "grandma", "grandpa", "grandmother", "grandfather", "grandson", "granddaughter", "nani", "nana",
+        "dadi", "dada", "chacha", "chachi", "mausi", "bua", "relative", "fiance", "fiancee",
     }
 )
+# What may stand before one of them: "elder sister", "my mom", "step-brother". Any other word
+# makes it someone else ("business partner", "friend's brother").
+_FAMILY_KIND = frozenset({"my", "elder", "older", "eldest", "younger", "youngest", "big", "little", "step", "half", "twin", "great"})
 
 # The user's own other accounts: money moved to them is a Self Transfer, which
 # insights exclude from spending. Only a fact the user states can make a payee
@@ -49,9 +58,11 @@ def is_self_relationship(relationship: str | None) -> bool:
 
 def relationship_subcategory(relationship: str | None) -> str:
     """Map a person's relationship to the Transfers subcategory for their payments."""
-    if relationship and relationship.strip().lower() in _FAMILY_RELATIONSHIPS:
-        return "Family"
-    return "Peer Transfer"
+    words = re.findall("[a-z]+", (relationship or "").lower())
+    if words[-2:] == ["in", "law"]:
+        words = words[:-2]
+    family = bool(words) and words[-1] in _FAMILY_RELATIONSHIPS and _FAMILY_KIND.issuperset(words[:-1])
+    return "Family" if family else "Peer Transfer"
 
 
 def relationship_category(relationship: str | None) -> tuple[str, str]:
@@ -419,12 +430,23 @@ def is_own_name(name: str | None, payee: str | None) -> bool:
     return len(pair) == len(printed) or (complete and 0 in pair and len(printed) - 1 in pair)
 
 
+def may_be_own_name(name: str | None, payee: str | None) -> bool:
+    """is_own_name, and for someone who gave only their first name, a person whose name
+    begins with it. That fits a namesake too, so nothing but a question may hang on it."""
+    own = _name_words(name)
+    if len(own) != 1:
+        return is_own_name(name, payee)
+    printed = _name_words(payee)
+    return (len(own[0]) >= 4 and 2 <= len(printed) <= 4 and _nearly(own[0], printed[0])
+            and all(word.isalpha() for word in printed) and classify_payee(payee) != BUSINESS)
+
+
 def own_name_in_line(name: str | None, raw_description: str | None) -> bool:
-    """is_own_name for a line with no payee key, which may name more than one party."""
+    """may_be_own_name for a line with no payee key, which may name more than one party."""
     def is_user(words: list[str]) -> bool:
         # "TO", "TRANSFER" and the like in front are no part of it, unless it begins so.
         while words:
-            if is_own_name(name, " ".join(words)):
+            if may_be_own_name(name, " ".join(words)):
                 return True
             words = words[1:] if is_way_of_paying(words[0]) else []
         return False

@@ -92,7 +92,7 @@ describe('Check with more than five waiting', () => {
   it('groups by payee, with the number, the total and the reason', async () => {
     await renderCheck()
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('6 transactions to check')
-    expect(row('BAKERY')).toHaveTextContent('2 transactions, ₹140.00')
+    expect(row('BAKERY')).toHaveTextContent('2 transactions, ₹140.00, 3 Oct')
     expect(within(row('BAKERY')).getByText('Matches one of the built-in payee patterns.')).toBeInTheDocument()
     expect(row('BAKERY')).toHaveTextContent('Food?')
     expect(screen.queryByRole('group', { name: /Payment to/ })).not.toBeInTheDocument()
@@ -709,7 +709,7 @@ describe('Who is this?', () => {
     await renderCheck()
     const option = await within(await openBox('MOREAU')).findByRole('option', { name: 'Transfers > Family' })
     await act(async () => { fireEvent.click(option) })
-    expect(within(screen.getByRole('dialog')).getAllByRole('button').map(b => b.textContent)).toEqual(['Add as family', 'Skip'])
+    expect(within(screen.getByRole('dialog')).getAllByRole('button').map(b => b.textContent)).toEqual(['Add as family', 'Save', 'Skip'])
   })
 
   it('stays while it saves, whatever asks it to close, and says why when it was not saved', async () => {

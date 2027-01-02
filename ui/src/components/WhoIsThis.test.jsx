@@ -90,7 +90,7 @@ describe('the question', () => {
   it('has the name filled in, and answers with one press', async () => {
     const { onAnswer } = show(NEW)
     expect(screen.getByLabelText('Name')).toHaveValue('Tarini Kulkarni')
-    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Friend', 'Family', 'Colleague', 'Landlord', 'Other', 'Skip'])
+    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Friend', 'Family', 'Colleague', 'Landlord', 'Save', 'Skip'])
     await press('Friend')
     expect(onAnswer).toHaveBeenCalledWith({ name: 'Tarini Kulkarni', relationship: 'friend', known_id: null })
   })
@@ -131,15 +131,37 @@ describe('the question', () => {
 
   it('has one answer after Family', async () => {
     const { onAnswer } = show(NEW, { family: true })
-    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Add as family', 'Skip'])
+    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Add as family', 'Save', 'Skip'])
     await press('Add as family')
     expect(onAnswer).toHaveBeenCalledWith({ name: 'Tarini Kulkarni', relationship: 'family', known_id: null })
   })
 
-  it('offers what they are already, when it is none of the five', () => {
+  it('takes what they are as typed, with Enter or Save', async () => {
+    const { onAnswer } = show(NEW)
+    const typed = screen.getByLabelText('Or type it')
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true')
+    await press('Save')
+    fireEvent.change(typed, { target: { value: '  ' } })
+    await act(async () => { fireEvent.submit(typed.form) })
+    expect(onAnswer).not.toHaveBeenCalled()
+    fireEvent.change(typed, { target: { value: ' Sister ' } })
+    await act(async () => { fireEvent.submit(typed.form) })
+    expect(onAnswer).toHaveBeenCalledWith({ name: 'Tarini Kulkarni', relationship: 'sister', known_id: null })
+  })
+
+  it('can say who in the family it is', async () => {
+    const { onAnswer } = show(NEW, { family: true })
+    fireEvent.change(screen.getByLabelText('Who exactly?'), { target: { value: 'Mom' } })
+    await press('Save')
+    expect(onAnswer).toHaveBeenCalledWith({ name: 'Tarini Kulkarni', relationship: 'mom', known_id: null })
+  })
+
+  it('offers what they are already, when it is none of the four', () => {
     show({ ...NEW, namesake: { ...friend, relationship: 'dad' } })
     expect(screen.getByText('Already in People as your dad. Your answer goes to them.')).toBeInTheDocument()
-    expect(screen.getAllByRole('button')[0]).toHaveTextContent('Dad')
+    expect(screen.getByLabelText('Or type it')).toHaveValue('Dad')
+    fireEvent.change(screen.getByLabelText('Or type it'), { target: { value: '' } })
+    expect(screen.getByLabelText('Or type it')).toHaveValue('')
   })
 
   it('answers for someone it did not show only once it has said who that is', async () => {
@@ -155,12 +177,14 @@ describe('the question', () => {
     const under = screen.getByText(/Already in People/)
     expect(screen.getByRole('button', { name: 'Friend' }).compareDocumentPosition(under)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     expect(screen.getByRole('button', { name: 'Skip' }).compareDocumentPosition(under)).toBe(Node.DOCUMENT_POSITION_PRECEDING)
-    // The buttons pressed from stay in their order, with what she is already after them.
-    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Friend', 'Family', 'Colleague', 'Landlord', 'Other', 'Sister', 'Skip'])
+    // The buttons stay as they are, and what she is already stands in the field.
+    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Friend', 'Family', 'Colleague', 'Landlord', 'Save', 'Skip'])
+    expect(screen.getByLabelText('Or type it')).toHaveValue('Sister')
     fireEvent.change(field, { target: { value: 'asha r' } })
     expect(screen.queryByText(/Already in People/)).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Or type it')).toHaveValue('')
     fireEvent.change(field, { target: { value: 'asha' } })
-    await press('Sister')
+    await press('Save')
     expect(onAnswer).toHaveBeenLastCalledWith({ name: 'asha', relationship: 'sister', known_id: 'p9' })
     expect(mockApi.get).not.toHaveBeenCalled()
   })

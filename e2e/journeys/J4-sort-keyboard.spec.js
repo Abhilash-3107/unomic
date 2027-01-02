@@ -1335,6 +1335,16 @@ test.describe('J4 Who is this?', () => {
     expect([person.upi, person.stats.matched]).toEqual([null, theirs.size])
   })
 
+  test('what they are can be typed, and a sister is family', async ({ page, app }) => {
+    const [first] = await strangerIn(app)
+    await open(page, `/transactions?month=${first.txn_date.slice(0, 7)}`)
+    await page.locator(`[data-category-of="${first.id}"]`).click()
+    await choices(page).getByRole('option', { name: 'Transfers > Peer Transfer', exact: true }).last().click()
+    await question(page).getByLabel('Or type it').fill('Sister')
+    await page.keyboard.press('Enter')
+    await expect(page.getByText(/is in People as your sister\. \d+ transactions? (is|are) now Family\./)).toBeVisible()
+  })
+
   test('someone else in People is changed only once the question has said so, and a payee can be taken off again', async ({ page, app, tolerate }) => {
     await tolerate(/\/api\/people\/who/, 409)
     const [first] = await strangerIn(app)
@@ -1360,7 +1370,8 @@ test.describe('J4 Who is this?', () => {
     const asha = async () => (await app.api.get('/people')).find((p) => p.name === 'Asha')
     expect(await asha()).toMatchObject({ relationship: 'sister', payees: [] })
     await page.waitForTimeout(600) // a quick second press is no answer
-    await question(page).getByRole('button', { name: 'Sister' }).click()
+    await expect(question(page).getByLabel('Or type it')).toHaveValue('Sister')
+    await question(page).getByRole('button', { name: 'Save' }).click()
     await expect(page.getByText(/^Asha is in People as your sister\./)).toBeVisible()
     const [payee] = (await asha()).payees
 

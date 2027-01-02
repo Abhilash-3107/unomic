@@ -7,8 +7,10 @@ import { capCharacters } from '../lib/text.js'
 import { Button, Field, Input } from './ui'
 import { cx } from './ui/cx.js'
 
-const RELATIONSHIPS = ['friend', 'family', 'colleague', 'landlord', 'other']
+const RELATIONSHIPS = ['friend', 'family', 'colleague', 'landlord']
 const MAX_NAME = 80
+const MAX_RELATIONSHIP = 40
+const capital = word => word[0].toUpperCase() + word.slice(1)
 const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
 // Over the page, under the box: a press beside the question only leaves it, as it would in a
@@ -34,7 +36,8 @@ function KnownNote({ person, typed }) {
 
 /**
  * "Who is this?", for a payee just put under transfers to people. One press on what they are
- * answers, one press skips. After Family they have said what this is, so there is one button.
+ * answers, or they type it ("sister"), and one press skips. After Family they have said what
+ * this is, so there is one button, and the field for who exactly.
  * Its title is the box's or the dialog's it stands in.
  *
  * - found: what findWho (lib/who.js) gave.
@@ -48,6 +51,7 @@ function KnownNote({ person, typed }) {
 export default function WhoIsThis({ found, family = false, onAnswer, onSkip, shield = false }) {
   const { existing, namesake } = found
   const [name, setName] = useState(existing?.name ?? found.name)
+  const [other, setOther] = useState(null) // what they are, typed; null until then
   const [saving, setSaving] = useState(null)
   const [error, setError] = useState(null)
   const [met, setMet] = useState(null) // { person, name }: who the server said that name is
@@ -66,10 +70,10 @@ export default function WhoIsThis({ found, family = false, onAnswer, onSkip, shi
   const told = met && same(typed, met.name) ? met.person : null
   const shown = existing ?? (namesake && same(typed, namesake.name) ? namesake : null)
   const known = told ?? shown
-  // What they are already may be none of these ("dad"). Heard of after a press, it goes last:
-  // the button pressed is to be pressed again.
-  const more = known?.relationship && !RELATIONSHIPS.includes(known.relationship) ? [known.relationship] : []
-  const choices = told ? [...RELATIONSHIPS, ...more] : [...more, ...RELATIONSHIPS]
+  // What they are already may be none of the buttons ("dad"): then it stands in the field.
+  const already = known?.relationship && !RELATIONSHIPS.includes(known.relationship) ? capital(known.relationship) : ''
+  const word = other ?? already
+  const typedOther = word.trim().toLowerCase()
 
   async function answer(relationship) {
     if (busy.current) return
@@ -127,9 +131,25 @@ export default function WhoIsThis({ found, family = false, onAnswer, onSkip, shi
         ? <div className="mt-3">{answerButton('family', 'Add as family')}</div>
         : (
           <div role="group" aria-label="What they are to you" className="mt-3 flex flex-wrap gap-2">
-            {choices.map(relationship => answerButton(relationship, relationship[0].toUpperCase() + relationship.slice(1)))}
+            {RELATIONSHIPS.map(relationship => answerButton(relationship, capital(relationship)))}
           </div>
         )}
+      <form
+        className="mt-4 flex items-end gap-2"
+        onSubmit={event => { event.preventDefault(); if (typedOther) answer(typedOther) }}
+      >
+        <Field label={family ? 'Who exactly?' : 'Or type it'} className="min-w-0 flex-1">
+          <Input
+            value={word}
+            placeholder={family ? 'Sister, mom, cousin' : 'Sister, mom, flatmate'}
+            autoComplete="off"
+            autoCapitalize="none"
+            readOnly={Boolean(saving)}
+            onChange={e => { setOther(capCharacters(e.target.value, MAX_RELATIONSHIP)); setError(null) }}
+          />
+        </Field>
+        <Button type="submit" loading={Boolean(saving) && saving === typedOther} aria-disabled={saving || !typedOther ? true : undefined}>Save</Button>
+      </form>
       {/* What a press brought stands here, in two lines of room kept for it: a sheet grows
           upwards, and would take the button just pressed from under the finger. */}
       <div className="mt-2 min-h-20 pointer-coarse:min-h-[5.75rem]">

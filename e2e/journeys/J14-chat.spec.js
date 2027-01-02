@@ -271,14 +271,18 @@ test.describe('J14 Ask Solon', () => {
     app.stub.chat.hosted = true
     await app.loadDemo()
     await newChat(page)
-    const looked = page.waitForResponse(/status\?look=true$/)
+    const looks = { asked: 0, heard: 0, last: Infinity }
+    const isLook = request => request.url().endsWith('status?look=true')
+    page.on('request', request => { if (isLook(request)) looks.asked += 1 })
+    page.on('requestfinished', request => { if (isLook(request)) { looks.heard += 1; looks.last = Date.now() } })
     await say(page, 'one')
     const consent = page.getByRole('region', { name: 'Before your first question' })
     await expect(consent.getByRole('textbox')).toHaveValue('one')
 
-    // The card asks where the model runs as it opens. Once it has heard, nothing tells it of
-    // the change made in another window. Nothing is ever sent to this address.
-    await (await looked).finished()
+    // The card asks where the model runs as it opens, and again when that is news. Once it has
+    // heard all of it, nothing tells it of the change made in another window; before, it would
+    // show the new model and the yes would be for that. Nothing is ever sent to this address.
+    await expect.poll(() => looks.asked > 0 && looks.asked === looks.heard && Date.now() - looks.last > 500).toBe(true)
     await app.api.put('/config/llm', { llm_provider: 'openai', llm_base_url: 'https://other.invalid/v1', llm_model: 'another-model' })
     await answer(page, consent.getByRole('button', { name: 'Agree and continue' }))
     await expect(consent).toContainText('Solon will use another-model')
