@@ -239,3 +239,39 @@ def test_the_first_choice_is_heard_of_at_once(monkeypatch):
     assert status(there)["can_answer"] is True
     assert there.post("/api/data/delete-all").status_code == 200
     assert status(there)["state"] == "no_model"
+
+
+def test_while_the_chosen_model_downloads_solon_says_so(client, monkeypatch, tmp_path):
+    from finance_copilot import local_llm
+
+    file = tmp_path / "model.gguf"
+    monkeypatch.setattr(local_llm, "extra_installed", lambda: True)
+    monkeypatch.setattr(local_llm, "model_path", lambda key=None: file)
+    monkeypatch.setattr(settings, "llm_provider", "local")
+
+    def job(status):
+        with get_connection() as conn:
+            conn.execute("INSERT INTO annotation_jobs (id, kind, status) VALUES ('d1', 'model_download', ?) "
+                         "ON CONFLICT (id) DO UPDATE SET status = excluded.status", (status,))
+
+    none = ("no_model", False, "No AI model is connected, so Solon can't answer yet.")
+    coming = ("downloading", False, "Your AI model is still downloading. Solon can answer once it is done.")
+
+    def now():
+        return tuple(status(client)[key] for key in ("state", "can_answer", "reason"))
+
+    assert now() == none
+    for under_way in ("queued", "running"):
+        job(under_way)
+        assert now() == coming
+    conversation = client.post("/api/chat/conversations", json={"mode": "ask"}).json()["id"]
+    refused = client.post(f"/api/chat/conversations/{conversation}/messages", json={"text": "hi"})
+    assert (refused.status_code, refused.json()["detail"]) == (409, coming[2])
+    job("failed")
+    assert now() == none
+    job("running")
+    monkeypatch.setattr(settings, "llm_provider", "none")  # it downloads, and is not the one chosen
+    assert now() == none
+    monkeypatch.setattr(settings, "llm_provider", "local")
+    file.write_bytes(b"x")
+    assert status(client)["can_answer"] is True
