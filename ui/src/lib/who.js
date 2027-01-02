@@ -45,13 +45,13 @@ export async function findWho(transactionId, label) {
   return askedBefore().includes(numberOf(found.payee)) ? null : found
 }
 
-/** Save the answer: who it is, and the category that fits them, as one change. */
-export const nameWho = (transactionIds, { name, relationship }) =>
-  api.post('/people/who', { transaction_ids: transactionIds, name, relationship })
+/** Save the answer: who it is, and the category that fits them, as one change. Refused, with
+ * them as `body.person`, when that is someone in People other than `known_id`. */
+export const nameWho = (transactionIds, { name, relationship, known_id }) =>
+  api.post('/people/who', { transaction_ids: transactionIds, name, relationship, known_id })
 
-/** What the person filter of Transactions takes: their id when they are known by payees, else
- * the match typed in People; null when nothing finds them. */
-export const personToken = person => (person.payees?.length ? person.id : person.upi || null)
+/** What the person filter of Transactions takes: their id, or null when nothing finds them. */
+export const personToken = person => (person.payees?.length || person.upi ? person.id : null)
 
 /** "as a friend", "as your landlord"; nothing for no one in particular. */
 export function asWords(relationship) {

@@ -30,8 +30,9 @@ function Shield({ onPress }) {
  *
  * - found: what findWho (lib/who.js) gave.
  * - family: the category they chose is Family.
- * - onAnswer({ name, relationship }): saves it and returns a promise. Rejected, the question
- *   says why and stays.
+ * - onAnswer({ name, relationship, known_id }): saves it and returns a promise; `known_id` is the
+ *   person the question says it goes to. Rejected, the question says why and stays: when the
+ *   name is someone's it did not say, it says so now, and the next press is for them.
  * - onSkip: also for a press beside it, with `shield`.
  * - shield: it stands in a box that is no dialog.
  */
@@ -40,6 +41,7 @@ export default function WhoIsThis({ found, family = false, onAnswer, onSkip, shi
   const [name, setName] = useState(existing?.name ?? found.name)
   const [saving, setSaving] = useState(null)
   const [error, setError] = useState(null)
+  const [met, setMet] = useState(null) // { person, name }: who the server said that name is
   const busy = useRef(false)
   const root = useRef(null)
   const field = useRef(null)
@@ -51,11 +53,13 @@ export default function WhoIsThis({ found, family = false, onAnswer, onSkip, shi
   useEffect(() => { appeared(); return appeared }, [])
 
   const typed = name.trim()
-  const known = existing ?? (namesake && same(typed, namesake.name) ? namesake : null)
-  const renames = existing && typed && !same(typed, existing.name)
-  // What they are already may be none of these ("dad").
-  const choices = known?.relationship && !RELATIONSHIPS.includes(known.relationship)
-    ? [known.relationship, ...RELATIONSHIPS] : RELATIONSHIPS
+  const told = met && same(typed, met.name) ? met.person : null
+  const known = told ?? existing ?? (namesake && same(typed, namesake.name) ? namesake : null)
+  const renames = known && typed && !same(typed, known.name)
+  // What they are already may be none of these ("dad"). Heard of after a press, it goes last:
+  // the button pressed is to be pressed again.
+  const more = known?.relationship && !RELATIONSHIPS.includes(known.relationship) ? [known.relationship] : []
+  const choices = told ? [...RELATIONSHIPS, ...more] : [...more, ...RELATIONSHIPS]
 
   async function answer(relationship) {
     if (busy.current) return
@@ -68,9 +72,12 @@ export default function WhoIsThis({ found, family = false, onAnswer, onSkip, shi
     setSaving(relationship)
     setError(null)
     try {
-      await onAnswer({ name: typed, relationship })
+      await onAnswer({ name: typed, relationship, known_id: known?.id ?? null })
     } catch (e) {
-      setError(couldnt('save that', e))
+      if (e.body?.person) {
+        setMet({ person: e.body.person, name: typed })
+        appeared() // a quick second press is no answer to what has just been said
+      } else setError(couldnt('save that', e))
       busy.current = false
       setSaving(null)
     }
@@ -102,7 +109,7 @@ export default function WhoIsThis({ found, family = false, onAnswer, onSkip, shi
       </Field>
       <p role="status" className="text-sm text-muted">
         {renames
-          ? <span className="mt-1.5 block break-words">This renames {existing.name} in People.</span>
+          ? <span className="mt-1.5 block break-words">This renames {known.name} in People.</span>
           : known && <span className="mt-1.5 block">Already in People{asWords(known.relationship)}. Your answer goes to them.</span>}
       </p>
       {family

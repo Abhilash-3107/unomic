@@ -70,14 +70,89 @@ def says_something(words: list[str]) -> bool:
     return names_someone([w for w in words if not is_branch_code(w)])
 
 
+# Printed before a name, and no part of it. "Sri" is a first name too, so it is one only
+# when a whole name follows.
+_TITLES = frozenset({"mr", "mrs", "ms", "miss", "dr", "shri", "smt"})
+_TITLE_OR_NAME = "sri"
+
+
+def without_title(words: list[str]) -> list[str]:
+    while words:
+        first = words[0].strip(".").casefold()
+        if first not in _TITLES and not (first == _TITLE_OR_NAME and len(words) > 2):
+            break
+        words = words[1:]
+    return words
+
+
+# A bank's own codes for a kind of transfer.
+_CODES = frozenset("""
+    BIL CMS EBANK FT FUND FUNDS IBFT IFN IFT INB INF INFT INET MB MMT MOB NB NETBANK TPFT TPT UTR VPS
+""".split())
+# Words people write as a note, and hardly in a name. Taken for a name, a note would make one
+# person of everyone it is written to; a name taken for a note is only not asked about.
+_NOTES = frozenset("""
+    ADVANCE AGAINST AND ANNUAL APARTMENT BALANCE BDAY BIKE BIRTHDAY BOOK BOOKING BOOKS BUILDING CAR CHARGES CLASS
+    CLEANING COURSE DINNER DONATION DRIVER DUE DUES ELECTRICITY EMI EXPENSE EXPENSES FAMILY FEE FEES FINAL FIRST FLAT
+    FOOD FOR FRIEND FULL FURNITURE GARDEN GAS GIFT GOODS GROCERIES GROCERY GST HAPPY HELP HOME HOSPITAL HOUSE
+    INSTALLMENT INSTALMENT INTEREST INTERNET INVESTMENT INVOICE JOB LAND LAST LOAN LUNCH MAID MAINTENANCE MARRIAGE
+    MATERIAL MEDICAL MEDICINE MILK MONTH MONTHLY MONTHS MY NEW NEXT OFFICE PAINTING PARTY PENDING PERSONAL PLOT
+    PROPERTY RECHARGE REFUND REIMBURSEMENT RENT REPAIR RETURN ROOM SALARY SCHOOL SECOND SECURITY SERVICE SERVICES
+    SETTLEMENT SHARE SHOP SHOPPING SOCIETY SPLIT STOCK TAX THANK THANKS THIS TICKET TICKETS TOWARDS TRAVEL TRIP TUITION
+    WATER WEDDING WEEK WIFI WITH WORK YEAR YOUR
+""".split())
+_MONTH_WORD = re.compile(_MONTH, re.IGNORECASE)
+_MASK = re.compile(r"[X*.]+", re.IGNORECASE)
+
+
+def _is_the_banks(word: str) -> bool:
+    word = word.upper().strip(".")
+    return is_way_of_paying(word) or word in _CODES or word.endswith("BANK") or not without_banks([word])
+
+
+def _is_a_note(word: str) -> bool:
+    return word.upper().strip(".") in _NOTES or _MONTH_WORD.fullmatch(word) is not None
+
+
+def _somebody(words: list[str]) -> str | None:
+    """A part of a line that may be a name, without a title and the bank's own words around
+    it. None for one that is all the bank's, a reference, or has a word of a note."""
+    words = [w for w in words if not any(c.isdigit() for c in w) and not _MASK.fullmatch(w)]
+    while words and _is_the_banks(words[0]):
+        words = words[1:]
+    while words and _is_the_banks(words[-1]):
+        words = words[:-1]
+    words = without_title(words)
+    if not any(_letters(w) > 1 for w in words) or any(_is_the_banks(w) or _is_a_note(w) for w in words):
+        return None
+    return " ".join(words)
+
+
+def _letters(word: str) -> int:
+    return sum(c.isalpha() for c in word)
+
+
+def _is_full_name(name: str) -> bool:
+    return sum(_letters(w) > 1 for w in name.split()) > 1  # an initial tells nobody apart
+
+
 @lru_cache(maxsize=100_000)
-def name_in_line(raw_description: str | None) -> str | None:
-    """Who a line with no payee key is with, as printed: the first it names, without the
-    words about the way of paying around it. None when it names nobody."""
-    for words in line_parts(raw_description):
-        while is_way_of_paying(words[0]):
-            words = words[1:]
-        while is_way_of_paying(words[-1]):
-            words = words[:-1]
-        return " ".join(words)
-    return None
+def _somebodies(raw_description: str | None) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(filter(None, map(_somebody, printed_parts(raw_description)))))
+
+
+def names_in_line(raw_description: str | None) -> list[str]:
+    """The full names a line with no payee key prints, whatever else is in it."""
+    return [name for name in _somebodies(raw_description) if _is_full_name(name)]
+
+
+def payee_in_line(raw_description: str | None) -> str | None:
+    """Who a line with no payee key is with, as printed, when there is no doubt: a full name,
+    and no other words that may be the name instead. To be wrong here would make one person
+    of many payees, so when in doubt it is None."""
+    found = _somebodies(raw_description)
+    if len(found) != 1 or not _is_full_name(found[0]):
+        return None
+    [name] = found
+    # Typed by a person, in a line the bank prints in capitals: a note.
+    return None if name.islower() and any(c.isupper() for c in raw_description or "") else name

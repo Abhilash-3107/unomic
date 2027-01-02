@@ -59,9 +59,9 @@ describe('what is asked', () => {
   })
 })
 
-it('finds the transactions of a person by their id when they are known by payees', () => {
+it('finds the transactions of a person by their id, when there is something to find them by', () => {
   expect(personToken({ id: 'p1', upi: null, payees: ['kiran'] })).toBe('p1')
-  expect(personToken({ id: 'p1', upi: 'kiran', payees: [] })).toBe('kiran')
+  expect(personToken({ id: 'p1', upi: 'kiran', payees: [] })).toBe('p1')
   expect(personToken({ id: 'p1', upi: null })).toBeNull()
 })
 
@@ -92,7 +92,7 @@ describe('the question', () => {
     expect(screen.getByLabelText('Name')).toHaveValue('Tarini Kulkarni')
     expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Friend', 'Family', 'Colleague', 'Landlord', 'Other', 'Skip'])
     await press('Friend')
-    expect(onAnswer).toHaveBeenCalledWith({ name: 'Tarini Kulkarni', relationship: 'friend' })
+    expect(onAnswer).toHaveBeenCalledWith({ name: 'Tarini Kulkarni', relationship: 'friend', known_id: null })
   })
 
   it('holds the keyboard itself, so the Enter that picked cannot answer too', () => {
@@ -132,13 +132,38 @@ describe('the question', () => {
     const { onAnswer } = show(NEW, { family: true })
     expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Add as family', 'Skip'])
     await press('Add as family')
-    expect(onAnswer).toHaveBeenCalledWith({ name: 'Tarini Kulkarni', relationship: 'family' })
+    expect(onAnswer).toHaveBeenCalledWith({ name: 'Tarini Kulkarni', relationship: 'family', known_id: null })
   })
 
   it('offers what they are already, when it is none of the five', () => {
     show({ ...NEW, namesake: { ...friend, relationship: 'dad' } })
     expect(screen.getByText('Already in People as your dad. Your answer goes to them.')).toBeInTheDocument()
     expect(screen.getAllByRole('button')[0]).toHaveTextContent('Dad')
+  })
+
+  it('answers for someone it did not show only once it has said who that is', async () => {
+    const asha = { id: 'p9', name: 'Asha', relationship: 'sister' }
+    const refusal = Object.assign(new Error('Asha is already in People as your sister.'), { status: 409, body: { person: asha } })
+    const { onAnswer } = show(NEW, { onAnswer: vi.fn().mockRejectedValueOnce(refusal).mockResolvedValue() })
+    const field = screen.getByLabelText('Name')
+    fireEvent.change(field, { target: { value: 'asha' } })
+    await press('Friend')
+    expect(screen.getByText('Already in People as your sister. Your answer goes to them.')).toBeInTheDocument()
+    expect(field).not.toHaveAccessibleDescription(/Couldn't/)
+    // The buttons pressed from stay in their order, with what she is already after them.
+    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Friend', 'Family', 'Colleague', 'Landlord', 'Other', 'Sister', 'Skip'])
+    fireEvent.change(field, { target: { value: 'asha r' } })
+    expect(screen.queryByText(/Already in People/)).not.toBeInTheDocument()
+    fireEvent.change(field, { target: { value: 'asha' } })
+    await press('Sister')
+    expect(onAnswer).toHaveBeenLastCalledWith({ name: 'asha', relationship: 'sister', known_id: 'p9' })
+    expect(mockApi.get).not.toHaveBeenCalled()
+  })
+
+  it('names the person on the screen with the answer', async () => {
+    const { onAnswer } = show({ ...NEW, existing: { ...friend, relationship: null } })
+    await press('Friend')
+    expect(onAnswer).toHaveBeenCalledWith({ name: 'Tarini Kulkarni', relationship: 'friend', known_id: 'p1' })
   })
 
   it('asks for a name where the line has none', async () => {

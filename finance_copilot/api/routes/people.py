@@ -62,13 +62,16 @@ class Who(BaseModel):
     transaction_ids: list[str] = Field(min_length=1)
     name: str
     relationship: str | None = None
+    known_id: str | None = None
 
 
 @router.post("/who")
 def who(body: Who, background_tasks: BackgroundTasks, conn: sqlite3.Connection = Depends(get_db)):
     """The answer to "Who is this?": the person, the payee they are known by and the category
     that fits, as one change. `label` is that category, `moved` the transactions that have it
-    by this answer, and `stayed` those answered for that kept another, each with what it has."""
+    by this answer, and `stayed` those answered for that kept another, each with what it has.
+    When that is someone in People and not `known_id`, whom the question showed, nothing is
+    saved: 409, with them as `person`, so that the question can say so first."""
     with after_response(background_tasks.add_task):
         out, change_id = apply_now(conn, "name_payee", body.model_dump())
     person = still_there(get_person(conn, out.person_id), "Person")
@@ -80,10 +83,11 @@ def who(body: Who, background_tasks: BackgroundTasks, conn: sqlite3.Connection =
 
 class PersonUpdate(BaseModel):
     """Every field is optional; one that is left out stays as it is. An explicit
-    null clears the match or the relationship."""
+    null clears the match or the relationship. `remove_payee` is one of their `payees`."""
     name: str | None = None
     upi: str | None = None
     relationship: str | None = None
+    remove_payee: str | None = None
 
 
 @router.patch("/{person_id}")

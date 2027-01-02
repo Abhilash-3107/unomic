@@ -15,9 +15,11 @@ from finance_copilot.parsers.line import (
     is_way_of_paying,
     line_parts,
     may_be_someone,
-    name_in_line,
+    names_in_line,
+    payee_in_line,
     printed_parts,
     says_something,
+    without_title,
 )
 
 # Relationships that mean "family" - payments to these people are labelled
@@ -111,18 +113,23 @@ _LINE = "line:"  # a payee with no key, known by the name its line prints
 
 def payee_token(txn: sqlite3.Row | dict) -> str | None:
     """The exact match for a transaction's payee, and for no other: its key, or its UPI
-    address when the key is one word, which is many people's name. None when nothing in the
-    line says who it is with."""
+    address when the key is one word, which is many people's name. With no key, the full name
+    its line prints, and None when that is in any doubt (line.payee_in_line)."""
     key, vpa = (txn["counterparty_key"] or "").lower(), txn_vpa(txn["upi_meta"])
     if key:
         return _EXACT + (vpa if vpa and ("@" in key or len(without_title(key.split())) < 2) else key)
-    name = name_in_line(txn["raw_description"])
+    name = payee_in_line(txn["raw_description"])
     return f"{_EXACT}{_LINE}{name.lower()}" if name else None
 
 
 def payees_shown(person: dict) -> list[str]:
-    """The exact payees a person is known by, as read on a screen."""
-    return [p.removeprefix(_EXACT).removeprefix(_LINE) for p in parse_string_list(person["payees"])]
+    """The exact payees a person is known by, as read on a screen. One that some lines print
+    with a key and some without reads the same, and is there once."""
+    return list(dict.fromkeys(map(_as_shown, parse_string_list(person["payees"]))))
+
+
+def _as_shown(token: str) -> str:
+    return token.removeprefix(_EXACT).removeprefix(_LINE)
 
 
 def match_tokens(person: dict | None) -> list[str]:
@@ -152,6 +159,21 @@ def give_payee(conn: sqlite3.Connection, person_id: str, token: str) -> None:
         now = [p for p in had if p != token] + ([token] if person["id"] == person_id else [])
         if now != had:
             _set_payees(conn, person["id"], now)
+
+
+def remove_payee(conn: sqlite3.Connection, person: dict, shown: str) -> None:
+    """Take a payee off a person, by what payees_shown calls it."""
+    had = parse_string_list(person["payees"])
+    now = [p for p in had if _as_shown(p) != shown.strip().lower()]
+    if now != had:
+        _set_payees(conn, person["id"], now)
+
+
+def unclaimed(conn: sqlite3.Connection, payees: str | None) -> str | None:
+    """Stored payees without those someone has by now."""
+    taken = {p for person in list_people(conn) for p in parse_string_list(person["payees"])}
+    left = [p for p in parse_string_list(payees) if p not in taken]
+    return dump_string_list(left) if left else None
 
 
 def move_person_payee(conn: sqlite3.Connection, old_key: str, new_key: str) -> None:
@@ -234,10 +256,7 @@ def person_token_matches(
       have no counterparty_key.
     """
     if token.startswith(_EXACT):
-        payee = token.removeprefix(_EXACT)
-        if payee.startswith(_LINE):
-            return not counterparty_key and (name_in_line(desc) or "").lower() == payee.removeprefix(_LINE)
-        return payee in (vpa, (counterparty_key or "").lower())
+        return token in _exact_matches(vpa, counterparty_key, desc)
     if "@" in token:
         if vpa:
             return vpa == token
@@ -254,6 +273,12 @@ def person_token_matches(
     return in_line(desc) is not None
 
 
+def _exact_matches(vpa: str | None, counterparty_key: str | None, desc: str) -> set[str]:
+    """Every exact match that would find a transaction."""
+    payees = [vpa, counterparty_key] if counterparty_key else [vpa, *(_LINE + n for n in names_in_line(desc))]
+    return {_EXACT + p.lower() for p in payees if p}
+
+
 @lru_cache(maxsize=1000)
 def _of_token(token: str) -> tuple[list[str], Callable]:
     """A name token's words, and the search for them in a line."""
@@ -262,12 +287,14 @@ def _of_token(token: str) -> tuple[list[str], Callable]:
 
 
 def _matched(token: str, prepared: list[tuple]) -> Iterator[sqlite3.Row]:
-    """The rows one match finds, of (row, its line in small letters, its VPA). A name is
-    asked about once for each payee, however many transactions the payee has."""
+    """The rows one match finds, of _prepared. A name is asked about once for each payee,
+    however many transactions the payee has."""
     by_payee: dict[str, bool] = {}
-    for row, desc, vpa in prepared:
+    for row, desc, vpa, exact in prepared:
         key = row["counterparty_key"]
-        if not key or "@" in token:
+        if token.startswith(_EXACT):
+            found = token in exact
+        elif not key or "@" in token:
             found = person_token_matches(token, vpa, key, desc)
         elif (found := by_payee.get(key)) is None:
             found = by_payee[key] = person_token_matches(token, vpa, key, desc)
@@ -278,11 +305,16 @@ def _matched(token: str, prepared: list[tuple]) -> Iterator[sqlite3.Row]:
 def _any_matched(tokens: Iterable[str], prepared: list[tuple]) -> Iterator[sqlite3.Row]:
     """The rows any of the matches finds, each once, in their order."""
     found = {row["id"] for token in tokens for row in _matched(token, prepared)}
-    return (row for row, _, _ in prepared if row["id"] in found)
+    return (row for row, *_ in prepared if row["id"] in found)
 
 
 def _prepared(rows: list[sqlite3.Row]) -> list[tuple]:
-    return [(r, (r["raw_description"] or "").lower(), txn_vpa(r["upi_meta"])) for r in rows]
+    """(row, its line in small letters, its VPA, the exact matches that find it)."""
+    out = []
+    for r in rows:
+        line, vpa = (r["raw_description"] or "").lower(), txn_vpa(r["upi_meta"])
+        out.append((r, line, vpa, _exact_matches(vpa, r["counterparty_key"], line)))
+    return out
 
 
 def txn_vpa(upi_meta) -> str | None:
@@ -295,21 +327,8 @@ def txn_vpa(upi_meta) -> str | None:
         return None
 
 
-# Printed before a name, and no part of it. "Sri" is a first name too, so it is one only
-# when a whole name follows.
-_TITLES = frozenset({"mr", "mrs", "ms", "miss", "dr", "shri", "smt"})
-_TITLE_OR_NAME = "sri"
 # How much of a word the bank cut short has to be left for the name to be recognised.
 _CUT_LETTERS = 3
-
-
-def without_title(words: list[str]) -> list[str]:
-    while words:
-        first = words[0].strip(".").casefold()
-        if first not in _TITLES and not (first == _TITLE_OR_NAME and len(words) > 2):
-            break
-        words = words[1:]
-    return words
 
 
 def _name_words(name: str | None) -> list[str]:
@@ -397,8 +416,26 @@ def matched_transaction_ids(conn: sqlite3.Connection, *tokens: str) -> list[str]
 
 def ids_with_person(conn: sqlite3.Connection, person: str) -> list[str]:
     """Transaction ids with someone in People, by their id, or that a match typed out finds."""
-    found = get_person(conn, person)
-    return matched_transaction_ids(conn, *(match_tokens(found) if found else [person]))
+    if get_person(conn, person) is None:
+        return matched_transaction_ids(conn, person)
+    rows = conn.execute("SELECT id, raw_description, counterparty_key, upi_meta FROM transactions").fetchall()
+    return [r["id"] for r in rows_by_person(conn, rows, only=person)[person]]
+
+
+def rows_by_person(conn: sqlite3.Connection, rows: list[sqlite3.Row], only: str | None = None) -> dict[str, list[sqlite3.Row]]:
+    """Whose each transaction is, as categorising has it: {person_id: their rows}. One whose
+    exact payee is someone's is theirs alone; any other is of everyone whose match finds it.
+    `only`: the id of the one person asked about."""
+    prepared = _prepared(rows)
+    owner: dict[str, str] = {}
+    for person, token in match_entries(conn):
+        if token.startswith(_EXACT):
+            for row in _matched(token, prepared):
+                owner.setdefault(row["id"], person["id"])
+    return {
+        p["id"]: [r for r in _any_matched(match_tokens(p), prepared) if owner.get(r["id"], p["id"]) == p["id"]]
+        for p in list_people(conn) if only in (None, p["id"])
+    }
 
 
 def people_transaction_stats(conn: sqlite3.Connection) -> dict[str, dict]:
@@ -406,10 +443,9 @@ def people_transaction_stats(conn: sqlite3.Connection) -> dict[str, dict]:
 
     Returns {person_id: {matched, sent, received}}. `sent` is money that
     left the account to this person (debits), `received` is money that came from
-    them (credits). They are context, not a balance: the balance is groups.person_balances. People with no match token, or whose
-    token matches nothing, get zeroes.
+    them (credits). They are context, not a balance: the balance is groups.person_balances.
+    Someone with no transactions gets zeroes.
     """
-    people = list_people(conn)
     # One scan of transactions, matched against every token: a single DB round-trip.
     rows = conn.execute(
         """
@@ -418,14 +454,13 @@ def people_transaction_stats(conn: sqlite3.Connection) -> dict[str, dict]:
         FROM transactions t
         """
     ).fetchall()
-    prepared = _prepared(rows)
     stats: dict[str, dict] = {}
-    for p in people:
+    for person_id, theirs in rows_by_person(conn, rows).items():
         acc = {"matched": 0, "sent": 0.0, "received": 0.0}
-        for r in _any_matched(match_tokens(p), prepared):
+        for r in theirs:
             acc["matched"] += 1
             acc["sent" if r["debit_credit"] == "debit" else "received"] += r["amount"]
         acc["sent"] = round(acc["sent"], 2)
         acc["received"] = round(acc["received"], 2)
-        stats[p["id"]] = acc
+        stats[person_id] = acc
     return stats

@@ -114,7 +114,9 @@ export default function BatchList({ groups, saving, locked, reveal, question, on
   }, [askedFor])
   const sure = groups.filter(g => g.sure)
   const rest = groups.filter(g => !g.sure)
-  const sureCount = sure.reduce((t, g) => t + g.items.length, 0)
+  // One asked about in its row is answered already.
+  const toConfirm = sure.filter(g => g.key !== question?.key).flatMap(g => g.items)
+  const sureCount = toConfirm.length
   // A row asked for further down (one an undo brought back) opens the whole list.
   if (!all && rest.findIndex(g => g.key === reveal) >= SHOWN) setAll(true)
   const shownRest = all ? rest : rest.slice(0, SHOWN)
@@ -147,7 +149,7 @@ export default function BatchList({ groups, saving, locked, reveal, question, on
         {sureCount > 0 && (
           <Button
             variant="primary"
-            onClick={() => onConfirm(sure.flatMap(g => g.items), 'sure')}
+            onClick={() => onConfirm(toConfirm, 'sure')}
             loading={saving === 'sure'}
             disabled={saving !== null && saving !== 'sure'}
           >

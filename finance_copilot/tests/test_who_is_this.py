@@ -26,9 +26,9 @@ def _pick(client, tid, label=PEER) -> str:
     return response.json()["change_id"]
 
 
-def _say(client, *tids, name="Kiran", relationship="friend", status=200) -> dict:
+def _say(client, *tids, name="Kiran", relationship="friend", status=200, known=None) -> dict:
     response = client.post("/api/people/who", json={
-        "transaction_ids": list(tids), "name": name, "relationship": relationship})
+        "transaction_ids": list(tids), "name": name, "relationship": relationship, "known_id": known})
     assert response.status_code == status, response.text
     return response.json()
 
@@ -198,7 +198,7 @@ def test_someone_of_that_name_is_linked_and_keeps_what_they_had(app):  # noqa: F
     assert found["existing"] is None and found["namesake"] == {
         "id": made["id"], "name": "Tarini Kulkarni", "relationship": "sister"}
     _pick(client, "a", FAMILY)
-    out = _say(client, "a", name=" tarini kulkarni ", relationship="family")
+    out = _say(client, "a", name=" tarini kulkarni ", relationship="family", known=made["id"])
     # Family already, and said more closely than by this answer.
     assert out["person"] == {"id": made["id"], "name": "Tarini Kulkarni", "relationship": "sister"}
     [person] = client.get("/api/people").json()
@@ -213,8 +213,24 @@ def test_who_matches_already_is_told_and_can_be_renamed(app):  # noqa: F811
     made = _post(client, name="Tarini", upi="tarini kulk")
     assert _suggest(client, "a")["existing"] == {"id": made["id"], "name": "Tarini", "relationship": None}
     _pick(client, "a")
-    assert _say(client, "a", name="Taru")["person"] == {"id": made["id"], "name": "Taru", "relationship": "friend"}
+    assert _say(client, "a", name="Taru", known=made["id"])["person"] == {"id": made["id"], "name": "Taru", "relationship": "friend"}
     assert len(client.get("/api/people").json()) == 2
+
+
+def test_someone_the_question_did_not_show_is_not_changed_unasked(app):  # noqa: F811
+    client, conn = app
+    _pay(conn, "a", "ZUBIN DARUWALA")
+    _pay(conn, "b", "ASHA RAO")
+    conn.commit()
+    asha = _post(client, name="Asha", upi="asha rao", relationship="sister")
+    _pick(client, "a")
+    before = dump(conn)
+    refused = _say(client, "a", name=" asha", status=409)
+    assert refused["person"] == {"id": asha["id"], "name": "Asha", "relationship": "sister"}
+    assert refused["detail"] == "Asha is already in People as your sister."
+    assert dump(conn) == before
+    # Said on the screen now, so the same answer is meant for her.
+    assert _say(client, "a", name=" asha", known=asha["id"])["person"]["relationship"] == "friend"
 
 
 def test_the_user_is_nobodys_namesake(app):  # noqa: F811
@@ -238,6 +254,99 @@ def test_a_later_change_by_hand_keeps_the_payee(app):  # noqa: F811
     assert _kinds(conn)["b"] == FAMILY
 
 
+# --- taken off, and counted once ----------------------------------------------------------
+
+
+def _take_off(client, person, payee) -> dict:
+    response = client.patch(f"/api/people/{person['id']}", json={"remove_payee": payee})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_a_payee_is_taken_off_and_what_it_gave_is_decided_again(app):  # noqa: F811
+    client, conn = app
+    for tid, payee in (("a", "TARINI KULKARNI"), ("b", "TARINI KULKARNI"), ("c", "T K DESIGN")):
+        _pay(conn, tid, payee)
+    conn.commit()
+    _pick(client, "a")
+    person = _say(client, "a", name="Tarini")["person"]
+    _pick(client, "c")
+    _say(client, "c", name="Tarini", known=person["id"])
+    _take_off(client, person, "t k design")
+    assert _kinds(conn) == {"a": PEER, "b": PEER, "c": PEER}  # c is the user's own answer
+    assert conn.execute("SELECT merchant FROM annotations WHERE transaction_id = 'b'").fetchone()[0] == "Tarini"
+    before = dump(conn)
+    last = _take_off(client, person, "tarini kulkarni")
+    assert (last["payees"], last["updated"]) == ([], 1)
+    # b is a transfer to a person still, by the user's own answer on a: not by Tarini.
+    assert conn.execute("SELECT merchant FROM annotations WHERE transaction_id = 'b'").fetchone()[0] != "Tarini"
+    assert client.get("/api/people").json()[0]["stats"]["matched"] == 0
+    assert "tarini kulkarni" in str(client.get(f"/api/changes/{last['change_id']}").json()["rows"])
+    _undo(client, last["change_id"])
+    assert dump(conn) == before
+    # One that is not theirs, or not any more, changes nothing.
+    assert _take_off(client, person, "omkar desai")["change_id"] is None
+
+
+def test_a_payee_printed_in_two_ways_is_shown_once_and_goes_as_one(app):  # noqa: F811
+    client, conn = app
+    _pay(conn, "a", "TARINI KULKARNI")
+    _pay(conn, "b", None, raw="NEFT-N123450001234-TARINI KULKARNI-RENT")
+    conn.commit()
+    _pick(client, "a")
+    person = _say(client, "a", name="Tarini")["person"]
+    _pick(client, "b")
+    _say(client, "b", name="Tarini", known=person["id"])
+    assert client.get("/api/people").json()[0]["payees"] == ["tarini kulkarni"]
+    assert _take_off(client, person, "tarini kulkarni")["payees"] == []
+
+
+def test_a_transaction_counts_for_the_one_whose_payee_it_is(app):  # noqa: F811
+    from finance_copilot.actions import run
+
+    client, conn = app
+    _pay(conn, "k", "KIRAN")
+    _pay(conn, "d", "KIRAN DEVLEKAR")
+    _pay(conn, "l", None, raw="NEFT-N123450001234-KIRAN DEVLEKAR-RENT")
+    conn.commit()
+    typed = _post(client, name="Kiran the plumber", upi="kiran")["id"]
+    also = _post(client, name="Dev", upi="kiran dev")["id"]
+    mine = {typed: {"k", "d", "l"}, also: {"d", "l"}}
+
+    def check():
+        stats = {p["id"]: p["stats"]["matched"] for p in client.get("/api/people").json()}
+        groups = {g.id: g.count for g in run(conn, "summarise_payments", {"group_by": "person"}).rows}
+        for person, ids in mine.items():
+            listed = client.get("/api/transactions", params={"person": person}).json()
+            assert {t["id"] for t in listed} == ids
+            assert stats[person] == groups.get(person, 0) == len(ids)
+            assert run(conn, "search_payments", {"filter": {"person": person}}).facts.count == len(ids)
+
+    check()  # everyone who fits, while the payee is nobody's
+    _pick(client, "k")
+    _say(client, "k", name="Kiran", known=typed, status=200)
+    mine[typed] = {"k", "d", "l"}
+    check()
+    _pick(client, "d")
+    nora = _say(client, "d", name="Nora", known=also)["person"]["id"]  # Dev, renamed
+    assert nora == also
+    mine[typed] = {"k", "l"}
+    check()
+
+
+def test_undoing_a_delete_does_not_take_a_payee_back_from_someone_else(app):  # noqa: F811
+    client, conn = app
+    _pay(conn, "a", "ELINA PINTO")
+    conn.commit()
+    _pick(client, "a")
+    first = _say(client, "a", name="Elina")["person"]
+    gone = client.delete(f"/api/people/{first['id']}").json()["change_id"]
+    _say(client, "a", name="Elina P")
+    _undo(client, gone)
+    assert {p["name"]: p["payees"] for p in client.get("/api/people").json()} == {
+        "Elina": [], "Elina P": ["elina pinto"]}
+
+
 # --- whom it is asked about ---------------------------------------------------------------
 
 
@@ -255,8 +364,13 @@ def test_a_name_is_suggested_from_the_payee(app):  # noqa: F811
 
 @pytest.mark.parametrize("line, name", [
     ("NEFT-N123450001234-TARINI KULKARNI-RENT", "Tarini Kulkarni"),
-    ("IMPS-TARINI-RENT SHARE", "Tarini"),
     ("NEFT DR-HDFC BANK-TO MS TARINI KULKARNI", "Tarini Kulkarni"),
+    ("NEFT CR-HDFC0001234-TARINI KULKARNI-SELF-N123456", "Tarini Kulkarni"),
+    ("NEFT*HDFC0000001*N12345*SNEHA PATIL*May rent", "Sneha Patil"),
+    ("IMPS-512345678901-OMKAR DESAI-HDFC-XXXX1234-RENT", "Omkar Desai"),
+    ("IMPS/P2A/512345678901/OMKAR DESAI/HDFCBANK/rent oct", "Omkar Desai"),
+    ("RTGS-UTIBR52026-MEENA R VERMA", "Meena R Verma"),
+    ("BY TRANSFER-NEFT*UTIB0000001*AXNPN12345*Ira D'Souza--", "Ira D'Souza"),
 ])
 def test_a_bank_transfer_line_still_suggests_someone(app, line, name):  # noqa: F811
     client, conn = app
@@ -270,6 +384,13 @@ def test_a_bank_transfer_line_still_suggests_someone(app, line, name):  # noqa: 
     (None, "ATM WDL 123456"), (None, "ATM WITHDRAWAL SBI KORAMANGALA"), (None, "CHQ PAID 000123 TARINI"),
     (None, "SMS CHARGES OCT"), (None, "ANNUAL MAINTENANCE CHARGES"), (None, "NEFT 123450001234"),
     (None, "NEFT-N123450001234-CLEARVIEW SERVICES LTD"),
+    # A bank's own code, a bank or a note is nobody's name, and one word is many people's.
+    (None, "TO TRANSFER-INB IMPS512345678901/9000000001/XX1234/gift--"),
+    (None, "IMPS/P2A/512345678901//HDFCBANK/RENT"), (None, "IMPS/512345678901/XXXXX1234/RENT"),
+    (None, "INF/INFT/012345678901/house/ANITA"), (None, "IMPS-TARINI-RENT SHARE"), (None, "NEFT-N123450001234-MR TARINI"),
+    (None, "VPS/CMS/123456789012"), (None, "IB FUNDS TRANSFER DR-50100012345678"),
+    # Two that may be the name, or words somebody typed: no telling which.
+    (None, "INF/INFT/012345678901/sea view/ANITA SHETTY"), (None, "IMPS/512345678901/XXXXX1234/sea view"),
     ("KIRAN STORES", None), ("KIRANA BAZAAR", None), ("CHARUL MEDICALS", None),
 ])
 def test_it_is_not_asked_where_there_is_no_person(app, payee, raw):  # noqa: F811
@@ -279,6 +400,25 @@ def test_it_is_not_asked_where_there_is_no_person(app, payee, raw):  # noqa: F81
     assert _suggest(client, "a")["payee"] is None
     _pick(client, "a")
     _say(client, "a", status=422)
+
+
+@pytest.mark.parametrize("line, name, same_kind", [
+    ("INF/INFT/012345678901/house/ANITA SHETTY", "Anita Shetty", "INF/INFT/012345678902/school fees/GREENWOOD SCHOOL"),
+    ("BIL/INFT/EA12345678/TARINI KULKARNI", "Tarini Kulkarni", "BIL/INFT/EA12345679/OMKAR DESAI"),
+    ("50100012345678-TPT-RENT OCT-TARINI KULKARNI", "Tarini Kulkarni", "50100012345999-TPT-CAR REPAIR-SPEEDY MOTORS"),
+    ("FT - DR - 1234567890 - TARINI KULKARNI", "Tarini Kulkarni", "FT - DR - 1234567891 - OMKAR DESAI"),
+    ("IB FUNDS TRANSFER DR-50100012345678-TARINI KULKARNI", "Tarini Kulkarni", "IB FUNDS TRANSFER DR-50100012345679-OMKAR DESAI"),
+])
+def test_the_banks_own_code_is_never_the_payee(app, line, name, same_kind):  # noqa: F811
+    client, conn = app
+    _pay(conn, "a", None, raw=line)
+    _pay(conn, "b", None, raw=same_kind)
+    conn.commit()
+    found = _suggest(client, "a")
+    assert (found["name"], found["payee"]) == (name, f"=line:{name.lower()}")
+    _pick(client, "a")
+    assert _say(client, "a", name=name)["moved"] == ["a"]
+    assert "b" not in _kinds(conn)
 
 
 def test_a_rent_note_does_not_hide_the_landlord(app):  # noqa: F811

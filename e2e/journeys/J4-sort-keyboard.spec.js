@@ -1335,6 +1335,33 @@ test.describe('J4 Who is this?', () => {
     expect([person.upi, person.stats.matched]).toEqual([null, theirs.size])
   })
 
+  test('someone else in People is changed only once the question has said so, and a payee can be taken off again', async ({ page, app, tolerate }) => {
+    await tolerate(/\/api\/people\/who/, 409)
+    const [first] = await strangerIn(app)
+    await app.api.post('/people', { name: 'Asha', upi: 'asha zzz', relationship: 'sister' })
+    await open(page, `/transactions?month=${first.txn_date.slice(0, 7)}`)
+    await page.locator(`[data-category-of="${first.id}"]`).click()
+    await choices(page).getByRole('option', { name: 'Transfers > Peer Transfer', exact: true }).last().click()
+    await question(page).getByLabel('Name').fill('Asha')
+    await question(page).getByRole('button', { name: 'Friend' }).click()
+    await expect(question(page).getByText('Already in People as your sister. Your answer goes to them.')).toBeVisible()
+    const asha = async () => (await app.api.get('/people')).find((p) => p.name === 'Asha')
+    expect(await asha()).toMatchObject({ relationship: 'sister', payees: [] })
+    await page.waitForTimeout(600) // a quick second press is no answer
+    await question(page).getByRole('button', { name: 'Sister' }).click()
+    await expect(page.getByText(/^Asha is in People as your sister\./)).toBeVisible()
+    const [payee] = (await asha()).payees
+
+    await open(page, '/people')
+    await page.getByRole('button', { name: 'Open Asha' }).click()
+    await page.getByRole('button', { name: 'Matching and relationship' }).click()
+    await page.getByRole('button', { name: `Remove ${payee} from Asha` }).click()
+    await expect(page.getByRole('button', { name: `Remove ${payee} from Asha` })).toHaveCount(0)
+    expect((await asha()).stats.matched).toBe(0)
+    await page.getByRole('button', { name: 'Undo', exact: true }).last().click()
+    await expect(page.getByRole('button', { name: `Remove ${payee} from Asha` })).toBeVisible()
+  })
+
   test('the question is skipped with one press and not asked again about the same payee', async ({ page, app }) => {
     const [first, second] = await strangerIn(app)
     for (const [t, asked] of [[first, true], [second, false]]) {

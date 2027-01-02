@@ -1284,7 +1284,7 @@ function Check({ month, picked }) {
         />
       )}
       {who && !who.row && (
-        <Dialog open size="sm" {...question}>
+        <Dialog open size="sm" closable={false} {...question}>
           <WhoIsThis found={who.found} family={isFamily(who.label)} onAnswer={answerWho} onSkip={skipWho} />
         </Dialog>
       )}
@@ -1399,7 +1399,10 @@ function Check({ month, picked }) {
     )
   }
 
-  const total = handled + queue.length
+  // Answered, with its row still there for "Who is this?": it waits no more.
+  const asked = new Set(who?.row ? who.row.group.items.map(it => it.transaction_id) : [])
+  const left = queue.filter(it => !asked.has(it.transaction_id)).length
+  const total = handled + left
   const groupSize = looking ? 0 : groupFromHere().length
   const answerIndex = looking ? undoRef.current.findIndex(e => e.ids.includes(current.transaction_id)) : -1
   const answerEntry = answerIndex >= 0 ? undoRef.current[answerIndex] : null
@@ -1416,7 +1419,7 @@ function Check({ month, picked }) {
   const unannotatedLeft = queue.filter(it => !it.annotation_id).length
   // The server's count of everything waiting; the list it sent may be shorter.
   const waiting = counts.unsorted + counts.guesses
-  const toCheck = Math.max(waiting, queue.length)
+  const toCheck = Math.max(waiting, left)
   const groups = listView ? checkGroups(queue) : []
   // The row the keyboard is bound for has to be on the list, however far down it is.
   const revealed = listView && listFocusRef.current?.id != null ? groupKeyOf(queue, listFocusRef.current.id) : null

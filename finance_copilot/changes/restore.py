@@ -34,7 +34,7 @@ from finance_copilot.db.queries.common import dump_string_list, parse_string_lis
 from finance_copilot.db.queries.feedback_stats import classify_feedback
 from finance_copilot.db.queries.groups import find_group_by_name
 from finance_copilot.db.queries.months import month_label
-from finance_copilot.db.queries.people import find_duplicate_person
+from finance_copilot.db.queries.people import find_duplicate_person, unclaimed
 from finance_copilot.db.queries.transfers import PAIR_SOURCE, SELF_CATEGORY
 from finance_copilot.pipeline.sources import MACHINE_SOURCES, VERIFIED_SOURCES
 
@@ -351,6 +351,9 @@ def _restore_unit(
                 if entry.table == "transaction_group_members" and entry.before is not None \
                         and (entry.after is None or "people" in entry.after):
                     write = _by_name(conn, record.id, write)
+                if entry.table == "people" and entry.after is None and write.before.get("payees"):
+                    # One said to be someone else since stays theirs.
+                    write = replace(write, before={**write.before, "payees": unclaimed(conn, write.before["payees"])})
                 _write(conn, write)
                 if linked is not None:
                     store.link_later(conn, entry.table, entry.key, linked, write.before)

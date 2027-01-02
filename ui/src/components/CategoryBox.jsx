@@ -256,7 +256,8 @@ function Popover({ anchor, beside, title, onClose, onLeave, children }) {
  *   too: the save goes on, and the page says how it ended if it went well.
  * - onAdd(words): offered where no category matches what was typed.
  * - children: a slot under the choices, always in sight.
- * - question: after a pick, something to ask in place of the choices. `title` is then its title.
+ * - question: after a pick, something to ask in place of the choices. `title` is then its title,
+ *   and it has its own way out: the sheet shows no Close.
  */
 export default function CategoryBox({
   anchor, beside = null, title, suggestions = [], value = null, onPick, onClose, onAdd, question, children,
@@ -321,7 +322,7 @@ export default function CategoryBox({
   )
   if (phone) {
     return (
-      <Drawer open side="bottom" title={title} onClose={onClose} footer={!question && held} className={question ? undefined : 'h-[85dvh]'}>
+      <Drawer open side="bottom" title={title} onClose={onClose} closable={!question} footer={!question && held} className={question ? undefined : 'h-[85dvh]'}>
         {choices}
       </Drawer>
     )

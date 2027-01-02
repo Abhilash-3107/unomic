@@ -596,7 +596,7 @@ export default function Transactions() {
     // cold link the chip reads what the server calls the payee once rows load.
     setPayeeFilter(payeeKeys.length ? { keys: payeeKeys, name: location.state?.payeeName ?? null } : null)
     // A person label may ride along in navigation state so the chip reads as a
-    // name; on a cold link a match typed in People reads as itself, and an id is looked up.
+    // name; on a cold link an id is looked up, and the words of an older link read as themselves.
     const personName = location.state?.personName ?? (PERSON_ID.test(person ?? '') ? null : person)
     setPersonFilter(person ? { token: person, name: personName } : null)
     if (person && !personName) {
@@ -1421,7 +1421,7 @@ export default function Transactions() {
         </CategoryBox>
       )}
       {who && !who.inBox && (
-        <Dialog open size="sm" title="Who is this?" onClose={skipWho}>
+        <Dialog open size="sm" title="Who is this?" onClose={skipWho} closable={false}>
           <WhoIsThis found={who.found} family={isFamily(who.label)} onAnswer={answerWho} onSkip={skipWho} />
         </Dialog>
       )}

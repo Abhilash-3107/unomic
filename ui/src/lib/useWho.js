@@ -9,7 +9,7 @@ import { leftUnanswered, nameWho } from './who.js'
  *
  * - ask(w): open it. `w` is { found, transactionIds, ... }, the rest the page's own.
  * - skip(): left unanswered, and not asked again. While it saves, a request to close waits.
- * - answer({ name, relationship }): saves it. Rejected, the question is still open and says why.
+ * - answer({ name, relationship, known_id }): saves it. Rejected, the question is still open and says why.
  * - drop(): what it was asked about left the page. Without `onLeave` when the page knows.
  *
  * The page hears each once, with the question it is about, which may not be the one that is

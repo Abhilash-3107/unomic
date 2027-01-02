@@ -2064,12 +2064,14 @@ def apply_person(conn: sqlite3.Connection, before: dict | None, person: dict) ->
     caller holds the write transaction: a sorting job's own labels are either seen here, or
     come later and never replace what is written (insert_annotation)."""
     tokens = match_tokens(person)
-    if not tokens:
-        return PersonApplied([], 0, 0)  # as when a person is deleted, what they were given stays
+    had = match_tokens(before)
+    # As when a person is deleted, what they were given stays once the match is cleared. A
+    # payee taken off them is another matter: it was not them.
+    if not tokens and not (before and before["payees"]):
+        return PersonApplied([], 0, 0)
     stage = load_stage_context(conn)
     threshold = get_confidence_threshold(conn)
     matched = matched_transaction_ids(conn, *tokens)
-    had = match_tokens(before)
     let_go = set(matched_transaction_ids(conn, *had)) - set(matched) if had != tokens else set()
     candidates = [*matched, *sorted(let_go)]
     # What waits for the choice of a model gets its person from the job that waits with it.

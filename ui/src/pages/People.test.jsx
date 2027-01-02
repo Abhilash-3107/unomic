@@ -117,6 +117,22 @@ describe('People', () => {
     expect(within(dialog).getByRole('button', { name: 'View 3 transactions' })).toBeInTheDocument()
   })
 
+  it('takes one payee off a person, and reads the totals again', async () => {
+    const kiran = { ...PEOPLE[1], id: 'p7', name: 'Kiran', payees: ['kiran', 'kiran7@okaxis'] }
+    mockApi.get.mockResolvedValue([kiran])
+    mockApi.patch.mockResolvedValue({ ...kiran, payees: ['kiran7@okaxis'], change_id: 'c1' })
+    renderPeople()
+    await open('Kiran')
+    openMatching()
+    mockApi.get.mockResolvedValue([{ ...kiran, payees: ['kiran7@okaxis'] }])
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Remove kiran from Kiran' })) })
+    expect(mockApi.patch).toHaveBeenCalledWith('/people/p7', { remove_payee: 'kiran' })
+    expect(mockApi.get).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('button', { name: 'Remove kiran from Kiran' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove kiran7@okaxis from Kiran' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Matching and relationship' })).toHaveFocus()
+  })
+
   it('lists a name that is only a tag read-only, with its balance and no way to edit or delete it', async () => {
     mockApi.get.mockResolvedValue([
       ...PEOPLE,

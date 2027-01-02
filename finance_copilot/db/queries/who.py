@@ -13,10 +13,9 @@ from finance_copilot.db.queries.people import (
     payee_token,
     person_token_matches,
     txn_vpa,
-    without_title,
 )
 from finance_copilot.parsers.description import parse_description
-from finance_copilot.parsers.line import CASH_OR_CHEQUE, name_in_line
+from finance_copilot.parsers.line import CASH_OR_CHEQUE, payee_in_line, without_title
 from finance_copilot.parsers.payee import BUSINESS, classify_payee
 from finance_copilot.pipeline.rules import apply_rules
 
@@ -27,7 +26,7 @@ _CHARGE = re.compile(r"\b(CHARGES?|CHRGS?|CHGS?|FEES?|GST|PENALTY|INTEREST|INT\.
 def _named_in(txn: dict) -> str:
     """Whoever a transaction is with, as a name is written. Empty when that is a number."""
     printed = parse_description(txn["raw_description"]).counterparty if txn["counterparty_key"] else None
-    printed = printed or txn["counterparty_key"] or name_in_line(txn["raw_description"]) or ""
+    printed = printed or txn["counterparty_key"] or payee_in_line(txn["raw_description"]) or ""
     if "@" in printed:
         # Only the letters of an address can be a name.
         words = re.findall(r"[^\W\d_]{2,}", printed.split("@")[0])
@@ -39,7 +38,7 @@ def _named_in(txn: dict) -> str:
 
 def person_payee(txn: dict) -> str | None:
     """The match for a transaction's payee, when it may be a person. None for cash, a cheque,
-    a bank's charge, a line that names nobody, and a payee the app takes for a business."""
+    a bank's charge, a line that names nobody for sure, and a payee the app takes for a business."""
     token = payee_token(txn)
     name = _named_in(txn)
     if token is None or classify_payee(name) == BUSINESS:

@@ -29,8 +29,8 @@ from finance_copilot.db.queries.people import (
     find_duplicate_person,
     get_person,
     give_payee,
-    payee_token,
     relationship_category,
+    remove_payee,
     update_person,
 )
 from finance_copilot.db.queries.who import called, person_payee, whos_there
@@ -117,6 +117,7 @@ class UpdatePerson:
         upi: str | None = Field(
             None, description="Words or a UPI address their transactions are recognised by. Empty text clears it")
         relationship: str | None = Field(None, description="Who they are to the user. Empty text clears it")
+        remove_payee: str | None = Field(None, description="A payee that is not them, as list_people has it in match")
 
     Output = _Saved
 
@@ -134,6 +135,8 @@ class UpdatePerson:
         )
         relationship = (inp.relationship or None) if "relationship" in sent else current["relationship"]
         update_person(conn, inp.person_id, name, upi, relationship)
+        if inp.remove_payee:
+            remove_payee(conn, current, inp.remove_payee)
         saved = _categorise(conn, current, inp.person_id, change)
         was = current["name"]
         if name != was:
@@ -141,6 +144,15 @@ class UpdatePerson:
         else:
             change.summary = f"Changed {in_summary(was)} in People{_with(saved.updated)}"
         return saved
+
+
+def _as_words(relationship: str | None) -> str:
+    """" as a friend", " as your sister"; the same words as ui/src/lib/who.js."""
+    if relationship in (None, "", "other"):
+        return ""
+    if relationship == "family":
+        return " as family"
+    return f" as {'a' if relationship in ('friend', 'colleague') else 'your'} {relationship}"
 
 
 def _is(label: dict | None, category: str, subcategory: str | None) -> bool:
@@ -161,6 +173,7 @@ class NamePayee:
         transaction_ids: list[str] = Field(min_length=1)
         name: str
         relationship: str | None = None  # None: as it is in People
+        known_id: str | None = None  # the person the question said this is, None for nobody
 
     class Output(Taught):
         person_id: str
@@ -186,6 +199,11 @@ class NamePayee:
 
         # Someone else who has the name typed, else whoever the payee was taken for.
         known = called(conn, name) or whos_there(conn, rows[0])
+        if known and known["id"] != inp.known_id:
+            # To answer for them may rename them or change what they are: not unseen.
+            raise ActionError(
+                "conflict", f"{known['name']} is already in People{_as_words(known['relationship'])}.",
+                person={key: known[key] for key in ("id", "name", "relationship")})
         relationship = inp.relationship or (known and known["relationship"])
         if known and relationship == "family" and relationship_category(known["relationship"])[1] == "Family":
             relationship = known["relationship"]  # a sister is family already, and said better
@@ -196,7 +214,7 @@ class NamePayee:
             update_person(conn, person_id, name, known["upi"], relationship)
         else:
             person_id = create_person(conn, name, None, relationship)["id"]
-        for token in dict.fromkeys(payee_token(r) for r in rows):
+        for token in dict.fromkeys(person_payee(r) for r in rows):
             if token is not None:
                 give_payee(conn, person_id, token)
 

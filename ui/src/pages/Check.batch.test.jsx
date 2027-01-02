@@ -628,7 +628,7 @@ describe('Who is this?', () => {
     await pick('MOREAU')
     await press('Family')
     expect(posts.map(p => p[0])).toEqual(['/annotations/bulk-label', '/people/who'])
-    expect(posts[1][1]).toEqual({ transaction_ids: ['t5'], name: 'Moreau', relationship: 'family' })
+    expect(posts[1][1]).toEqual({ transaction_ids: ['t5'], name: 'Moreau', relationship: 'family', known_id: null })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.queryByRole('listitem', { name: 'MOREAU' })).not.toBeInTheDocument()
     expect(toast.mock.calls.at(-1)[0]).toBe('Moreau is in People as family. 3 transactions are now Family.')
@@ -691,6 +691,18 @@ describe('Who is this?', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Confirm \d/ })) })
     expect(posts).toHaveLength(1)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('counts the answered row no more while its question is open', async () => {
+    queue = [...sixAndMore().map(it => (it.payee === 'BAKERY' ? { ...it, ...PEER } : it))]
+    await renderCheck()
+    const shown = () => [screen.getByRole('heading', { level: 1 }), screen.getByRole('button', { name: /^Confirm \d/ })]
+      .map(el => Number(el.textContent.match(/\d+/)[0]))
+    expect(shown()).toEqual([6, 3])
+    await act(async () => { fireEvent.click(within(row('BAKERY')).getByRole('button', { name: 'Yes' })) })
+    expect(screen.getByRole('dialog', { name: 'Who is this?' })).toBeInTheDocument()
+    expect(row('BAKERY')).toBeInTheDocument()
+    expect(shown()).toEqual([4, 1])
   })
 
   it('has one answer after Family', async () => {
