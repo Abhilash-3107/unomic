@@ -109,16 +109,14 @@ describe('ModelSettings', () => {
     })
     render(<ModelSettings />)
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(NO_BUILT_IN))
-    await openAdvanced()
-    expect(screen.getByText(/It isn't working right now/)).toBeInTheDocument()
   })
 
-  it.each([['ok', 'It is working.'], ['off', 'It is turned off.']])('says that matching is %s under Advanced only', async (embeddings, text) => {
-    serve({ health: { embeddings, embeddings_message: embeddings === 'off' ? 'Matching is turned off.' : '' } })
+  it('says nothing of matching that works', async () => {
+    serve({ health: { embeddings: 'ok', embeddings_message: '' } })
     render(<ModelSettings />)
     expect(await screen.findByRole('status')).not.toHaveTextContent(/match/i)
     await openAdvanced()
-    expect(screen.getByText(/categorise similar ones on its own/)).toHaveTextContent(text)
+    expect(screen.queryByText(/is working|isn't working/)).not.toBeInTheDocument()
   })
 
   it('does not speak of matching to someone with no model', async () => {
@@ -397,6 +395,13 @@ describe('ModelSettings', () => {
       await open({ coverage: { ...READY, unavailable: "Ollama can't be reached right now." } })
       expect(update()).toBeDisabled()
       expect(update()).toHaveAccessibleDescription("Ollama can't be reached right now.")
+    })
+
+    it('makes way for the one sentence that says why matching cannot work', async () => {
+      const why = 'Ollama does not have the model.'
+      await open({ coverage: { ...READY, unavailable: why }, health: { embeddings: 'unavailable', embeddings_message: why } })
+      expect(screen.getAllByText(new RegExp(why))).toHaveLength(1)
+      expect(update()).not.toBeInTheDocument()
     })
 
     it('can be tried again after a download that failed', async () => {

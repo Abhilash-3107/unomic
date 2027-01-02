@@ -220,7 +220,7 @@ def health():
     """Check Ollama availability and which models are loaded vs pulled."""
     ollama_ok = False
     loaded: list[str] = []
-    pulled: list[str] = []
+    pulled: list[str] | None = None  # when Ollama does not say
 
     try:
         ps = httpx.get(f"{settings.ollama_url}/api/ps", timeout=3.0)
@@ -241,7 +241,7 @@ def health():
     def _model_status(name: str) -> dict:
         # Ollama names may include tags like "qwen3.5:7b" - match prefix too
         is_loaded = any(m == name or m.startswith(name + ":") for m in loaded)
-        is_pulled = any(m == name or m.startswith(name + ":") for m in pulled)
+        is_pulled = any(m == name or m.startswith(name + ":") for m in pulled or [])
         if is_loaded:
             status = "running"
         elif is_pulled:
@@ -267,7 +267,7 @@ def health():
         ai_message = ""
     from finance_copilot.pipeline.embed import local_embeddings_installed, matching_problem
 
-    problem = matching_problem()
+    problem = matching_problem(pulled)
     if settings.embedding_provider == "none":
         embeddings_status = "off"
     else:

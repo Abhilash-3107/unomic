@@ -18,7 +18,6 @@ _CONFIDENCE_THRESHOLD_KEY = "confidence_threshold"
 # On a ledger that was new when the app first opened it and has to be asked for its model.
 _WAITING_KEY = "model_choice_waiting"
 # Matching was moved off an Ollama without its model (mend_matching).
-_MENDED_KEY = "matching_mended"
 # Who the user is: what to call them, and their full name as the bank prints it.
 _YOU_KEYS = {"name": "your_name", "bank_name": "your_bank_name"}
 
@@ -189,22 +188,11 @@ def _built_in_matching() -> str:
     return "ollama" if not local_embeddings_installed() and has_matching_model(ollama_models()) else "local"
 
 
-def _ollama_as_before(conn: sqlite3.Connection) -> str | None:
-    """"ollama" when what was matched before was matched by it and it still has the model, so
-    nothing has to be built again."""
-    from finance_copilot.pipeline.embed import has_matching_model, ollama_models
-
-    its = conn.execute("SELECT 1 FROM embedding_meta WHERE model_version = ? LIMIT 1",
-                       (settings.ollama_embedding_model,)).fetchone()
-    return "ollama" if its and has_matching_model(ollama_models()) else None
-
-
 def matching_after(conn: sqlite3.Connection, values: dict) -> dict:
     """What saving `values` does to matching, {} when nothing. No AI means no model at all,
-    so matching goes off with it. A model chosen while it is off turns it on: the built-in one,
-    or Ollama's where it did the matching before and still can. Matching that
-    is on is left as it is, and so is one that `values` change themselves, except by a save
-    that chooses no AI."""
+    so matching goes off with it. A model chosen while it is off turns the built-in one on.
+    Matching that is on is left as it is, and so is one that `values` change themselves,
+    except by a save that chooses no AI."""
     now = get_llm_config(conn)
     provider, given = values.get("llm_provider"), values.get("embedding_provider")
     if provider is None or (model_chosen(conn) and provider == now["llm_provider"]):
@@ -213,7 +201,7 @@ def matching_after(conn: sqlite3.Connection, values: dict) -> dict:
         return {"embedding_provider": "none"}
     if given not in (None, now["embedding_provider"]) or now["embedding_provider"] != "none":
         return {}
-    return {"embedding_provider": _from_env("embedding_provider") or _ollama_as_before(conn) or _built_in_matching()}
+    return {"embedding_provider": _from_env("embedding_provider") or _built_in_matching()}
 
 
 def ensure_model_defaults(conn: sqlite3.Connection) -> None:
@@ -247,41 +235,27 @@ def ensure_model_defaults(conn: sqlite3.Connection) -> None:
 
 
 def mend_matching(conn: sqlite3.Connection) -> None:
-    """Move matching from Ollama to the built-in matcher where it cannot have worked. At the
-    start of the app, with the stored settings live. Caller commits.
+    """Move matching from Ollama to the built-in matcher where it never worked. At the start
+    of the app, with the stored settings live. Caller commits.
 
-    Either Ollama answers and does not have the model, which is mended once: who goes back to
-    Ollama by hand stays there. Or it does not answer, nobody ever chose it, it is not what
-    categorises either and nothing was ever matched with it. Any other Ollama that does not
-    answer may only be stopped, and is left alone, as is what the environment names, and
-    someone with no AI model."""
+    Nothing was ever matched with it, and Ollama answers without the model. Or it does not
+    answer, nobody chose it and it is not what categorises either: any other may only be
+    stopped. What the environment names stays, and so does someone with no AI model."""
     from finance_copilot.db.queries.embeddings import has_embeddings
     from finance_copilot.pipeline.embed import (
-        EmbeddingsUnavailable,
-        get_embedding_single,
         has_matching_model,
         local_embeddings_installed,
         ollama_models,
     )
 
     if settings.embedding_provider != "ollama" or settings.llm_provider == "none" \
-            or _from_env("embedding_provider") or not local_embeddings_installed():
+            or _from_env("embedding_provider") or not local_embeddings_installed() or has_embeddings(conn):
         return
     models = ollama_models()
-    if models is None:
-        if settings.llm_provider == "ollama" or _get(conn, "embedding_provider") is not None or has_embeddings(conn):
-            return
-    else:
-        if has_matching_model(models) or _get(conn, _MENDED_KEY) is not None:
-            return
-        try:  # the list says no; only Ollama refusing the model itself settles it
-            get_embedding_single("matching", timeout=5.0)
-            return
-        except EmbeddingsUnavailable:
-            pass
-        except Exception:
-            return
-        _set(conn, _MENDED_KEY, "true")
+    may_be_stopped = models is None and (
+        settings.llm_provider == "ollama" or _get(conn, "embedding_provider") is not None)
+    if may_be_stopped or has_matching_model(models):
+        return
     _set(conn, "embedding_provider", "local")
     settings.embedding_provider = "local"
     logger.info("matching now uses the built-in matcher, as Ollama could not do it")

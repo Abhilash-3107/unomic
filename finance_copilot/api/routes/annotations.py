@@ -229,8 +229,9 @@ def _run_annotation_job(
             last_commit = now
             written = last
 
-        prepare_matching(conn)
+        matching_failed = prepare_matching(conn)
         result = auto_annotate(conn, statement_id, transaction_ids, progress_cb=progress)
+        result.matching_failed = matching_failed
         conn.execute(
             """UPDATE annotation_jobs
                SET status='completed', processed=?, total=?, result=?, updated_at=datetime('now')

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from finance_copilot.config import Settings, settings
 from finance_copilot.db.connection import get_connection, init_db
 from finance_copilot.db.lifecycle import reconcile_database
-from finance_copilot.db.queries import annotations, app_settings
+from finance_copilot.db.queries import annotations
 from finance_copilot.db.queries.app_settings import (
     apply_llm_config,
     ensure_model_defaults,
@@ -24,14 +24,12 @@ from finance_copilot.main import app
 from finance_copilot.pipeline.embed import matching_unavailable_reason
 from finance_copilot.pipeline.pairing import pair_transfers
 
-real_matching = app_settings._built_in_matching  # conftest.py replaces it for each test
 FASTEMBED = "finance_copilot.pipeline.embed.local_embeddings_installed"
 
 
 @pytest.fixture(autouse=True)
 def as_installed(monkeypatch):
     """The settings of a process that was given none, whatever the shell running the tests has."""
-    monkeypatch.setattr(app_settings, "_built_in_matching", real_matching)
     for name in ("LLM_PROVIDER", "EMBEDDING_PROVIDER", "FC_DEMO_MODE", "DEMO_MODE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(settings, "llm_provider", Settings().llm_provider)
@@ -445,6 +443,7 @@ class TestWhatIsAddedBeforeTheChoice:
 
     def test_rebuilding_matching_is_not_taken_for_it(self, client):
         job = self.add()
+        settings.embedding_provider = "local"  # by hand, under Advanced
         started = client.post("/api/embeddings/reembed").json()
         assert (started["kind"], started["job_id"] != job) == ("reembed", True)
 

@@ -84,6 +84,7 @@ from finance_copilot.pipeline.embed import (
     EmbeddingsUnavailable,
     build_embed_text,
     get_embedding_single,
+    load_matcher,
 )
 from finance_copilot.pipeline.llm import (
     LLMRequestRejected,
@@ -549,6 +550,8 @@ class RunGuard:
         if self.embeddings_off:
             raise EmbeddingsUnavailable(f"off for this run: {self.embed_error or self.embed_off_why}")
         try:
+            if settings.embedding_provider == "local":
+                load_matcher(again=False)
             vec = get_embedding_single(text)
         except EmbeddingsUnavailable as e:
             # Off, or its model is not there: the app says so once (matching_problem), and

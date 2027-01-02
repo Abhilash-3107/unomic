@@ -15,11 +15,9 @@ from finance_copilot.api.deps import get_db
 from finance_copilot.api.live_jobs import tracks_live_job
 from finance_copilot.api.routes.data import _refuse_while_job_running
 from finance_copilot.config import current_embedding_model
-from finance_copilot.db.lifecycle import fit_vector_table
 from finance_copilot.db.queries.annotations import sorted_payment_coverage
 from finance_copilot.db.queries.app_settings import get_confidence_threshold
 from finance_copilot.db.queries.embeddings import (
-    ensure_vec_dimension,
     get_embedding_stats,
     has_embeddings,
     vec_dimension_changed,
@@ -70,7 +68,6 @@ def generate_embeddings(
     if reason:
         raise HTTPException(status_code=409, detail=reason)
     _refuse_while_job_running(conn)
-    fit_vector_table(conn)
     try:
         return refresh_embeddings(conn, body.statement_id)
     except EmbeddingsUnavailable as e:
@@ -97,10 +94,6 @@ def _run_reembed_job(job_id: str) -> None:
         )
         conn.commit()
 
-        # A dimension change (e.g. nomic 768 → bge-small 384) rebuilds vec_items
-        # before any vector is written.
-        ensure_vec_dimension(conn)
-
         def progress(processed: int, total: int) -> None:
             conn.execute(
                 "UPDATE annotation_jobs SET processed=?, total=?, updated_at=datetime('now') WHERE id = ?",
@@ -108,7 +101,7 @@ def _run_reembed_job(job_id: str) -> None:
             )
             conn.commit()
 
-        result = refresh_embeddings(conn, progress_cb=progress)
+        result = refresh_embeddings(conn, progress_cb=progress, saved=True)
         conn.execute(
             """UPDATE annotation_jobs
                SET status='completed', processed=?, total=?, result=?, updated_at=datetime('now')
@@ -202,8 +195,10 @@ def start_reembed_job(
     'reembed') under the same single-job guard: RAG retrieval is meaningless
     mid-rebuild, so annotation must wait its turn. No label changes: what is
     categorised becomes an example to match with, and what waits goes on waiting. Poll
-    GET /api/annotations/jobs/{id} for progress.
+    GET /api/annotations/jobs/{id} for progress. 409 with a plain reason when matching cannot run.
     """
+    if reason := matching_unavailable_reason():
+        raise HTTPException(status_code=409, detail=reason)
     inflight, scheduled_job_id = enqueue_reembed_job(conn, save_restore_point=True)
     if inflight is not None:
         return {"job_id": inflight["id"], "status": inflight["status"], "kind": inflight["kind"]}

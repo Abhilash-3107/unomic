@@ -291,6 +291,7 @@ describe('AnnotationJobProvider', () => {
 
   it.each([
     ['the model stopped answering', { result: { llm_error: 'connection refused' } }, { stopped: true, failed: false }],
+    ['similar ones could not be matched', { result: { matching_failed: true } }, { matchingFailed: true, stopped: false }],
     ['the run failed', { status: 'failed', error: 'disk full' }, { stopped: false, failed: true }],
   ])('says at the end that %s', async (_name, how, expected) => {
     server.jobs = [job('a', { processed: 3, total: 30 })]

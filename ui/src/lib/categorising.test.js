@@ -51,6 +51,14 @@ describe('the time left', () => {
     expect(seen[80].left).toBe(6) // 81 left: 5.4 minutes, coming down from 6
   })
 
+  it('does not blame the model while the run gets ready, and begins to count once it has', () => {
+    const ready = watch({ total: 0, decided: () => 0, seconds: 90 })
+    expect(ready.some(p => p.slow)).toBe(false)
+    const seen = watch({ total: 30, decided: () => 0, seconds: 30, from: 91, before: ready.at(-1) })
+    expect(seen[15].slow).toBe(false)
+    expect(seen[30].slow).toBe(true)
+  })
+
   it('goes away when the model stops answering, says so, and comes back after', () => {
     const decided = s => (s < 60 ? Math.floor(s / 3) : s < 120 ? 20 : 20 + Math.floor((s - 120) / 3) + 1)
     const seen = watch({ total: 180, decided, seconds: 150 })

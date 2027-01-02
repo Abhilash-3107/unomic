@@ -23,11 +23,8 @@ const MATCH_PROVIDERS = [
   { id: 'none', label: 'Off', hint: 'Similar transactions are not matched. Your rules still work.' },
 ]
 
-const MATCHING_STATE = {
-  ok: 'It is working.',
-  unavailable: "It isn't working right now.",
-  off: 'It is turned off.',
-}
+// Whether there is matching to miss, and it cannot run. Without a model there is none.
+const cannotMatch = (saved, health) => saved?.llm_provider !== 'none' && health?.embeddings === 'unavailable'
 
 // A sentence on what is sorting payments right now, from the saved settings and what the
 // server can reach, and one more when similar ones cannot be matched. Plain words first; the
@@ -70,8 +67,7 @@ function AiStatus({ saved, health, reach }) {
       />
       <span>
         {text}
-        {/* Without a model there is no matching to miss. */}
-        {saved.llm_provider !== 'none' && health?.embeddings === 'unavailable' && (
+        {cannotMatch(saved, health) && (
           <span className="mt-1 block text-muted">Similar transactions are not being matched. {health.embeddings_message}</span>
         )}
       </span>
@@ -82,8 +78,9 @@ function AiStatus({ saved, health, reach }) {
 // How many categorised transactions are ready to match against, and the one way to get
 // the rest ready. Only categorised ones count: they are the ones that serve as
 // examples. Update now is there only when something is missing, and says why
-// when it can't run (matching off or unreachable, or a job holding the line).
-function MatchingCoverage({ reloadKey }) {
+// when it can't run (matching off or unreachable, or a job holding the line), unless the
+// sentence at the top has `said` that already.
+function MatchingCoverage({ reloadKey, said }) {
   const toast = useToast()
   const jobActive = !!useAnnotationJob()?.job
   const [coverage, setCoverage] = useState(null)
@@ -122,7 +119,7 @@ function MatchingCoverage({ reloadKey }) {
       <p className="num text-sm text-ink">
         {coverage.ready} of {count(coverage.total, 'transaction')} ready to match
       </p>
-      {missing && (
+      {missing && !(coverage.unavailable && said) && (
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
           <Button
             size="sm"
@@ -298,7 +295,6 @@ function ModelForm() {
               <p className="text-sm text-muted">
                 Unomic compares a new transaction with ones you already categorised, so it
                 can categorise similar ones on its own.
-                {MATCHING_STATE[health?.embeddings] && ` ${MATCHING_STATE[health.embeddings]}`}
               </p>
             </div>
 
@@ -331,7 +327,7 @@ function ModelForm() {
 
             <div>
               <h3 className="mb-1 text-sm font-medium text-ink">Ready to match</h3>
-              <MatchingCoverage reloadKey={saved?.embedding_provider} />
+              <MatchingCoverage reloadKey={saved?.embedding_provider} said={cannotMatch(saved, health)} />
             </div>
           </div>
         )}

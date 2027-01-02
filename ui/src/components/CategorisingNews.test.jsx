@@ -25,6 +25,7 @@ async function endedOn(path, ended = over(), state = null) {
 describe('CategorisingNews', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.clear()
     Object.assign(jobCtx, { run: null, ended: null })
     queue.entries = []
     api.get.mockResolvedValue({ unsorted: 3, guesses: 9, set_aside: 2 })
@@ -58,6 +59,15 @@ describe('CategorisingNews', () => {
     expect(toast).toHaveBeenLastCalledWith(expect.stringContaining('Your AI model stopped answering'), 'info', expect.objectContaining({ duration: 0 }))
     await endedOn('/transactions', over({ failed: true }))
     expect(toast).toHaveBeenLastCalledWith(expect.stringContaining('Categorising stopped before it was done'), 'error', expect.objectContaining({ duration: 0 }))
+  })
+
+  it('says once that similar ones could not be matched, until matching has worked again', async () => {
+    const done = 'Categorising is done. 12 transactions to check.'
+    const unmatched = ' Similar transactions could not be matched this time.'
+    // Where nothing is said, it is not used up.
+    await endedOn('/transactions', over({ matchingFailed: true, shown: false }))
+    for (const matchingFailed of [true, true, false, true]) await endedOn('/transactions', over({ matchingFailed }))
+    expect(toast.mock.calls.map(c => c[0])).toEqual([done + unmatched, done, done, done + unmatched])
   })
 
   it.each([

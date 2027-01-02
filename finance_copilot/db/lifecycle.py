@@ -47,7 +47,7 @@ def reconcile_database(conn: sqlite3.Connection, *, after_restore: bool = False)
     mend_matching(conn)
     conn.commit()
     # The vector table must match the active embedding model's dimension.
-    fit_vector_table(conn, after_restore=after_restore)
+    fit_vector_table(conn, saved=after_restore)
     # Thirty days pass whether or not anything else is deleted meanwhile.
     purge_expired(conn)
     prune_changes(conn)
@@ -72,11 +72,11 @@ def reconcile_database(conn: sqlite3.Connection, *, after_restore: bool = False)
     drop_orphaned(conn)
 
 
-def fit_vector_table(conn: sqlite3.Connection, *, after_restore: bool = False) -> None:
+def fit_vector_table(conn: sqlite3.Connection, *, saved: bool = False) -> None:
     """Clear the vector memory when the active model's vectors are another size. A
     restore point is saved first; when it cannot be, the memory stays as it is and the
-    app starts anyway. After a restore there is nothing to save: the file the ledger
-    came from still holds these vectors."""
+    app starts anyway. `saved`: a restore point has these vectors already, or after a
+    restore the file that the ledger came from does."""
     from finance_copilot.config import settings
     from finance_copilot.db.queries.embeddings import (
         ensure_vec_dimension,
@@ -84,13 +84,16 @@ def fit_vector_table(conn: sqlite3.Connection, *, after_restore: bool = False) -
         vec_dimension_changed,
     )
     from finance_copilot.db.restore_points import RestorePointError, create_restore_point
+    from finance_copilot.pipeline import embed
 
+    embed.table_problem = None
     if settings.embedding_provider == "none" or not vec_dimension_changed(conn):
         return  # while matching is off its memory is kept for when it is turned on again
-    if has_embeddings(conn) and not after_restore:
+    if has_embeddings(conn) and not saved:
         try:
             create_restore_point(conn, reason="clear_matching", label="Before clearing matching for a new model")
         except RestorePointError:
+            embed.table_problem = embed.NO_ROOM_TO_CHANGE
             logger.warning("embedding dimension changed, but the old vector memory was kept: no restore point")
             return
     ensure_vec_dimension(conn)

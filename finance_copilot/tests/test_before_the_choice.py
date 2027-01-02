@@ -162,7 +162,7 @@ ROUTES = {
     "PATCH /api/policies/{po1}": ({"json": {"enabled": True}}, 200),
     "DELETE /api/policies/{po1}": ({}, 200),
     "POST /api/embeddings/generate": ({"json": {}}, 409),
-    "POST /api/embeddings/reembed": ({}, 202),
+    "POST /api/embeddings/reembed": ({}, 409),
     "POST /api/categories": ({"json": {"name": "Hobbies"}}, 201),
     "POST /api/categories/subcategories": (
         lambda _: {"json": {"parent_id": category_id("Shopping"), "name": "Books"}}, 201),
