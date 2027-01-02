@@ -150,6 +150,7 @@ ROUTES = {
     "PATCH /api/groups/{g1}/members/{done}": ({"json": {"people": ["p1"]}}, 200),
     "DELETE /api/groups/{g1}/members/{done}": ({}, 200),
     "POST /api/people": ({"json": {"name": "Kiran", "upi": "kiran sample", "relationship": "Friend"}}, 201),
+    "POST /api/people/who": ({"json": {"transaction_ids": ["namesake"], "name": "Kiran", "relationship": "Friend"}}, 200),
     "PATCH /api/people/{p1}": ({"json": {"relationship": "Friend"}}, 200),
     "DELETE /api/people/{p1}": ({}, 200),
     "POST /api/rules/preview": ({"json": {"pattern": "books", "category": "Shopping"}}, 200),
@@ -205,8 +206,8 @@ def shape(path):
 
 
 def test_every_route_is_covered():
-    there = {f"{method} {shape(r.path)}" for r in app.routes if r.path.startswith("/api/")
-             for method in (getattr(r, "methods", None) or set()) & WRITES}
+    there = {f"{method.upper()} {shape(path)}" for path, methods in app.openapi()["paths"].items()
+             for method in methods if path.startswith("/api/") and method.upper() in WRITES}
     assert there == {shape(route) for route in ROUTES}
 
 

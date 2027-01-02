@@ -773,9 +773,11 @@ def test_the_key_leaves_memory_before_the_address_changes(conn, order):
     assert order[0] == "llm_api_key" and settings.llm_api_key == ""
 
 
-def test_the_key_is_reset_first_after_a_restore_and_a_delete(conn, order):
+def test_the_key_is_reset_first_after_a_restore_and_a_delete(conn, order, monkeypatch):
     from finance_copilot.db.lifecycle import reconcile_database
 
+    # A restore refreshes matching in the background, and nothing is deleted while that runs.
+    monkeypatch.setattr("finance_copilot.api.routes.embeddings.refresh_stale_embeddings_in_background", lambda: None)
     with_key(conn)
     order.clear()
     reconcile_database(conn, after_restore=True)

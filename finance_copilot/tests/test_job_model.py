@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from array import array
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -535,10 +536,8 @@ class TestMatching:
 
         class Embedder:
             def embed(self, texts):
-                import numpy
-
                 built_in.extend(texts)
-                return [numpy.array([1.0] + [0.0] * 383)] * len(texts)
+                return [array("f", [1.0] + [0.0] * 383)] * len(texts)
 
         monkeypatch.setattr(embed, "_get_local_embedder", Embedder)
         monkeypatch.setattr(embed, "local_embeddings_installed", lambda: True)

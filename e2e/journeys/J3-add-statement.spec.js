@@ -145,7 +145,7 @@ test.describe('J3 add a statement', () => {
     expect(files.some(f => f.endsWith('finance.db'))).toBe(true)
     expect(files.filter(f => f.endsWith('.pdf'))).toEqual([])
     expect(files.filter(f => readFileSync(f).includes('MARKED-'))).toEqual([])
-    expect(app.serverLog()).toContain('/api/statements/upload')
+    expect(app.serverLog()).toContain('auto_annotate done') // it is the log of this run
     expect(app.serverLog()).not.toContain('MARKED-')
     expect(printed.join()).not.toContain('MARKED-')
     const kept = await page.context().storageState({ indexedDB: true })
