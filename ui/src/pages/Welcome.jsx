@@ -10,7 +10,7 @@ import { useModelChosen } from '../contexts/ModelChosenContext.jsx'
 import { useMonthStates } from '../contexts/MonthStatesContext.jsx'
 import { useToast } from '../contexts/ToastContext.jsx'
 import ModelChoice from '../components/ModelChoice.jsx'
-import YourNameFields from '../components/YourNameFields.jsx'
+import YourNameField from '../components/YourNameField.jsx'
 import { Button, InlineError, Skeleton } from '../components/ui'
 import { couldnt } from '../lib/errors.js'
 import { focusTitle } from '../lib/focusTitle.js'
@@ -19,7 +19,7 @@ import { useYourName } from '../lib/useYourName.js'
 
 const TITLE = 'text-[1.625rem] font-medium leading-tight tracking-[-0.015em] text-balance text-ink outline-none max-nav:text-[1.3125rem]'
 
-// First the name. Both fields can be left empty.
+// First the name. It can be left empty.
 function YourName({ onDone }) {
   const toast = useToast()
   const form = useYourName()
@@ -42,7 +42,7 @@ function YourName({ onDone }) {
   return (
     <form onSubmit={submit}>
       <h1 className={TITLE}>Welcome to Unomic</h1>
-      <div className="mt-8"><YourNameFields form={form} autoFocus /></div>
+      <div className="mt-8"><YourNameField form={form} autoFocus /></div>
       <div className="mt-8 flex flex-wrap gap-2">
         <Button type="submit" variant="primary" loading={saving}>Continue</Button>
         <Button variant="ghost" onClick={onDone}>Skip</Button>

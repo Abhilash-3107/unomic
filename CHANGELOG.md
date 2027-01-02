@@ -13,7 +13,8 @@ Your transactions, balances and categories stay as they are, and so does the AI 
   Nothing is categorised until that is answered, and it is asked only once.
 - With no AI model, the built-in rules, your own rules and remembered payees do the work.
 - Transfers to an account in your own name are suggested as self transfers, and wait in Check until you confirm them.
-  You can give or change your name in Settings > Your data.
+  You give your full name once, and it is found however the bank prints it: surname first, with a middle name or initials, cut short, or spelled a little differently.
+  You can give or change it in Settings > Your data.
 - A locked PDF asks for its password in a pop-up.
   The password is never stored.
 

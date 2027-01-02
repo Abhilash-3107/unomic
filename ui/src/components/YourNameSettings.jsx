@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import YourNameFields from './YourNameFields.jsx'
+import YourNameField from './YourNameField.jsx'
 import { Button, InlineError, Skeleton } from './ui'
 import { couldnt } from '../lib/errors.js'
 import { useYourName } from '../lib/useYourName.js'
@@ -30,7 +30,7 @@ export default function YourNameSettings() {
         : !form.you ? <Skeleton lines={3} label="Loading your name" />
           : (
             <form onSubmit={submit} className="max-w-xl space-y-4">
-              <YourNameFields form={form} />
+              <YourNameField form={form} />
               {failure && <p role="alert" className="text-sm text-negative">{couldnt('save your name', failure)}</p>}
               {/* Off, and still holding the keyboard after a save. */}
               <Button type="submit" variant="primary" loading={saving} aria-disabled={saving || !form.changed || undefined}>Save</Button>

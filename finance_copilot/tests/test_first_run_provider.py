@@ -349,7 +349,7 @@ class TestWhatIsAddedBeforeTheChoice:
             conn.execute("UPDATE transactions SET counterparty_key = 'KIRAN SAMPLE' WHERE id = 'other'")
             conn.commit()
         friend = client.post("/api/people", json={"name": "Corner", "upi": "corner bo", "relationship": "Friend"}).json()
-        you = client.put("/api/config/you", json={"name": "Kiran", "bank_name": "Kiran Sample"}).json()
+        you = client.put("/api/config/you", json={"name": "Kiran Sample"}).json()
         assert you["updated"] == 0
         # Changed while it waits: it is the person as they are then that counts.
         client.patch(f"/api/people/{friend['id']}", json={"relationship": "Brother"})

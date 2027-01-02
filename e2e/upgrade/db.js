@@ -190,10 +190,10 @@ if table("app_settings"):
 if tables["chat_messages"] is not None:
     ask_ai["traces"] = conn.execute("SELECT COUNT(*) FROM chat_messages WHERE trace_json IS NOT NULL").fetchone()[0]
 
-# Who the user is: what to call them, and their name as the bank prints it.
+# Who the user is.
 you = {}
 if table("app_settings"):
-    you = dict(conn.execute("SELECT key, value FROM app_settings WHERE key IN ('your_name', 'your_bank_name')").fetchall())
+    you = dict(conn.execute("SELECT key, value FROM app_settings WHERE key = 'your_name'").fetchall())
 
 lock = {row["id"]: attempts(row["id"]) for row in closed}
 print(json.dumps({"you": you, "askAi": ask_ai, "assistant": access, "changeSets": changes, "statementBin": binned, "closedMonths": closed, "monthEvents": events, "lock": lock, "annotationRows": ids, "snoozedAt": snoozed, "schema": schema, "feedbackStats": feedback, "matchingVectors": vectors}, sort_keys=True))

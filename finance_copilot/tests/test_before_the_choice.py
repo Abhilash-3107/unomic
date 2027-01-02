@@ -183,7 +183,7 @@ ROUTES = {
     "DELETE /api/chat/conversations/{none}": ({}, 404),
     "POST /api/chat/conversations/{none}/messages": ({"json": {"text": "Hello"}}, 404),
     "PUT /api/config": ({"json": {"confidence_threshold": 0.2}}, 200),
-    "PUT /api/config/you": ({"json": {"name": "Una", "bank_name": "Kiran Sample"}}, 200),
+    "PUT /api/config/you": ({"json": {"name": "Kiran Sample"}}, 200),
     "PUT /api/config/llm": ({"json": {"ollama_model": "another"}}, 200),  # not the choice itself
     "POST /api/config/llm/test": ({"json": {"llm_provider": "none"}}, 200),
     "DELETE /api/assistant/permissions": ({}, 200),

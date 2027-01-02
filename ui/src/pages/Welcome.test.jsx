@@ -32,7 +32,7 @@ const LLM = {
 }
 let server
 const serve = (over = {}) => {
-  server = { '/config': { model_chosen: false }, '/config/llm': LLM, '/health': { ollama: 'ok' }, '/config/you': { name: '', bank_name: '' }, '/config/llm/reach': { ok: true, detail: '' }, ...over }
+  server = { '/config': { model_chosen: false }, '/config/llm': LLM, '/health': { ollama: 'ok' }, '/config/you': { name: '' }, '/config/llm/reach': { ok: true, detail: '' }, ...over }
   mockApi.get.mockImplementation(path => (server[path] instanceof Error ? Promise.reject(server[path]) : Promise.resolve(server[path])))
   mockApi.put.mockImplementation((path, body) => Promise.resolve(path === '/config/llm' ? { ...LLM, ...body } : body))
   mockApi.post.mockResolvedValue({ ok: true, detail: '' })
@@ -126,18 +126,14 @@ describe('who is sent to the first run', () => {
 describe('the name', () => {
   const field = name => screen.getByRole('textbox', { name })
 
-  it('fills the bank name from the first until it is edited, and saves both', async () => {
+  it('asks for the name once, and saves it', async () => {
     const user = userEvent.setup()
     await open('/welcome')
-    expect(field('What should we call you?')).toHaveFocus()
-    await user.keyboard('Tara')
-    expect(field('Your name as your bank prints it')).toHaveValue('Tara')
-    await user.type(field('Your name as your bank prints it'), ' Example Name')
-    await user.type(field('What should we call you?'), '!')
-    expect(field('Your name as your bank prints it')).toHaveValue('Tara Example Name')
-    await user.keyboard('{Enter}')
+    expect(field('Your full name')).toHaveFocus()
+    expect(screen.getAllByRole('textbox')).toHaveLength(1)
+    await user.keyboard('Tara Example Name{Enter}')
     await waitFor(() => expect(at()).toBe('/welcome/ai'))
-    expect(mockApi.put).toHaveBeenCalledWith('/config/you', { name: 'Tara!', bank_name: 'Tara Example Name' })
+    expect(mockApi.put).toHaveBeenCalledWith('/config/you', { name: 'Tara Example Name' })
   })
 
   it.each(['Continue', 'Skip'])('can be left empty with %s, and then nothing is saved', async button => {
@@ -148,11 +144,11 @@ describe('the name', () => {
     expect(mockApi.put).not.toHaveBeenCalled()
   })
 
-  it('goes on when the names cannot be read or saved', async () => {
+  it('goes on when the name cannot be read or saved', async () => {
     serve({ '/config/you': refusal(500, 'The server had a problem') })
     mockApi.put.mockRejectedValueOnce(refusal(500, 'The server had a problem'))
     await open('/welcome')
-    fireEvent.change(field('What should we call you?'), { target: { value: 'Tara' } })
+    fireEvent.change(field('Your full name'), { target: { value: 'Tara' } })
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await waitFor(() => expect(at()).toBe('/welcome/ai'))
     await screen.findByRole('radio', { name: /^No AI model/ })
@@ -160,22 +156,19 @@ describe('the name', () => {
   })
 
   it('shows what was given before', async () => {
-    serve({ '/config/you': { name: 'Tara', bank_name: 'TARA EXAMPLE' } })
+    serve({ '/config/you': { name: 'Tara Example' } })
     await open('/welcome')
-    await waitFor(() => expect(field('What should we call you?')).toHaveValue('Tara'))
-    expect(field('Your name as your bank prints it')).toHaveValue('TARA EXAMPLE')
+    await waitFor(() => expect(field('Your full name')).toHaveValue('Tara Example'))
   })
 
-  it('takes a name away when both are emptied, and takes no longer one than is kept', async () => {
-    serve({ '/config/you': { name: 'Tara', bank_name: 'TARA EXAMPLE' } })
+  it('takes a name away when it is emptied, and takes no longer one than is kept', async () => {
+    serve({ '/config/you': { name: 'Tara Example' } })
     await open('/welcome')
-    await waitFor(() => expect(field('What should we call you?')).toHaveValue('Tara'))
-    for (const label of ['What should we call you?', 'Your name as your bank prints it']) {
-      expect(field(label)).toHaveAttribute('maxlength', '80')
-      fireEvent.change(field(label), { target: { value: '' } })
-    }
+    await waitFor(() => expect(field('Your full name')).toHaveValue('Tara Example'))
+    expect(field('Your full name')).toHaveAttribute('maxlength', '80')
+    fireEvent.change(field('Your full name'), { target: { value: '' } })
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
-    await waitFor(() => expect(mockApi.put).toHaveBeenCalledWith('/config/you', { name: '', bank_name: '' }))
+    await waitFor(() => expect(mockApi.put).toHaveBeenCalledWith('/config/you', { name: '' }))
     await screen.findByRole('radio', { name: /^No AI model/ })
   })
 })

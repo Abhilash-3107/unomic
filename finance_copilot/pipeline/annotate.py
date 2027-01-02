@@ -21,7 +21,7 @@ from finance_copilot.db.queries.annotations import (
     insert_annotation,
     replace_machine_annotation,
 )
-from finance_copilot.db.queries.app_settings import get_confidence_threshold, get_you
+from finance_copilot.db.queries.app_settings import get_confidence_threshold, get_your_name
 from finance_copilot.db.queries.categories import get_category_names_flat
 from finance_copilot.db.queries.common import (
     OWN_ENTRY_STAGE,
@@ -196,7 +196,7 @@ _SELF_GUESS_STAGES = {"name": "own_name", "number": OWN_ENTRY_STAGE}
 
 
 def _known_person(
-    txn: TxnRow, known_people: list[tuple[str, str, str | None]], bank_name: str = "",
+    txn: TxnRow, known_people: list[tuple[str, str, str | None]], own_name: str = "",
 ) -> _KnownPerson | None:
     """The known person a transaction is with. One who surely matches goes before a guess
     that it is the user.
@@ -225,7 +225,7 @@ def _known_person(
         category, subcategory = relationship_category(relationship)
         how = "sure"
         if is_self_relationship(relationship):
-            how = self_person_matches(token, vpa, counterparty_key, desc, bank_name)
+            how = self_person_matches(token, vpa, counterparty_key, desc, own_name)
             if how is None or (not counterparty_key and _says_more_than_the_channel(apply_rules(txn))):
                 continue
             tags = ["transfer", "self"]
@@ -245,9 +245,9 @@ def _known_person(
 
 
 def _match_known_person(
-    txn: TxnRow, known_people: list[tuple[str, str, str | None]], bank_name: str = "",
+    txn: TxnRow, known_people: list[tuple[str, str, str | None]], own_name: str = "",
 ) -> AnnotationCreate | None:
-    found = _known_person(txn, known_people, bank_name)
+    found = _known_person(txn, known_people, own_name)
     return found and found.label
 
 
@@ -284,20 +284,20 @@ def _says_more_than_the_channel(rule: AnnotationCreate | None) -> bool:
     return rule is not None and (rule.category, rule.subcategory) not in _PERSON_LABELS
 
 
-def _names_the_user(bank_name: str, txn: TxnRow) -> bool:
+def _names_the_user(own_name: str, txn: TxnRow) -> bool:
     if txn["counterparty_key"]:
-        return is_own_name(bank_name, txn["counterparty_key"])
-    return own_name_in_line(bank_name, txn["raw_description"])
+        return is_own_name(own_name, txn["counterparty_key"])
+    return own_name_in_line(own_name, txn["raw_description"])
 
 
 def _own_name_guess(
-    conn: sqlite3.Connection, txn: TxnRow, bank_name: str, rule: AnnotationCreate | None, as_of: str | None,
+    conn: sqlite3.Connection, txn: TxnRow, own_name: str, rule: AnnotationCreate | None, as_of: str | None,
 ) -> AnnotationCreate | None:
     """Self Transfers when the payee is the user's own name, as a guess that always waits:
     a namesake is possible, and the money would be left out of spending. Not for a payee
     the user's answers say is someone else. A whole line holds more than the payee, so
     there a built-in `rule` that says what the money was for stands."""
-    if not _names_the_user(bank_name, txn):
+    if not _names_the_user(own_name, txn):
         return None
     category, subcategory = relationship_category(SELF_RELATIONSHIP)
     if txn["counterparty_key"]:
@@ -319,7 +319,7 @@ def settled_before_learning(conn: sqlite3.Connection, txn: TxnRow) -> bool:
     what was learned about its payee is never asked."""
     stage = load_stage_context(conn)
     return (match_user_rule(stage.user_rules, txn) is not None
-            or _match_known_person(txn, stage.known_people, stage.bank_name) is not None)
+            or _match_known_person(txn, stage.known_people, stage.own_name) is not None)
 
 
 def rule_annotation(
@@ -330,7 +330,7 @@ def rule_annotation(
     policies: list[dict] | None = None,
     *,
     as_of: str | None,
-    bank_name: str | None = None,
+    own_name: str | None = None,
 ) -> tuple[AnnotationCreate | None, ReasoningTrace | None]:
     """Stage 1: the user's own rules, then known-person match or keyword rule,
     with the person-history gate, then learned merchant memory, then a guess by the
@@ -342,8 +342,8 @@ def rule_annotation(
     everything known now counts.
 
     User-authored rules go first: what the user wrote on purpose beats every
-    built-in heuristic. `user_rules` and `bank_name` (the user's name as the bank
-    prints it) are loaded once per run by auto_annotate; left as None they are read here.
+    built-in heuristic. `user_rules` and `own_name` (the user's full name)
+    are loaded once per run by auto_annotate; left as None they are read here.
 
     The person rule labels by *mechanism* (a payment to a known person →
     Transfers) but humans label by *purpose* (the same payment can be
@@ -365,9 +365,9 @@ def rule_annotation(
         )
         return ann, trace
 
-    if bank_name is None:
-        bank_name = get_you(conn)["bank_name"]
-    person = _known_person(txn, known_people, bank_name)
+    if own_name is None:
+        own_name = get_your_name(conn)
+    person = _known_person(txn, known_people, own_name)
     person_result = person and person.label
     result = person_result or apply_rules(txn)
 
@@ -412,7 +412,7 @@ def rule_annotation(
 
     # Stage 1.55 - the user's own name. Over a keyword rule, which went by the note.
     if person_result is None:
-        own = _own_name_guess(conn, txn, bank_name, result, as_of)
+        own = _own_name_guess(conn, txn, own_name, result, as_of)
         if own is not None:
             return own, ReasoningTrace(
                 stage="own_name", final_confidence=own.confidence, matched_rule="your own name",
@@ -768,7 +768,7 @@ def auto_annotate(
     def _by_rules(batch: list[TxnRow]) -> list[tuple[AnnotationCreate | None, ReasoningTrace | None]]:
         stage = load_stage_context(conn)
         return [rule_annotation(
-            conn, txn, stage.known_people, stage.user_rules, stage.policies, as_of=None, bank_name=stage.bank_name,
+            conn, txn, stage.known_people, stage.user_rules, stage.policies, as_of=None, own_name=stage.own_name,
         ) for txn in batch]
 
     def _written_by_others() -> int:
@@ -1613,7 +1613,7 @@ class StageContext:
     user_rules: list[dict]
     policies: list[dict]
     category_list: list[str]
-    bank_name: str  # the user's own, or empty
+    own_name: str  # the user's own, or empty
 
 
 def load_stage_context(conn: sqlite3.Connection) -> StageContext:
@@ -1622,7 +1622,7 @@ def load_stage_context(conn: sqlite3.Connection) -> StageContext:
         user_rules=list_user_rules(conn, enabled_only=True),
         policies=list_policies(conn, enabled_only=True),
         category_list=get_category_names_flat(conn),
-        bank_name=get_you(conn)["bank_name"],
+        own_name=get_your_name(conn),
     )
 
 
@@ -1769,7 +1769,7 @@ def _decided_by_rules_again(
     kept: list[_Decision] = []
     for txn, result, trace in decisions:
         again, why = rule_annotation(
-            conn, txn, stage.known_people, stage.user_rules, stage.policies, as_of=None, bank_name=stage.bank_name)
+            conn, txn, stage.known_people, stage.user_rules, stage.policies, as_of=None, own_name=stage.own_name)
         if again is None:
             if result is None or result.source == "rag_direct":
                 kept.append((txn, result, trace))
@@ -1833,7 +1833,7 @@ def reevaluate_machine_labels(
         if txn["annotation_id"] is not None and txn["old_source"] not in may:
             continue
         result, trace = rule_annotation(
-            conn, txn, stage.known_people, stage.user_rules, stage.policies, as_of=None, bank_name=stage.bank_name,
+            conn, txn, stage.known_people, stage.user_rules, stage.policies, as_of=None, own_name=stage.own_name,
         )
         if result is None and not retrieval:
             if txn["old_source"] == "policy" and txn["old_confidence"] >= threshold:
@@ -2028,10 +2028,10 @@ def apply_own_name(conn: sqlite3.Connection) -> list[str]:
     early = held_until_choice(conn, [row["id"] for row in found])
     for row in found:
         txn = dict(row)
-        if txn["id"] in early or _names_the_user(stage.bank_name, txn) == bool(txn["by_own_name"]):
+        if txn["id"] in early or _names_the_user(stage.own_name, txn) == bool(txn["by_own_name"]):
             continue
         result, trace = rule_annotation(
-            conn, txn, stage.known_people, stage.user_rules, stage.policies, as_of=None, bank_name=stage.bank_name)
+            conn, txn, stage.known_people, stage.user_rules, stage.policies, as_of=None, own_name=stage.own_name)
         if not txn["by_own_name"] and (trace is None or trace.stage != "own_name"):
             continue  # a person or an answer of the user's says who it is
         if result is not None and txn["by_own_name"] and result.confidence <= OWN_NAME_CONFIDENCE:
@@ -2096,13 +2096,13 @@ def apply_person(conn: sqlite3.Connection, before: dict | None, person: dict) ->
             continue
         if match_user_rule(stage.user_rules, txn) is not None:
             continue
-        found = _known_person(txn, stage.known_people, stage.bank_name)
+        found = _known_person(txn, stage.known_people, stage.own_name)
         if txn_id in let_go or found is None:
             # Left out by the new match, or a line that only mentions the user.
             if not by_person:
                 continue
             result, trace = rule_annotation(
-                conn, txn, stage.known_people, stage.user_rules, stage.policies, as_of=None, bank_name=stage.bank_name)
+                conn, txn, stage.known_people, stage.user_rules, stage.policies, as_of=None, own_name=stage.own_name)
         elif found.name != person["name"]:
             continue  # someone with a closer match has it
         else:

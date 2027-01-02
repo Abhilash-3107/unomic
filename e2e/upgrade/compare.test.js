@@ -907,7 +907,7 @@ function ledgerOfStatements() {
     statementBin: [],
     assistant: { mode: null, hasToken: false, permissions: [] },
     askAi: { settings: [], traces: 0 },
-    you: { your_name: 'Sam', your_bank_name: 'Sam Example' },
+    you: { your_name: 'Sam Example' },
   }
   const figure = (over) => ({
     in: 2000, out: 1000, invested: 500, kept: 500, keptHeadline: 500, otherIn: 0, unsortedIn: 0, comparison: null, comparisonNote: [], whatChanged: [],
@@ -966,7 +966,7 @@ for (const [name, damage, message] of [
   ['a table of Solon is missing', (a) => { a.facts.schema.tableRows.chat_messages = null }, /the chat_messages table does not exist/],
   ['the upgrade agrees to a cloud hosted model', (a) => { a.facts.askAi.settings = ['chat_consent'] }, /Solon has settings after the upgrade: chat_consent/],
   ["the user's name is lost", (a) => { a.facts.you = {} }, /you\.your_name/],
-  ["the user's name at the bank changes", (a) => { a.facts.you.your_bank_name = 'Sam' }, /you\.your_bank_name/],
+  ["the user's name changes", (a) => { a.facts.you.your_name = 'Sam' }, /you\.your_name/],
   ['a message holds what was sent', (a) => { a.facts.askAi.traces = 1 }, /1 messages hold a record of what was sent/],
   ['what Solon stores is not read', (a) => { delete a.facts.askAi }, /what Solon stores was not read/],
   ['the old backup is not restored', (a) => { delete a.copies.restored }, /the backup of the previous release was not restored/],

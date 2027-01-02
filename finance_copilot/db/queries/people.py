@@ -343,50 +343,110 @@ def _name_words(name: str | None) -> list[str]:
     return without_title(re.sub("[.-]", " ", plain.casefold()).split())
 
 
-def is_own_name(bank_name: str | None, payee: str | None) -> bool:
-    """Whether a payee is the user's own full name as the bank prints it, or that name cut
-    short at the end: then at least one whole word (an initial is none) and three letters
-    of a later one are left. Never one word, so never a first name or a surname alone, and
-    never a longer name. The caller only guesses from it: a namesake is possible."""
-    own, printed = _name_words(bank_name), _name_words(payee)
-    if len(own) < 2 or len(printed) < 2:
-        return False
-    if printed == own:
+def first_name(name: str) -> str:
+    """What to call someone by their full name: its first word that is no title or initial."""
+    words = without_title(name.split())
+    return next((word for word in words if len(word.strip(".")) > 1), " ".join(words))
+
+
+# Spellings of one sound that differ between a bank's print and how people write their name.
+_SAME_SOUND = (("ee", "i"), ("oo", "u"), ("ph", "f"), ("w", "v"))
+_NEAR_LETTERS = 5  # a shorter word with a letter more or less is mostly another name
+
+
+def _nearly(a: str, b: str) -> bool:
+    """Whether two words are one name spelled in two ways: the same but for sounds written
+    differently, or for one letter inside that is missing or swapped with its neighbour.
+    Another letter in its place is another name (Meena and Meera), and so is another end
+    (Sunil and Sunila)."""
+    for written, sound in _SAME_SOUND:
+        a, b = a.replace(written, sound), b.replace(written, sound)
+    if a == b:
         return True
-    if not " ".join(own).startswith(" ".join(printed)):
+    if min(len(a), len(b)) < _NEAR_LETTERS or a[0] != b[0] or a[-1] != b[-1]:
         return False
-    told = [len(word) for word in printed if len(word) > 1]  # initials tell nobody apart
-    return len(told) >= 2 and told[-1] >= CUT_LETTERS and len(printed[-1]) > 1
+    if len(a) < len(b):
+        a, b = b, a
+    i = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), len(b))
+    if len(a) == len(b):
+        return a[i:i + 2] == b[i:i + 2][::-1] and a[i + 2:] == b[i + 2:]
+    return a[i + 1:] == b[i:]
 
 
-def own_name_in_line(bank_name: str | None, raw_description: str | None) -> bool:
+@lru_cache(maxsize=4096)
+def is_own_name(name: str | None, payee: str | None) -> bool:
+    """Whether a payee is the user, by the full name they gave. Banks print one name in many
+    ways: surname first, without a middle name or with one the user left out, with initials,
+    cut short at the end, in one word, or spelled a little differently. All of those count.
+
+    Two whole words have to agree, so a first name or a surname alone never does, and one of
+    them is the first word of the name, so that family is not taken for the user. A word
+    that is not in the name makes it someone else's, except a middle name. The caller only
+    guesses from it: a namesake is possible."""
+    own, printed = _name_words(name), _name_words(payee)
+    if len(own) < 2 or not printed:
+        return False
+    if printed == own or (len("".join(own)) >= 8 and "".join(printed) == "".join(own)):
+        return True
+    pair: dict[int, int] = {}  # which word of the name each printed word is
+    whole = set()  # the words of the name that agree as words, not as initials
+    near = 0
+
+    def take(i: int, fits: Callable[[str], bool], *, as_word: bool = True) -> bool:
+        found = next((k for k, word in enumerate(own) if k not in pair.values() and fits(word)), None)
+        if found is None:
+            return False
+        pair[i] = found
+        if as_word:
+            whole.add(found)
+        return True
+
+    for i, word in enumerate(printed):
+        take(i, word.__eq__, as_word=len(word) > 1)
+    for i, word in enumerate(printed):
+        if i in pair:
+            continue
+        if i == len(printed) - 1 and len(word) >= CUT_LETTERS and take(i, lambda w, cut=word: w.startswith(cut)):
+            continue
+        if len(word) > 1 and not near and take(i, lambda w, p=word: len(w) > 1 and _nearly(w, p)):
+            near += 1
+            continue
+        take(i, lambda w, p=word: w[0] == p[0] and 1 in (len(w), len(p)), as_word=False)
+    complete = len(pair) == len(own)
+    if len(whole) < 2 or not (0 in whole or complete):
+        return False
+    # Before or after the name, a word more is a relative or a business.
+    return len(pair) == len(printed) or (complete and 0 in pair and len(printed) - 1 in pair)
+
+
+def own_name_in_line(name: str | None, raw_description: str | None) -> bool:
     """is_own_name for a line with no payee key, which may name more than one party."""
     def is_user(words: list[str]) -> bool:
         # "TO", "TRANSFER" and the like in front are no part of it, unless it begins so.
         while words:
-            if is_own_name(bank_name, " ".join(words)):
+            if is_own_name(name, " ".join(words)):
                 return True
             words = words[1:] if is_way_of_paying(words[0]) else []
         return False
 
-    return bool(bank_name) and _with_the_user(raw_description, is_user) is not None
+    return bool(name) and _with_the_user(raw_description, is_user) is not None
 
 
 def self_person_matches(
-    token: str, vpa: str | None, counterparty_key: str | None, desc: str, bank_name: str | None,
+    token: str, vpa: str | None, counterparty_key: str | None, desc: str, own_name: str | None,
 ) -> str | None:
     """person_token_matches for a person who is the user: "sure", or why it is only a guess,
     "name" or "number", or None. Self Transfers are left out of spending and income, so in a
     line with no payee key a name has to be who the money is with: the account holder is
     printed beside the other party on many a line. A match with a number in it, such as an
     account's, is looked for in the whole line, and is sure when the line names nobody but
-    the user, by `bank_name`."""
+    the user, by `own_name`."""
     if not person_token_matches(token, vpa, counterparty_key, desc):
         return None
     if counterparty_key or "@" in token or token.startswith(_EXACT):
         return "sure"
     if re.search(r"\d{3}", token):
-        others = [words for words in line_parts(desc) if not is_own_name(bank_name, " ".join(words))]
+        others = [words for words in line_parts(desc) if not is_own_name(own_name, " ".join(words))]
         return "number" if others else "sure"
     return _with_the_user(desc, lambda words: person_token_matches(token, None, None, " ".join(words)))
 

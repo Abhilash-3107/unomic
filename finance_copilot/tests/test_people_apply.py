@@ -13,7 +13,7 @@ from finance_copilot.actions import ActionError
 from finance_copilot.config import settings
 from finance_copilot.db.connection import get_connection, get_migrated_db
 from finance_copilot.db.queries import people
-from finance_copilot.db.queries.app_settings import set_you
+from finance_copilot.db.queries.app_settings import set_your_name
 from finance_copilot.db.queries.people import person_token_matches
 from finance_copilot.models.annotation import AnnotationCreate, ReasoningTrace
 from finance_copilot.pipeline import annotate
@@ -405,7 +405,7 @@ def test_the_users_own_entry_settles_only_a_line_that_says_nothing_else(app, mat
     _pay(conn, "a", None, raw=line, direction=direction)
     _pay(conn, "b", "OMKAR DESHPANDE", direction="debit" if direction == "credit" else "credit")
     conn.execute("UPDATE transactions SET statement_id = 's2' WHERE id = 'b'")
-    set_you(conn, bank_name="Vihaan Prakash Sathe" if match == "xx4321" else None)
+    set_your_name(conn, "Vihaan Prakash Sathe" if match == "xx4321" else "")
     conn.commit()
     made = _post(client, name="Me", upi=match, relationship="self")
     assert made["updated"] == 1 and (made["consequence"] is None) is (reason is not None)

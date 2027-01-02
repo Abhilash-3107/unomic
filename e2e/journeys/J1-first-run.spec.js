@@ -26,16 +26,13 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
   test('by keyboard: the name, then a model, then a statement is categorised by it', async ({ page, app }) => {
     await page.goto('/')
     await expect(page).toHaveURL(/#\/welcome$/)
-    await expect(page.getByRole('textbox', { name: 'What should we call you?' })).toBeFocused()
-    await page.keyboard.type('Tara')
-    await page.keyboard.press('Tab')
-    await expect(page.getByRole('textbox', { name: 'Your name as your bank prints it' })).toHaveValue('Tara')
-    await page.keyboard.press('End')
-    await page.keyboard.type(' Example Name')
+    await expect(page.getByRole('textbox', { name: 'Your full name' })).toBeFocused()
+    await expect(page.getByRole('textbox')).toHaveCount(1)
+    await page.keyboard.type('Tara Name')
     await page.keyboard.press('Enter')
 
     await expect(page.getByRole('heading', { level: 1, name: 'Which AI should categorise your transactions?' })).toBeFocused()
-    expect(await app.api.get('/config/you')).toEqual({ name: 'Tara', bank_name: 'Tara Example Name' })
+    expect(await app.api.get('/config/you')).toEqual({ name: 'Tara Name' })
     await expect(page.getByRole('radio')).toHaveCount(3)
     await expect(page.getByRole('radio', { checked: true })).toHaveCount(0)
     await page.getByRole('button', { name: 'Continue' }).focus()
@@ -73,13 +70,12 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
     await expect(page.getByRole('heading', { name: 'Which AI does the categorising' })).toBeVisible()
   })
 
-  for (const [what, name] of [['the name the bank prints', 'Tara Example Name'], ['a skipped name', '']]) {
+  for (const [what, name] of [['a name without the middle name the bank prints', 'Tara Name'], ['a skipped name', '']]) {
     test(`a first statement with a transfer to oneself, and ${what}`, async ({ page, app, tolerate }) => {
       await tolerate(/\/api\/statements\/upload/, 422) // a new spreadsheet asks for its account
       await open(page, '/welcome')
       if (name) {
-        await page.getByRole('textbox', { name: 'What should we call you?' }).fill('Tara')
-        await page.getByRole('textbox', { name: 'Your name as your bank prints it' }).fill(name)
+        await page.getByRole('textbox', { name: 'Your full name' }).fill(name)
       }
       await page.getByRole('button', { name: name ? 'Continue' : 'Skip' }).click()
       await page.getByRole('radio', { name: /^No AI model/ }).click()
@@ -89,7 +85,7 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
       await page.getByLabel('Name for the new account').press('Enter')
       await expect.poll(async () => (await app.api.get('/statements')).length).toBe(1)
       await sortedByServer(app.api, (await app.api.get('/statements'))[0].id)
-      expect(await app.api.get('/config/you')).toEqual({ name: name && 'Tara', bank_name: name })
+      expect(await app.api.get('/config/you')).toEqual({ name })
 
       await open(page, '/check')
       // It waits either way; only the name says why it may be a transfer to oneself.
@@ -101,8 +97,7 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
       await openSettingsView(page, 'Your data')
       const save = page.getByRole('region', { name: 'Your name' }).getByRole('button', { name: 'Save', exact: true })
       await expect(save).toBeDisabled()
-      await page.getByRole('textbox', { name: 'What should we call you?' }).fill('Tara')
-      await page.getByRole('textbox', { name: 'Your name as your bank prints it' }).fill('Tara Example Name')
+      await page.getByRole('textbox', { name: 'Your full name' }).fill('Tara Example Name')
       // Save is off while it saves too, so that alone does not say that it is done.
       const saved = page.waitForResponse(r => r.url().endsWith('/api/config/you') && r.request().method() === 'PUT')
       await save.click()

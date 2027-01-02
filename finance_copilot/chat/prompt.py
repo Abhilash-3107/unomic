@@ -13,9 +13,10 @@ from datetime import date
 from finance_copilot.actions.registry import clean_text, quoted
 from finance_copilot.assistant.conduct import CONDUCT
 from finance_copilot.db.queries.accounts import list_accounts
-from finance_copilot.db.queries.app_settings import get_you
+from finance_copilot.db.queries.app_settings import get_your_name
 from finance_copilot.db.queries.categories import get_category_tree
 from finance_copilot.db.queries.coverage import statement_spans
+from finance_copilot.db.queries.people import first_name
 from finance_copilot.db.queries.transactions import payment_months
 from finance_copilot.prompts import load
 
@@ -49,7 +50,7 @@ def facts(conn: sqlite3.Connection, today: date, *, answers_only: bool = False) 
     categories = [
         [clean_name(top["name"]), [clean_name(c["name"]) for c in tree if c["parent_id"] == top["id"]]]
         for top in tree if top["parent_id"] is None]
-    name = clean_name(get_you(conn)["name"])
+    name = clean_name(first_name(get_your_name(conn)))
     return {"today": today.isoformat(), "months": [months[0], months[-1]] if months else None,
             "accounts": accounts, "categories": categories, "answers_only": answers_only,
             **({"name": name} if name else {})}
