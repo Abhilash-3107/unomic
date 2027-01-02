@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, within, waitFor, cleanup, act } from '@testing-library/react'
-import { Routes, Route } from 'react-router-dom'
+import { Link, Routes, Route, useNavigate } from 'react-router-dom'
 import { MemoryRouter } from '../test/router.jsx'
 
 // The clock the person reads is India's: a stored UTC time is shown in it, not as it was written.
@@ -14,6 +14,9 @@ const { mockApi, toast } = vi.hoisted(() => {
 vi.mock('../lib/api.js', () => ({ api: mockApi, ApiError: class ApiError extends Error {} }))
 vi.mock('../contexts/ToastContext.jsx', () => ({ ToastProvider: ({ children }) => children, useToast: () => toast }))
 vi.mock('react-chartjs-2', () => ({ Chart: () => <div data-testid="chart" /> }))
+
+const { jobCtx } = vi.hoisted(() => ({ jobCtx: { job: null, run: null } }))
+vi.mock('../contexts/AnnotationJobContext.jsx', () => ({ useAnnotationJob: () => jobCtx }))
 
 import { PrivacyProvider } from '../contexts/PrivacyContext.jsx'
 import { LedgerProvider } from '../contexts/LedgerContext.jsx'
@@ -65,7 +68,6 @@ const CLOSED = state('closed', {
 })
 
 let txnCount
-let latest
 let monthState
 let insights
 let reviewCounts
@@ -75,7 +77,7 @@ function route(path) {
   if (path === '/statements') return Promise.resolve([{ id: 's1', account_label: 'Kotak savings', statement_month: '2026-10' }])
   if (path === '/accounts') return Promise.resolve([])
   if (path.startsWith('/transactions/summary')) return Promise.resolve({ count: txnCount })
-  if (path.startsWith('/transactions?')) return Promise.resolve(latest)
+  if (path.startsWith('/transactions?')) return Promise.resolve([])
   if (path === '/transactions/months') return Promise.resolve({ months: ['2026-09', '2026-10'] })
   if (path === '/months') return Promise.resolve({ current: '2026-12', months: [{ month: '2026-09', state: 'closed' }, { month: '2026-10', state: monthState.state }] })
   if (path.endsWith('/changes')) {
@@ -88,8 +90,9 @@ function route(path) {
   return Promise.resolve({})
 }
 
-function renderMonth(entry = '/month/2026-10') {
-  return render(
+const renderMonth = (entry = '/month/2026-10') => render(tree(entry))
+function tree(entry) {
+  return (
     <PrivacyProvider>
       <LedgerProvider>
         <PeriodProvider>
@@ -106,7 +109,7 @@ function renderMonth(entry = '/month/2026-10') {
           </MonthStatesProvider>
         </PeriodProvider>
       </LedgerProvider>
-    </PrivacyProvider>,
+    </PrivacyProvider>
   )
 }
 
@@ -118,11 +121,6 @@ beforeEach(() => {
   changes = { available: true, since: null, commitments: [], paid_twice: [], fees: { total: 0, items: [] } }
   monthState = state('open')
   txnCount = 16
-  latest = [
-    { id: 't1', txn_date: '2026-10-23', amount: 84.5, debit_credit: 'debit', payee: 'Corner Bakery', category: 'Food & Dining', guess: true },
-    { id: 't2', txn_date: '2026-10-22', amount: 5000, debit_credit: 'credit', payee: 'Studio Nine', category: 'Income', guess: false },
-    { id: 't3', txn_date: '2026-10-21', amount: 12, debit_credit: 'debit', payee: null, raw_description: 'UPI/XYZ', category: null, guess: false },
-  ]
   vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-10T12:00:00') })
   mockApi.get.mockImplementation(route)
 })
@@ -173,12 +171,12 @@ describe('This month', () => {
     expect(await screen.findByText('1 transaction, all categorised')).toBeInTheDocument()
   })
 
-  it('shows Spent with rows that add up to it, each a way into Money Map', async () => {
+  it('shows Spent with rows that add up to it, each a way to its transactions of the month', async () => {
     renderMonth()
     const spent = await screen.findByRole('region', { name: 'Spent' })
     expect(within(spent).getByText('₹40,000')).toBeInTheDocument()
-    expect(within(spent).getByRole('link', { name: /Food & Dining/ })).toHaveAttribute('href', '/money-map?category=Food+%26+Dining')
-    expect(within(spent).getByRole('link', { name: /Transfers and cash/ })).toHaveAttribute('href', '/money-map?category=transfers')
+    expect(within(spent).getByRole('link', { name: /Food & Dining/ })).toHaveAttribute('href', '/transactions?category=Food+%26+Dining&month=2026-10')
+    expect(within(spent).getByRole('link', { name: /Transfers and cash/ })).toHaveAttribute('href', '/transactions?category=Transfers&month=2026-10')
     expect(within(spent).getByRole('link', { name: /No category/ })).toHaveAttribute('href', '/transactions?category=Uncategorized&month=2026-10')
     expect(within(spent).getByText('₹15,000')).toBeInTheDocument()
     expect(within(spent).queryByText(/best guess/)).toBeNull()
@@ -191,20 +189,16 @@ describe('This month', () => {
     expect(spent).toHaveTextContent('The faded part, ₹3,000, is our best guess.')
   })
 
-  it('shows Came in, Spent, Saved and Left, and the latest three transactions', async () => {
+  it('shows Came in, Spent, Saved and Left, and the way to all transactions', async () => {
     renderMonth()
     const figures = await screen.findByRole('region', { name: 'In and out' })
     for (const [label, value] of [['Came in', '₹1,00,000'], ['Spent', '₹40,000'], ['Saved', '₹10,000'], ['Left', '₹50,000']]) {
       expect(within(figures).getByText(label).parentElement).toHaveTextContent(value)
     }
-    expect(await within(figures).findByText('Corner Bakery')).toBeInTheDocument()
-    expect(within(figures).getByText('Food & Dining?')).toBeInTheDocument()
-    expect(within(figures).getByText('Income')).toBeInTheDocument()
-    expect(within(figures).getByText('+₹5,000.00')).toBeInTheDocument()
-    expect(within(figures).getByText('UPI/XYZ')).toBeInTheDocument()
-    expect(within(figures).getByText('No category')).toBeInTheDocument()
     expect(within(figures).getByRole('link', { name: 'See all transactions' })).toHaveAttribute('href', '/transactions?month=2026-10')
-    expect(mockApi.get).toHaveBeenCalledWith('/transactions?month=2026-10&include=annotation&limit=3&sort=date&order=desc')
+    // It reads no transactions of its own.
+    expect(within(figures).queryByText('Latest')).toBeNull()
+    expect(mockApi.get.mock.calls.filter(([path]) => path.startsWith('/transactions?'))).toEqual([])
   })
 
   it('invites checking the guesses, with one filled button', async () => {
@@ -270,6 +264,50 @@ describe('This month', () => {
     renderMonth()
     expect(await screen.findByRole('region', { name: 'Spent' })).toBeInTheDocument()
     expect(await screen.findByText(/whether this month can be closed/)).toBeInTheDocument()
+  })
+})
+
+describe('This month while categorising runs', () => {
+  const working = done => {
+    jobCtx.job = { id: 'j1', kind: 'annotate', status: 'running' }
+    jobCtx.run = { done, total: 180, left: 6, slow: false, behind: null, shown: true }
+  }
+  afterEach(() => Object.assign(jobCtx, { job: null, run: null }))
+
+  it('says that its figures are not final, and asks for nothing else until it is done', async () => {
+    working(42)
+    renderMonth()
+    expect(await screen.findByText('Categorising 42 of 180, about 6 minutes left')).toBeInTheDocument()
+    expect(screen.getByText('These figures are not final yet.')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText('Spent', { selector: 'h2' })).toBeInTheDocument())
+    expect(screen.queryByRole('link', { name: /^(Check|Categorise) (it|them)$/ })).not.toBeInTheDocument()
+    expect(screen.queryByText(/is over/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/can close once/)).not.toBeInTheDocument()
+  })
+
+  it('reads its figures again a tenth at a time, not at every transaction', async () => {
+    working(42)
+    const { rerender } = renderMonth()
+    await screen.findByText(/Categorising 42 of 180/)
+    const reads = () => mockApi.get.mock.calls.filter(([path]) => path.startsWith('/insights')).length
+    await act(async () => {})
+    const before = reads()
+    working(44)
+    rerender(tree('/month/2026-10'))
+    await act(async () => {})
+    expect(reads()).toBe(before)
+    working(55)
+    rerender(tree('/month/2026-10'))
+    await act(async () => {})
+    expect(reads()).toBeGreaterThan(before)
+  })
+
+  it('leaves a month that is settled alone', async () => {
+    working(42)
+    monthState = state('ready')
+    renderMonth()
+    await screen.findByText(/all categorised/)
+    expect(screen.queryByText(/not final/)).not.toBeInTheDocument()
   })
 })
 
@@ -427,6 +465,7 @@ describe('What This month says after an action', () => {
 
   it('offers to remove the file just added, after asking', async () => {
     mockApi.delete.mockResolvedValue(null)
+    jobCtx.watchJobs = vi.fn()
     after({ added: { batch: 'b', transactions: 3, transfers: 0, account: null, months: ['2026-10'], statements: [{ id: 's1', name: 'a.pdf' }], pending: 0, failed: [] } })
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
     const dialog = await screen.findByRole('dialog')
@@ -436,6 +475,9 @@ describe('What This month says after an action', () => {
     expect(mockApi.delete).not.toHaveBeenCalled()
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(mockApi.delete).toHaveBeenCalledWith('/statements/s1'))
+    // It may have been waiting to be categorised.
+    await waitFor(() => expect(jobCtx.watchJobs).toHaveBeenCalledTimes(1))
+    delete jobCtx.watchJobs
   })
 
   it('names every month added and every file left out', async () => {
@@ -490,6 +532,24 @@ describe('The month summary', () => {
     renderMonth('/month/2026-10/summary')
     const note = await screen.findByText(/in refunds and paybacks/)
     expect(note.closest('dd')).toBeNull()
+  })
+
+  it('says that the figures are not final while categorising runs', async () => {
+    Object.assign(jobCtx, { run: { done: 42, total: 180, left: 6, slow: false, behind: null, shown: true } })
+    try {
+      const { rerender } = renderMonth('/month/2026-10/summary')
+      expect(await screen.findByText('Not closed yet. Categorising is still running, so these figures are not final.')).toBeInTheDocument()
+      expect(screen.queryByText(/live figures/)).not.toBeInTheDocument()
+      // Once it is done they are read again.
+      const reads = () => mockApi.get.mock.calls.filter(([path]) => path.startsWith('/insights')).length
+      const before = reads()
+      jobCtx.run = null
+      rerender(tree('/month/2026-10/summary'))
+      expect(await screen.findByText('Not closed yet. These are live figures.')).toBeInTheDocument()
+      await waitFor(() => expect(reads()).toBeGreaterThan(before))
+    } finally {
+      jobCtx.run = null
+    }
   })
 
   it('says Not closed yet over live figures for an open month', async () => {
@@ -584,5 +644,71 @@ describe('what changed since the last close', () => {
     await screen.findByRole('region', { name: 'History' })
     await waitFor(() => expect(mockApi.get).toHaveBeenCalledWith('/months/2026-10/changes'))
     expect(screen.queryByRole('region', { name: /Since|Worth a look/ })).toBeNull()
+  })
+})
+
+describe('the way back to This month', () => {
+  function Other() {
+    const navigate = useNavigate()
+    return <><button onClick={() => navigate(-1)}>Back</button><Link to="/month/2026-10">October</Link></>
+  }
+  async function leaveAt(top) {
+    render(
+      <PrivacyProvider><LedgerProvider><MemoryRouter initialEntries={['/month/2026-10']}><PeriodProvider><MonthStatesProvider>
+        <main>
+          <Routes>
+            <Route path="/month/:month" element={<Month />} />
+            <Route path="/transactions" element={<Other />} />
+          </Routes>
+        </main>
+      </MonthStatesProvider></PeriodProvider></MemoryRouter></LedgerProvider></PrivacyProvider>,
+    )
+    const row = await screen.findByRole('link', { name: /Food & Dining/ })
+    await act(async () => {})
+    const main = screen.getByRole('main')
+    main.scrollTop = top
+    fireEvent.click(row)
+    main.scrollTop = 0 // as a shorter page leaves it
+    return main
+  }
+
+  it('is at the place it was left at, once its figures are in', async () => {
+    const main = await leaveAt(320)
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(main.scrollTop).toBe(0)
+    await screen.findByRole('link', { name: /Food & Dining/ })
+    await waitFor(() => expect(main.scrollTop).toBe(320))
+  })
+
+  // What is under the figures comes later: until then the page is too short to go all the way.
+  it.each([
+    ['gets there as the page grows', () => {}, 320],
+    ['stops when the person scrolls meanwhile', main => fireEvent.wheel(main), 132],
+  ])('%s', async (_, meanwhile, ends) => {
+    let grow
+    vi.stubGlobal('ResizeObserver', class { constructor(f) { grow = f } observe() {} disconnect() { grow = () => {} } })
+    try {
+      const main = await leaveAt(320)
+      let top = 0
+      let most = 132
+      Object.defineProperty(main, 'scrollTop', { configurable: true, get: () => top, set: v => { top = Math.min(v, most) } })
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+      await waitFor(() => expect(main.scrollTop).toBe(132))
+      meanwhile(main)
+      most = 900
+      act(() => grow())
+      expect(main.scrollTop).toBe(ends)
+      main.scrollTop = 40
+      act(() => grow())
+      expect(main.scrollTop).toBe(40)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('a link to it opens it at the top', async () => {
+    const main = await leaveAt(320)
+    fireEvent.click(screen.getByRole('link', { name: 'October' }))
+    await screen.findByRole('link', { name: /Food & Dining/ })
+    await act(async () => {})
+    expect(main.scrollTop).toBe(0)
   })
 })

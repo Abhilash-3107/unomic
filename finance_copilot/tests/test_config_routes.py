@@ -184,26 +184,31 @@ class TestReach:
         assert "secret-1" not in found["detail"]
         assert get.call_args.args[0] == "https://one.example/v1/models"
 
-    @pytest.mark.parametrize(("name", "listed", "ok"), [
-        ("m", [{"id": "m"}], True),
-        ("m", [{"id": "models/m"}], True),
-        ("m", [{"id": "m-20261001"}], True),  # asked for without its date
-        ("m", [{"id": "m-2026-10-01"}], True),
-        ("m:free", [{"id": "m"}], True),
-        ("m", [{"id": "m-large"}, {"id": "other"}], False),
-        ("m", [], True),  # it lists none
-        ("m", ["odd"], True),
-    ])
-    def test_a_name_the_service_does_not_list(self, client_conn, monkeypatch, name, listed, ok):
-        found, _ = self.reach(client_conn[0], monkeypatch, self.says(200, {"data": listed}), llm_provider="openai",
-                              llm_base_url="https://one.example/v1", llm_api_key="secret-1", llm_model=name)
-        assert found["ok"] is ok
-        assert found["detail"] == ("" if ok else 'The service has no model named "m".')
-
-    def test_nor_is_a_name_judged_by_part_of_the_list(self, client_conn, monkeypatch):
-        found, _ = self.reach(client_conn[0], monkeypatch, self.says(200, {"data": [{"id": "x"}], "has_more": True}),
+    def test_a_name_the_service_does_not_list_may_still_work(self, client_conn, monkeypatch):
+        # Many answer under names they leave out: an alias, a deployment, one list of several.
+        found, _ = self.reach(client_conn[0], monkeypatch, self.says(200, {"data": [{"id": "other"}]}),
                               llm_provider="openai", llm_base_url="https://one.example/v1", llm_model="m")
-        assert found["ok"] is True
+        assert found == {"ok": True, "detail": ""}
+
+    SLOW = {"llm_provider": "openai", "llm_base_url": "https://one.example/v1", "llm_model": "m", "llm_api_key": "k"}
+
+    def test_a_choice_is_tried_once_and_not_for_long(self, client_conn, monkeypatch):
+        waits = []
+
+        def models(*args, timeout, **kwargs):
+            waits.append(timeout)
+            return self.says(200, {"data": []})(*args, **kwargs)
+
+        def never(*args, timeout, **kwargs):
+            waits.append(timeout.read)
+            raise httpx.ReadTimeout("slow")
+
+        monkeypatch.setattr(httpx, "get", models)
+        monkeypatch.setattr(httpx, "post", never)
+        found = client_conn[0].post("/api/config/llm/test", json=self.SLOW).json()
+        assert found == {
+            "ok": False, "detail": "Couldn't reach the model at https://one.example/v1: it took too long to answer."}
+        assert len(waits) == 2 and sum(waits) <= 20
 
     @pytest.mark.parametrize("status", ["queued", "running"])
     def test_a_download_under_way_is_no_problem(self, client_conn, monkeypatch, status):

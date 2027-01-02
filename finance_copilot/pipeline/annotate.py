@@ -33,7 +33,7 @@ from finance_copilot.db.queries.common import (
     parse_string_list,
 )
 from finance_copilot.db.queries.embeddings import find_similar, stored_embedding
-from finance_copilot.db.queries.jobs import waiting_ids
+from finance_copilot.db.queries.jobs import held_until_choice
 from finance_copilot.db.queries.learned_rules import (
     LabelStats,
     answers_about,
@@ -826,6 +826,8 @@ def auto_annotate(
     category_list = get_category_names_flat(conn)
     if needs_rag:
         logger.info("stage 2+3 | rag | %d txns", len(needs_rag))
+        # What the rules settled, said before the first slow answer.
+        _heartbeat()
         for txn in needs_rag:
             _release_write_lock()
             rag_result, rag_trace = _try_rag_annotation(
@@ -1812,7 +1814,7 @@ def reevaluate_machine_labels(
     decisions: list[_Decision] = []
     # A closed month's labels are frozen: whoever picked these ids, they are not re-decided.
     # Nor is anything before the person has chosen which AI to use, or none.
-    frozen = ids_touching_closed(conn, list(transaction_ids)) | waiting_ids(conn, transaction_ids)
+    frozen = ids_touching_closed(conn, list(transaction_ids)) | held_until_choice(conn, transaction_ids)
     for txn_id in transaction_ids:
         if txn_id in frozen:
             continue
@@ -2018,7 +2020,7 @@ def apply_own_name(conn: sqlite3.Connection) -> list[str]:
         f"AND {OUTSIDE_CLOSED_MONTHS_SQL} ORDER BY t.id",
         (get_confidence_threshold(conn), *sorted(GUESS_SOURCES)),
     ).fetchall()
-    early = waiting_ids(conn, [row["id"] for row in found])
+    early = held_until_choice(conn, [row["id"] for row in found])
     for row in found:
         txn = dict(row)
         if txn["id"] in early or _names_the_user(stage.bank_name, txn) == bool(txn["by_own_name"]):
@@ -2066,7 +2068,7 @@ def apply_person(conn: sqlite3.Connection, before: dict | None, person: dict) ->
     let_go = set(matched_transaction_ids(conn, had)) - set(matched) if had != token else set()
     candidates = [*matched, *sorted(let_go)]
     # What waits for the choice of a model gets its person from the job that waits with it.
-    frozen = ids_touching_closed(conn, candidates) | waiting_ids(conn, candidates)
+    frozen = ids_touching_closed(conn, candidates) | held_until_choice(conn, candidates)
     answers: dict[tuple, LabelStats | None] = {}
 
     def answered(txn: dict) -> LabelStats | None:

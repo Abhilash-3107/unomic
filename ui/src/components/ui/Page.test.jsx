@@ -1,6 +1,10 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render as draw, screen } from '@testing-library/react'
+import { MemoryRouter } from '../../test/router.jsx'
 import { Page, PageHeader, COLUMN } from './Page.jsx'
+
+// Ask Solon's button in the header goes places.
+const render = ui => draw(ui, { wrapper: MemoryRouter })
 
 afterEach(() => { document.title = 'Unomic' })
 
@@ -10,6 +14,11 @@ describe('PageHeader', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Money Map' })).toBeInTheDocument()
     expect(screen.getByText('Where October went')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Export' })).toBeInTheDocument()
+  })
+
+  it('has Ask Solon after its own actions', () => {
+    render(<PageHeader title="Money Map" actions={<button>Export</button>} />)
+    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Export', 'Ask Solon'])
   })
 
   it('names the tab after the page', () => {

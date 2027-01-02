@@ -1,22 +1,40 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Button, Card, Switch } from '../ui'
 import { useChat } from '../../contexts/ChatContext.jsx'
 import { useToast } from '../../contexts/ToastContext.jsx'
 import { couldnt } from '../../lib/errors.js'
+import { SEEN_MS } from '../ApprovalPrompt.jsx'
 import { modelName } from '../../lib/modelName.js'
 
 // Before the first question to a model somewhere else: which model it is, whether amounts are
-// hidden from it, and a yes. It takes the place of the message box.
+// hidden from it, and a yes. It takes the place of the message box. Another model is another card (its `key`), so
+// that a press which began on one cannot end on the next.
 export default function Consent({ threadKey, waiting, onNotNow }) {
-  const { status, saveStatus, agree, setWaiting, notNow } = useChat()
+  const { status, refreshStatus, saveStatus, agree, setWaiting, notNow } = useChat()
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const titleId = useId()
   const switchId = useId()
   const questionId = useId()
+  const question = useRef(null)
+  const shownAt = useRef(0)
+  useLayoutEffect(() => {
+    shownAt.current = performance.now()
+    // The keyboard goes on to the card that takes this one's place.
+    return () => {
+      if (!document.activeElement?.closest('[data-consent]')) return
+      queueMicrotask(() => document.querySelector('[data-consent]')?.querySelector('textarea, button')?.focus({ preventScroll: true }))
+    }
+  }, [])
+  // The model may have come back to this computer since the server last asked.
+  useEffect(() => { refreshStatus({ look: true }) }, [refreshStatus])
+  // It took the place of the box the question was typed in.
+  useEffect(() => {
+    if (document.activeElement === document.body) question.current?.focus({ preventScroll: true })
+  }, [])
 
   async function save(action) {
-    if (busy) return
+    if (busy || performance.now() - shownAt.current < SEEN_MS) return
     setBusy(true)
     try {
       await action()
@@ -38,6 +56,7 @@ export default function Consent({ threadKey, waiting, onNotNow }) {
         <div className="mt-3">
           <label htmlFor={questionId} className="text-sm text-muted">Your question</label>
           <textarea
+            ref={question}
             id={questionId}
             rows={2}
             maxLength={4000}
@@ -48,7 +67,7 @@ export default function Consent({ threadKey, waiting, onNotNow }) {
         </div>
       )}
       <div className="mt-3 flex items-center justify-between gap-4 border-y border-rule py-3">
-        <label htmlFor={switchId} className="text-sm text-ink">Hide amounts from this online model</label>
+        <label htmlFor={switchId} className="text-sm text-ink">Hide amounts from this cloud hosted model</label>
         <Switch
           id={switchId}
           checked={status.hide_amounts}
@@ -57,7 +76,7 @@ export default function Consent({ threadKey, waiting, onNotNow }) {
       </div>
       <div className="mt-4 flex flex-wrap justify-end gap-2">
         <Button variant="ghost" onClick={() => { notNow(threadKey); onNotNow() }}>Not now</Button>
-        <Button variant="primary" loading={busy} onClick={() => save(agree)}>Agree and continue</Button>
+        <Button variant="primary" loading={busy} onClick={() => save(() => agree({ host: status.host, model: status.model }))}>Agree and continue</Button>
       </div>
     </Card>
   )

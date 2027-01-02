@@ -16,16 +16,19 @@ const monthWithMost = rows => {
   for (const row of rows) per.set(row.txn_date.slice(0, 7), (per.get(row.txn_date.slice(0, 7)) ?? 0) + 1)
   return [...per].sort((a, b) => b[1] - a[1] || b[0].localeCompare(a[0]))[0]?.[0] ?? null
 }
-const hasCategory = row => Boolean(row.category) && row.category !== 'Uncategorized'
+// Decided, which can be that it has no category: a row the model could not place still shows
+// that it was read.
+const decided = row => Boolean(row.category)
+const bare = row => row.category === 'Uncategorized'
 
-// Each transaction of the statements being added, as it gets its category, and what the
-// month adds up to so far. Nothing is staged: the rows are read again each time a job
-// says it has got further (`progress`, any value that changes), and a row appears once the server has a category
-// for it.
-export default function LiveCategorising({ statementIds, progress, onCounts }) {
+// Each transaction of the statements being added, as it is decided, and what the month
+// adds up to so far. Nothing is staged: the rows are read again each time a job
+// says it has got further (`progress`, any value that changes), and a row appears once the server has
+// decided it. How far along it is stands above it (CategorisingLine).
+export default function LiveCategorising({ statementIds, progress, onMonth }) {
   const [rows, setRows] = useState([])
   const [figures, setFigures] = useState(null)
-  // The ids in the order they got their category, newest first.
+  // The ids in the order they were decided, newest first.
   const order = useRef([])
   const key = statementIds.join(',')
   const narrow = useMediaQuery('(max-width: 799px)')
@@ -37,19 +40,19 @@ export default function LiveCategorising({ statementIds, progress, onCounts }) {
         const lists = await Promise.all(key.split(',').map(id => api.get(`/transactions?statement_id=${id}&include=annotation&limit=1000`)))
         if (!current) return
         const all = lists.flat()
-        const fresh = all.filter(r => hasCategory(r) && !order.current.includes(r.id)).map(r => r.id)
+        const fresh = all.filter(r => decided(r) && !order.current.includes(r.id)).map(r => r.id)
         order.current = [...fresh, ...order.current]
         setRows(all)
         const month = monthWithMost(all)
-        onCounts({ month, found: all.length, done: all.filter(hasCategory).length })
+        onMonth(month)
         if (!month) return
         const next = await api.get(`/insights?month=${month}`)
         if (current) setFigures(next)
-      } catch { /* the job's own progress still shows on the file's row */ }
+      } catch { /* the line above still says how far it is */ }
     }
     read()
     return () => { current = false }
-  }, [key, progress, onCounts])
+  }, [key, progress, onMonth])
 
   const byId = new Map(rows.map(r => [r.id, r]))
   const done = order.current.map(id => byId.get(id)).filter(Boolean).slice(0, SHOWN)
@@ -62,13 +65,14 @@ export default function LiveCategorising({ statementIds, progress, onCounts }) {
           <span className="text-sm text-muted">Category</span>
         </div>
         <ul className="h-96 overflow-hidden">
+          {done.length === 0 && <li className="border-t border-rule pt-3 text-muted">Each transaction shows here as soon as it is done.</li>}
           {done.map(row => (
             <li key={row.id} className="flex h-12 items-center gap-4 border-t border-rule motion-safe:animate-[fade-in_300ms]">
               <span className="min-w-0 flex-1 truncate text-ink">{row.payee || row.raw_description}</span>
               <Amount value={row.amount} debitCredit={row.debit_credit === 'credit' ? 'credit' : undefined} className="text-muted max-sm:hidden" />
-              <span className={cx('flex w-40 min-w-0 shrink-0 items-center gap-2 font-medium max-nav:w-32', row.guess ? 'text-accent' : 'text-ink')}>
+              <span className={cx('flex w-40 min-w-0 shrink-0 items-center gap-2 font-medium max-nav:w-32', bare(row) ? 'text-muted' : row.guess ? 'text-accent' : 'text-ink')}>
                 <CategoryIcon category={row.category} size={18} />
-                <span className="min-w-0 break-words leading-tight max-nav:text-sm">{row.category}{row.guess ? '?' : ''}</span>
+                <span className="min-w-0 break-words leading-tight max-nav:text-sm">{bare(row) ? 'No category' : `${row.category}${row.guess ? '?' : ''}`}</span>
               </span>
             </li>
           ))}

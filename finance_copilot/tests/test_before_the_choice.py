@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from finance_copilot.config import settings
 from finance_copilot.db.connection import get_connection
 from finance_copilot.db.lifecycle import reconcile_database
-from finance_copilot.db.queries.jobs import waiting_ids
+from finance_copilot.db.queries.jobs import held_until_choice
 from finance_copilot.main import app
 
 PDF = Path(__file__).parent / "fixtures" / "sample_statement.pdf"
@@ -113,7 +113,7 @@ SEEN = {"transaction_id": "guess", "category": "Travel"}
 # Every route that changes something: {route: (what to send, the answer, whose labels the person
 # sets with it)}. What to send is for httpx, or a function of the client that makes it. A route
 # that is not here fails test_every_route_is_covered: add it, and if it categorises, have it
-# leave out db/queries/jobs.py's waiting_ids.
+# leave out db/queries/jobs.py's held_until_choice.
 ROUTES = {
     "PATCH /api/accounts/{a1}": ({"json": {"name": "Mine"}}, 200),
     "POST /api/statements/upload": (upload, 200),
@@ -247,4 +247,4 @@ def test_the_sample_data_does_not_wait(client):
         seed(conn, date(2026, 12, 20))
         conn.commit()
         sample = conn.execute("SELECT id FROM transactions LIMIT 1").fetchone()[0]
-        assert waiting_ids(conn, [sample]) == set()
+        assert held_until_choice(conn, [sample]) == set()

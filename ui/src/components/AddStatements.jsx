@@ -11,6 +11,7 @@ import { usePeriod } from '../contexts/PeriodContext.jsx'
 import { useToast } from '../contexts/ToastContext.jsx'
 import { useChangeMessage } from '../lib/undo.js'
 import { useOnUndone } from '../lib/undone.js'
+import CategorisingLine from './CategorisingLine.jsx'
 import ImportMapping from './ImportMapping.jsx'
 import ModelLine from './ModelLine.jsx'
 import LiveCategorising from './LiveCategorising.jsx'
@@ -24,22 +25,20 @@ import { monthName } from '../lib/months.js'
 import { count } from '../lib/plural.js'
 import { couldnt } from '../lib/errors.js'
 import { shortName } from '../lib/text.js'
+import { useCategorising } from '../lib/useCategorising.js'
 
 // Adding statements, the first two of the three steps: choose or drop the files, which are
 // sent one by one, watch each transaction get its category, and land on the month.
 // Anything the person has to hear first (a warning, a file left out, no model) keeps them
 // here, with the way on.
 
-// How long without a transaction being decided before the screen says it is still at work.
-const STILL_WORKING_MS = 20_000
-
 // A link inside a sentence: underlined, so it does not lean on colour to be found.
 const LINK = 'rounded-control text-ink underline underline-offset-2 hover:text-muted'
 
-// One line per file in a drop: what went in, then how categorising is going. The
-// states are ready (chosen, not sent), uploading, sorting, sorted, needs (the file
-// asks a question), locked (a PDF that waits for its password) and failed (it did not go
-// in: the reason is shown and it can be retried).
+// One line per file in a drop: what went in, then how categorising is going (how far it is
+// stands once, above the list). The states are ready (chosen, not sent), uploading, sorting,
+// sorted, needs (the file asks a question), locked (a PDF that waits for its password) and
+// failed (it did not go in: the reason is shown and it can be retried).
 function balanceLine(check) {
   if (!check || check.checked === 0) return 'No running balance in this file, so it could not be checked'
   return check.balanced
@@ -64,9 +63,7 @@ function sortLine(entry) {
     return `Categorising stopped${reason ? ` (${reason})` : ''}. Use Categorise again on Statements.`
   }
   if (!entry.job) return 'Getting started…'
-  if (entry.job.status === 'queued') return 'Waiting to categorise'
-  const { processed = 0, total = 0 } = entry.job
-  return total ? `Categorising ${processed} of ${total}` : 'Categorising'
+  return entry.job.status === 'queued' ? 'Waiting to categorise' : 'Categorising'
 }
 
 // Where the statement went: into an account the ledger already had, or a new
@@ -196,7 +193,8 @@ export default function AddStatements() {
   const say = useChangeMessage()
   const navigate = useNavigate()
   const { removable, hosted, refresh: refreshDemoData } = useDemoData()
-  const { job } = useAnnotationJob()
+  const { job, ended } = useAnnotationJob()
+  const categorising = useCategorising()
   const { setMonth } = usePeriod()
   const { reload: reloadMonths } = useMonthStates()
   // The app-wide accounts and months: told when a statement lands or an account is named.
@@ -207,7 +205,8 @@ export default function AddStatements() {
   const [accounts, setAccounts] = useState([])
   const [dragOver, setDragOver] = useState(false)
   const [seeding, setSeeding] = useState(false)
-  const [live, setLive] = useState({ month: null, found: 0, done: 0 })
+  // The month most of what is being categorised belongs to, once known.
+  const [liveMonth, setLiveMonth] = useState(null)
   const mounted = useRef(true)
   // Where focus goes when a file row is taken away (Escape on its form, Leave it out,
   // Remove): the next row, or the drop zone's file picker. Never the page.
@@ -299,7 +298,14 @@ export default function AddStatements() {
   }
 
   // Reached again after a reload: the queue is gone, the server is still categorising.
-  const resumed = entries.length === 0 && job?.kind === 'annotate' && job.statement_id ? job : null
+  const atWork = entries.length === 0 && job?.kind === 'annotate' && job.statement_id ? job : null
+  // Kept as it was from the end of the run until the month opens. Progress that went because
+  // the app stopped answering is not an end: it comes back with the app.
+  const lastAtWork = useRef(null)
+  const endedBefore = useRef(ended)
+  if (atWork) lastAtWork.current = atWork
+  const landing = lastAtWork.current !== null && !job && entries.length === 0 && ended !== endedBefore.current
+  const resumed = atWork ?? (landing ? lastAtWork.current : null)
 
   const accountLabels = new Map(accounts.map(a => [a.id, a.account_label]))
   const namedAccounts = new Set(accounts.filter(a => a.name).map(a => a.id))
@@ -323,13 +329,11 @@ export default function AddStatements() {
   const quiet = settled && refused.length === 0 && !noModel && !modelError && !earlier && entries.every(e =>
     e.status === 'sorted' && !e.statement.warnings?.length && e.statement.balance_check?.balanced !== false)
 
-  // After a reload the queue is gone: the statement being categorised is all that is known.
-  const resumedStatement = useRef(null)
-
   // The month the statements belong to: the one holding most of what they brought.
   async function monthAdded() {
-    const reloaded = entries.length === 0 ? resumedStatement.current : null
-    if (reloaded && live.month) return live.month
+    // After a reload the statement being categorised is all that is known.
+    const reloaded = entries.length === 0 ? lastAtWork.current?.statement_id : null
+    if (reloaded && liveMonth) return liveMonth
     try {
       const ids = reloaded ? [reloaded] : statementIds
       const lists = await Promise.all(ids.map(id => api.get(`/transactions?statement_id=${id}&limit=1000`)))
@@ -356,7 +360,7 @@ export default function AddStatements() {
       replace: true,
       // Nothing is said to have been added where the files that brought it are not known.
       state: entries.length === 0 ? null : {
-        added: { batch, ...addReport(entries, refused), account: account ? { id: account.account_id, label: account.account_label } : null },
+        added: { batch, ...addReport(entries, refused), categorised: quiet, account: account ? { id: account.account_id, label: account.account_label } : null },
       },
     })
   }
@@ -365,23 +369,17 @@ export default function AddStatements() {
   const watched = useRef(false)
   if (working) watched.current = true
   useEffect(() => { if (quiet && watched.current) goToMonth() }, [quiet]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (resumed) { resumedStatement.current = resumed.statement_id; return }
-    if (resumedStatement.current && !job && entries.length === 0) goToMonth()
-  }, [resumed, job]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (landing) goToMonth() }, [landing]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const hasData = months.length > 0
   // Changes whenever a job says it has got further, so the rows are read again.
   const progress = resumed ? `${resumed.processed}` : entries.map(e => `${e.status}:${e.job?.processed ?? 0}`).join()
-  // Nothing has moved for a while: a model can be slow, and the screen should say so.
-  const [stalled, setStalled] = useState(false)
-  useEffect(() => {
-    setStalled(false)
-    if (!working) return undefined
-    const timer = setTimeout(() => setStalled(true), STILL_WORKING_MS)
-    return () => clearTimeout(timer)
-  }, [working, progress])
-  // One count, the job's own, everywhere on this screen.
+  // Categorising is watched from when it is known to take more than a moment until the files
+  // say how it went. Without a model it is over at once, and nothing comes and goes for it.
+  const underway = useRef(false)
+  underway.current = working && (underway.current || categorising !== null)
+  const watching = underway.current
+  // What the files brought, and once categorising is over, how much of it was reached.
   const found = resumed ? resumed.total : added.reduce((t, e) => t + (e.statement.rows_added ?? e.statement.transaction_count ?? 0), 0)
   const done = resumed ? resumed.processed : added.reduce((t, e) => t + (
     // A run that stopped has done what it had reached, not the whole file.
@@ -389,10 +387,10 @@ export default function AddStatements() {
   const step = statementIds.length === 0 && !resumed ? 0 : 1
   const title = step === 0
     ? 'Add your bank statement'
-    : working ? `Categorising${live.month ? ` ${monthName(live.month)}` : ''}` : 'Statement added'
+    : watching ? `Categorising${liveMonth ? ` ${monthName(liveMonth)}` : ''}` : 'Statement added'
   const notes = step === 0
     ? ['PDF, CSV or Excel, the whole month', 'Every transaction gets a category', 'Whenever you like']
-    : [found ? `${count(found, 'transaction')} found` : 'Added', found ? `${done} of ${found} done` : '', 'Whenever you like']
+    : [found ? `${count(found, 'transaction')} found` : 'Added', working ? (watching ? 'In progress' : '') : found ? `${done} of ${found} done` : '', 'Whenever you like']
   const empty = entries.length === 0 && !resumed
   const failed = entries.filter(e => e.status === 'failed')
   const retryable = failed.filter(e => e.retry)
@@ -427,11 +425,9 @@ export default function AddStatements() {
           </div>
         )}
 
-        {working && (statementIds.length > 0 || resumed) && (
-          <LiveCategorising statementIds={resumed ? [resumed.statement_id] : statementIds} progress={progress} onCounts={setLive} />
-        )}
-        {working && stalled && (
-          <p role="status" className="text-muted">Still working. A model can take a while over each transaction.</p>
+        {!empty && <CategorisingLine note="You can look around while this runs." hold={watching} />}
+        {watching && step === 1 && (
+          <LiveCategorising statementIds={resumed ? [resumed.statement_id] : statementIds} progress={progress} onMonth={setLiveMonth} />
         )}
 
         {entries.length > 0 && (

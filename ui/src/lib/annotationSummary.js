@@ -12,6 +12,9 @@ export function earlierModel(result) {
   return 'You changed your AI choice before this finished, so the earlier model was not used for the rest.'
 }
 
+// How many transactions a run could not settle.
+export const leftByRun = result => (result.llm_failed ?? 0) + (result.low_confidence ?? 0)
+
 // `devMode` is the only thing that adds which stage categorised how many: by rules, from history, by AI.
 // Without it the line says how many were categorised and how many wait for the user.
 export function annotationSummary(result, devMode = false) {
@@ -19,7 +22,7 @@ export function annotationSummary(result, devMode = false) {
   const fromHistory = (result.rag_direct_annotated ?? 0) + (result.rag_prompted_annotated ?? 0)
 
   const earlier = earlierModel(result)
-  const left = (result.llm_failed ?? 0) + (result.low_confidence ?? 0)
+  const left = leftByRun(result)
   if (earlier && left > 0) {
     const sorted = fromRules + fromHistory + (result.llm_annotated ?? 0)
     return { type: 'info', message: `${earlier} ${sorted} categorised, ${left} waiting for you` }
@@ -30,7 +33,7 @@ export function annotationSummary(result, devMode = false) {
   if (result.ai_active === false) {
     // No LLM configured: rules + history are the whole run, and the
     // remainder is simply waiting for the user - the normal state, not an error.
-    const waiting = (result.llm_failed ?? 0) + (result.low_confidence ?? 0)
+    const waiting = leftByRun(result)
     return {
       type: 'success',
       message: `Categorised ${count(fromRules + fromHistory, 'transaction')} with your rules and remembered payees, ${waiting} waiting for you`,
@@ -71,7 +74,7 @@ export function summaryDuration(summary) {
 
 function plainSummary(result, fromRulesAndHistory) {
   const sorted = fromRulesAndHistory + (result.llm_annotated ?? 0)
-  const waiting = (result.llm_failed ?? 0) + (result.low_confidence ?? 0)
+  const waiting = leftByRun(result)
   if (result.ai_active !== false && result.llm_error) {
     return {
       type: 'error',

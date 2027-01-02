@@ -964,7 +964,7 @@ for (const [name, damage, message] of [
   ['the upgrade writes a message', (a) => { a.facts.schema.tableRows.chat_messages = 2 }, /there are 2 messages after the upgrade/],
   ['the upgrade records a model check', (a) => { a.facts.schema.tableRows.chat_checks = 1 }, /there are 1 model checks after the upgrade/],
   ['a table of Solon is missing', (a) => { a.facts.schema.tableRows.chat_messages = null }, /the chat_messages table does not exist/],
-  ['the upgrade agrees to an online model', (a) => { a.facts.askAi.settings = ['chat_consent'] }, /Solon has settings after the upgrade: chat_consent/],
+  ['the upgrade agrees to a cloud hosted model', (a) => { a.facts.askAi.settings = ['chat_consent'] }, /Solon has settings after the upgrade: chat_consent/],
   ["the user's name is lost", (a) => { a.facts.you = {} }, /you\.your_name/],
   ["the user's name at the bank changes", (a) => { a.facts.you.your_bank_name = 'Sam' }, /you\.your_bank_name/],
   ['a message holds what was sent', (a) => { a.facts.askAi.traces = 1 }, /1 messages hold a record of what was sent/],
@@ -1282,15 +1282,16 @@ function ledgerWithABin() {
     transactions: [txn('G1'), txn('G2')], accounts: [{ id: 'acc_gone' }],
     feedbackStats: [{ source: 'llm', category: 'Shopping', confirmed: 1, refined: 0, corrected: 0, updated_at: DELETED_AT }],
     matchingVectors: 2, learnedRules: structuredClone(before.facts.learnedRules), reviewCounts: { unsorted: 2, guesses: 0 },
+    settings: { config: { confidence_threshold: 0.85 } },
   }
   Object.assign(before.facts.schema.tableRows, { statement_bin: 1, change_sets: null, change_log: null, review_undo: 2, assistant_permissions: null, chat_conversations: null, chat_messages: null, chat_checks: null })
   before.facts.statementBin = [{ id: 's_gone', account_label: 'SBI savings', span: 'Oct 2026', payments: 2, deleted_at: DELETED_AT, contents: 'abc' }]
   before.copies.beforeDelete = structuredClone(whole)
   const after = structuredClone(before)
   delete after.copies.beforeDelete
-  after.facts.schema.appliedMigrations.push('048_change_sets', '049_drop_review_undo', '050_proposals', '051_no_teach', '054_chat', '055_chat_checks')
+  after.facts.schema.appliedMigrations.push('048_change_sets', '049_drop_review_undo', '050_proposals', '051_no_teach', '054_chat', '055_chat_checks', '056_job_model')
   Object.assign(after.facts.schema.tableRows, { change_sets: 1, change_log: 0, review_undo: null, assistant_permissions: 0, chat_conversations: 0, chat_messages: 0, chat_checks: 0 })
-  after.facts.schema.addedColumns.push('annotations.no_teach', 'change_sets.conversation_id', 'change_sets.decided_by', 'change_sets.consequence', 'change_sets.result_json', 'change_sets.error', 'chat_messages.trace_json')
+  after.facts.schema.addedColumns.push('annotations.no_teach', 'change_sets.conversation_id', 'change_sets.decided_by', 'change_sets.consequence', 'change_sets.result_json', 'change_sets.error', 'chat_messages.trace_json', 'annotation_jobs.model')
   for (const label of after.facts.annotationRows) label.no_teach = 0
   // Payees answered fewer than three times are remembered now, and Check counts by month.
   after.facts.learnedRules.push(structuredClone(ONCE))
@@ -1303,6 +1304,9 @@ function ledgerWithABin() {
   }]
   after.copies.binUndo = { listed: [{ ...listed }], answer: { restored: 2, already_there: 0, groups_missing: 0, left: [] }, ledger: structuredClone(whole) }
   Object.assign(after.copies.binUndo.ledger, { learnedRules: [...whole.learnedRules, structuredClone(ONCE)], reviewCounts: { ...whole.reviewCounts, months: { '2026-10': 2 } } })
+  // Why a transaction waits, and that the user has chosen their AI, are said now.
+  for (const t of [...after.facts.transactions, ...after.copies.binUndo.ledger.transactions]) t.waiting_reason = null
+  after.copies.binUndo.ledger.settings.config.model_chosen = true
   return { before, after }
 }
 
@@ -1355,6 +1359,8 @@ for (const [name, damage, message] of [
   ['the undo forgets a payee', (a) => { a.copies.binUndo.ledger.learnedRules.shift() }, /after undoing the delete, learnedRules\[GROCER\]/],
   ['the undo changes what waits in Check', (a) => { a.copies.binUndo.ledger.reviewCounts.unsorted = 1 }, /after undoing the delete, reviewCounts\.unsorted/],
   ['Check by month does not add up', (a) => { a.facts.reviewCounts.months = { '2026-11': 1 } }, /Check counts 1 by month and 0 in all/],
+  ['a transaction that came back waits for an answer', (a) => { a.copies.binUndo.ledger.transactions[0].waiting_reason = 'This looks like your own name' }, /after undoing the delete, transactions\[G1\]\.waiting_reason/],
+  ['the user is asked for their AI again', (a) => { a.copies.binUndo.ledger.settings.config.model_chosen = false }, /after undoing the delete, settings\.config\.model_chosen/],
   ['the undo loses a matching vector', (a) => { a.copies.binUndo.ledger.matchingVectors = 1 }, /after undoing the delete, matchingVectors/],
 ]) {
   test(`with a deleted statement, ${name}: the comparison fails`, () => {

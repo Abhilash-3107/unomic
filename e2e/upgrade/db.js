@@ -48,6 +48,7 @@ added = [
         ("transactions", "user_note"),
         ("annotation_jobs", "transaction_ids"),
         ("annotation_jobs", "attempts"),
+        ("annotation_jobs", "model"),
         ("statements", "account_id"),
         ("statements", "printed_start"),
         ("statements", "printed_end"),
@@ -181,7 +182,7 @@ if table("assistant_permissions"):
     access["permissions"] = [list(row) for row in conn.execute("SELECT action, origin FROM assistant_permissions ORDER BY id")]
 
 # What Solon keeps beside its tables: the settings the person has made for it (their agreement
-# to an online model among them), and how many answers hold a record of what was sent.
+# to a cloud hosted model among them), and how many answers hold a record of what was sent.
 ask_ai = {"settings": [], "traces": 0}
 if table("app_settings"):
     ask_ai["settings"] = [row[0] for row in conn.execute("SELECT key FROM app_settings WHERE key LIKE 'chat!_%' ESCAPE '!' ORDER BY key")]

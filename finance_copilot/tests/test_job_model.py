@@ -65,6 +65,8 @@ class Models:
                 return httpx.Response(404, json={"error": "not found"}, request=request)
             about = {"remote_host": "https://ollama.example"} if body["model"] in self.elsewhere else {}
             return httpx.Response(200, json=about, request=request)
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": []}, request=request)
         if request.url.path == "/api/tags":
             return httpx.Response(200, json={"models": []}, request=request)
         if request.url.path == "/api/embed":
@@ -562,6 +564,41 @@ class TestMatching:
         run_all()
         assert models.embedded == ["ollama.example:11434"]
         assert models.asked == []
+
+
+@pytest.mark.parametrize("trouble", ["", "broken", "picky"])
+def test_a_model_only_tried_gets_one_go_at_a_made_up_transaction(client, models, trouble, monkeypatch):
+    """Also while a statement is with the saved model, which goes on."""
+    monkeypatch.setattr("finance_copilot.pipeline.llm._REFUSED_SETTINGS", {})
+    sent = []
+    see = httpx.HTTPTransport.handle_request
+
+    def watched(request):
+        sent.append((request.url.netloc.decode(), request.content.decode(), request.extensions["timeout"]["read"]))
+        return see(request)
+
+    found = {}
+
+    def try_it():
+        if trouble:
+            setattr(models, trouble, True)
+        found.update(client.post("/api/config/llm/test", json=OTHER_CLOUD).json())
+        models.broken = models.picky = False
+
+    choose(client, CLOUD)
+    job = add("s1", 3)
+    models.during(2, try_it)
+    with patch("httpx.HTTPTransport.handle_request", side_effect=watched):
+        run_all()
+    assert found["ok"] is (trouble != "broken")
+    tried = [(text, seconds) for where, text, seconds in sent if where == "two.example"]
+    assert len(tried) == (3 if trouble == "picky" else 2)  # its list of models, then the one go
+    assert not any("UNHEARD OF PLACE" in text for text, _ in tried)
+    assert tried[0][1] <= 5 and all(seconds <= 15 for _, seconds in tried[1:])
+    assert {key for where, key in models.keys if where == "two.example"} == {"Bearer sk-made-up-two-0123"}
+    assert {key for where, key in models.keys if where == "one.example"} == {"Bearer sk-made-up-one-0123"}
+    done = result(client, job)
+    assert not done["model_changed"] and len(labels()) == 3
 
 
 def test_a_switch_changes_nothing_that_is_there(client, models):

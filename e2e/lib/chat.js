@@ -54,7 +54,7 @@ async function checked(api) {
   return status
 }
 
-/** Make Solon usable, as its button in Settings would, with the stub answering the check. */
+/** A model that passed the check, run as its button in Settings would, with the stub answering. */
 export async function readyChat(app) {
   const before = app.stub.chat.script
   app.stub.chat.script = exam

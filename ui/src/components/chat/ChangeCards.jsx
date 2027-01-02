@@ -29,7 +29,7 @@ function listed(messages, from, waiting, kept) {
 }
 
 function Change({ block, shown, active, framed, threadKey, onDecided, handle, onSelection, onShown }) {
-  const { suggest, outdated } = useChat()
+  const { suggest, canAnswer } = useChat()
   // Read again after it was declined from here.
   const [version, setVersion] = useState(0)
   return (
@@ -45,7 +45,7 @@ function Change({ block, shown, active, framed, threadKey, onDecided, handle, on
         onSelection={onSelection}
         onShown={onShown}
         onDecided={ended => onDecided(block.id, ended?.said)}
-        onSuggest={outdated ? undefined : async text => {
+        onSuggest={!canAnswer ? undefined : async text => {
           // The field goes with the words: the keyboard goes on to the message box.
           document.querySelector('[data-composer]')?.focus()
           await suggest(threadKey, block.id, text)

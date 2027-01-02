@@ -1,8 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { api, pollAnnotationJob } from '../lib/api.js'
+import { api } from '../lib/api.js'
 import { useAnnotationJob } from './AnnotationJobContext.jsx'
 import { useLedger } from './LedgerContext.jsx'
 import { couldnt, errorReason } from '../lib/errors.js'
+import { followJob } from '../lib/followJob.js'
 import PasswordDialog from '../components/PasswordDialog.jsx'
 
 // The files being added. They live above the pages, so a file that was chosen is sent
@@ -106,7 +107,7 @@ export function AddQueueProvider({ children }) {
   // When the job ends, what to tell the person comes from the same place as the
   // statements table and Check: the server's own count for this statement.
   const trackSorting = useCallback((id, statementId, jobId) => {
-    pollAnnotationJob(jobId, j => patchEntry(id, { job: j }))
+    followJob(jobId, j => patchEntry(id, { job: j }))
       .then(async result => {
         const row = (await api.get('/statements').catch(() => null))?.find(r => r.id === statementId)
         const outcome = row ? { sorted: row.sorted_count, needYou: row.txn_count - row.sorted_count } : null

@@ -107,6 +107,87 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
     await page.goto('/#/add')
     await expect(page).toHaveURL(/#\/welcome$/)
     expect(asked(app.stub)).toEqual([])
+    await page.getByRole('link', { name: 'Back to the sample data' }).click()
+    await expect(page.getByRole('region', { name: 'In and out' })).toBeVisible()
+    // Settings leads to the same question, and the rest of it is open.
+    await openSettingsView(page, 'Categorising')
+    await expect(page.getByText('Nothing is categorised until you choose.')).toBeVisible()
+    await page.getByRole('link', { name: 'Choose which AI to use' }).click()
+    await expect(page).toHaveURL(/#\/welcome\/ai$/)
+  })
+
+  test('Solon says there is no model, leads to the choice and answers after it, and starts anew when all data is deleted', async ({ page, app }) => {
+    await app.loadDemo()
+    app.stub.chat.script = ({ question }) => ({ text: `Hello to ${question}` })
+    const box = page.getByRole('textbox', { name: 'Your message' })
+    const panel = page.locator('[data-chat-panel]')
+    const choose = async () => {
+      await page.getByRole('radio', { name: /^On this computer/ }).click()
+      await page.getByRole('button', { name: 'Continue' }).click()
+      await expect(page).toHaveURL(/#\/add$/)
+    }
+    const ask = page.getByRole('button', { name: 'Ask Solon', exact: true })
+    await open(page, '/month/2026-10')
+    test.skip(!(await ask.isVisible()), 'a narrow screen has no panel beside the page')
+
+    await ask.click()
+    await expect(panel.getByText("No AI model is connected, so Solon can't answer yet.")).toBeVisible()
+    await expect(box).toHaveCount(0)
+    await panel.getByRole('link', { name: 'Add a model' }).click()
+    await page.getByRole('link', { name: 'Choose which AI to use' }).click()
+    await expect(page).toHaveURL(/#\/welcome\/ai$/)
+    await expect(panel).toHaveCount(0)
+    await choose()
+    // No reload: it is where it was, and takes a question.
+    await box.fill('one')
+    await box.press('Enter')
+    await expect(page.getByTestId('chat-log').getByText('Hello to one')).toBeVisible()
+
+    await page.goto('/#/settings/data')
+    await page.getByRole('button', { name: 'Delete all data' }).click()
+    const again = page.waitForEvent('load')
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete everything' }).click()
+    await again
+    await page.goto('/#/month')
+    await expect(page).toHaveURL(/#\/welcome$/)
+    await expect(panel).toHaveCount(0)
+    await page.getByRole('button', { name: 'Skip' }).click()
+    await choose()
+    if (await ask.isVisible()) await ask.click()
+    await expect(box).toBeVisible()
+    await expect(page.getByText('Hello to one')).toHaveCount(0)
+    await box.fill('two')
+    await box.press('Enter')
+    await expect(page.getByTestId('chat-log').getByText('Hello to two')).toBeVisible()
+  })
+
+  test('a model they turn away from while it is checked is never stored', async ({ page, app }) => {
+    const statement = await uploadFixture(app.api)
+    let letGo
+    const held = new Promise((resolve) => { letGo = resolve })
+    await page.route('**/api/config/llm/test', async (route) => {
+      const response = await route.fetch()
+      await held
+      await route.fulfill({ response })
+    })
+    await page.goto('/#/welcome/ai')
+    await page.getByRole('radio', { name: /^On this computer/ }).click()
+    await page.getByRole('button', { name: 'Continue' }).click()
+    await expect(page.getByRole('button', { name: 'Checking…' })).toBeVisible()
+    await page.getByRole('radio', { name: /^No AI model/ }).click()
+    await expect(page.getByRole('button', { name: 'Continue' })).toBeVisible()
+    const answered = page.waitForResponse('**/api/config/llm/test')
+    letGo()
+    await answered
+    await page.waitForTimeout(300)
+    await expect(page).toHaveURL(/#\/welcome\/ai$/)
+    expect((await app.api.get('/config')).model_chosen).toBe(false)
+    expect(asked(app.stub)).toEqual([])
+
+    await page.getByRole('button', { name: 'Continue' }).click()
+    await expect(page).toHaveURL(/#\/add$/)
+    expect((await sortedByServer(app.api, statement.id)).ai_active).toBe(false)
+    expect(asked(app.stub), 'what the model was asked').toEqual([])
   })
 
   test('a backup can be restored from it', async ({ page }) => {
@@ -118,7 +199,7 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
   test('a statement an assistant added waits for a key that works, and is then categorised by the model', async ({ page, app }) => {
     app.stub.service.key = 'sk-the-right-one'
     const statement = await uploadFixture(app.api)
-    await page.goto('/#/month')
+    await page.goto('/#/check')
     await expect(page).toHaveURL(/#\/welcome$/)
     await page.getByRole('button', { name: 'Skip' }).click()
     await page.getByRole('radio', { name: /^A cloud hosted model/ }).click()
