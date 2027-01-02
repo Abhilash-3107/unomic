@@ -8,11 +8,8 @@ import { milestone } from '../lib/categorising.js'
 import { useCategorising } from '../lib/useCategorising.js'
 import { count } from '../lib/plural.js'
 
-// Long enough to read and act on: it comes while the person is doing something else.
-const DONE_MS = 10_000
-
-// What is said about categorising wherever the person is: once when it is done, with what to do
-// next, and to a screen reader how far it is, a few times on the way.
+// What is said about categorising wherever the person is: once when it is done, until it is
+// closed (the person may be away from the screen), with what to do next, and to a screen reader how far it is, a few times on the way.
 export default function CategorisingNews() {
   const run = useCategorising()
   const ended = useAnnotationJob()?.ended
@@ -47,7 +44,7 @@ export default function CategorisingNews() {
       // Check shows them, and the month has its own way there.
       const there = pathname === '/check' || pathname.startsWith('/month')
       toast(`Categorising is done.${next}`, 'success', {
-        duration: DONE_MS, key: 'categorising', action: left && !there ? open(left === 1 ? 'Check it' : 'Check them', '/check') : undefined,
+        duration: 0, key: 'categorising', action: left && !there ? open(left === 1 ? 'Check it' : 'Check them', '/check') : undefined,
       })
     })
   }, [ended, pathname, state, entries.length, toCome, toast, navigate])

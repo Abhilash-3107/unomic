@@ -1,15 +1,18 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { JobBusyError, getActiveAnnotationJobs, pollAnnotationJob, runAnnotationJob } from '../lib/api.js'
+import { JobBusyError, getActiveAnnotationJobs, runAnnotationJob } from '../lib/api.js'
 import { observe } from '../lib/categorising.js'
+import { followJob, noAnswer, waitForAnswer } from '../lib/followJob.js'
 
 const AnnotationJobContext = createContext(null)
 
-// How often the server is asked again after it stopped answering in the middle of a job.
-const LOST_RETRY_MS = 3000
+// A run is shown once it is still at work this long after this tab first saw it, so that
+// nothing flashes for a short one.
+const SHOW_AFTER_MS = 3000
+// The card in the corner waits this long after a page with the large line is left: the next
+// page may have the line too, once it has loaded.
+const LINE_LINGERS_MS = 1000
 
 const isOver = job => job.status === 'completed' || job.status === 'failed'
-// The server did not answer, as opposed to answering that something is wrong.
-const noAnswer = error => !error?.status
 
 // App-wide tracker for the running auto-annotate job (and the queue behind it).
 // Pages start a job through startAnnotation and handle their own success/error
@@ -30,33 +33,41 @@ export function AnnotationJobProvider({ children }) {
   const attached = useRef(false)
   // The tracked job's kind, for a busy message that names what's running.
   const trackedKind = useRef(null)
-  useEffect(() => { trackedKind.current = job?.kind ?? null }, [job])
+  const track = useCallback(next => { trackedKind.current = next?.kind ?? null; setJob(next) }, [])
   const mounted = useRef(true)
 
   // The run being put together: what each of its jobs has done, by id, and the pace.
   const runNow = useRef(null)
   const endings = useRef(0)
 
-  // Jobs as the server just gave them. `polled` says this is a second look at them: a run still
-  // at work by then is long enough to be shown, as is one found halfway after a reload.
-  const note = useCallback((list, { polled = false } = {}) => {
+  // Jobs as the server just gave them, the one at work first.
+  const note = useCallback(list => {
     const ours = list.filter(j => j.kind === 'annotate' && j.id)
     if (!ours.length && !runNow.current) return
-    const r = runNow.current ??= { jobs: new Map(), pace: null, shown: false, behind: null, failed: false, stopped: false }
+    const now = performance.now()
+    const r = runNow.current ??= { jobs: new Map(), since: now, pace: null, shown: false, behind: null, failed: false, stopped: false }
     for (const { id, status, processed = 0, total = 0 } of ours) {
       // A job that failed is done with what it reached; the rest will not come.
       r.jobs.set(id, status === 'failed' ? { done: processed, total: processed } : { done: processed, total })
     }
     const at = list[0]
     r.behind = at && at.kind !== 'annotate' ? at.kind : null
-    if (at && !isOver(at) && (polled || (at.kind === 'annotate' && at.processed > 0))) r.shown = true
+    if (at && !isOver(at) && now - r.since >= SHOW_AFTER_MS) r.shown = true
     const sum = pick => [...r.jobs.values()].reduce((t, j) => t + j[pick], 0)
     const [done, total] = [sum('done'), sum('total')]
-    r.pace = r.behind ? null : observe(r.pace, { done, total, now: performance.now() })
+    r.pace = r.behind ? null : observe(r.pace, { done, total, now })
     setRun({ done, total, left: r.pace?.left ?? null, slow: r.pace?.slow ?? false, behind: r.behind, shown: r.shown })
   }, [])
 
-  // `told`: whoever started it says how it went, or nothing is known of how it went.
+  // The app stopped answering. What was done is kept for when it is back, and not shown; the
+  // pace is measured again.
+  const away = useCallback(() => {
+    if (runNow.current) runNow.current.pace = null
+    setJob(null)
+    setRun(null)
+  }, [])
+
+  // `told`: whoever started it says how it went.
   const endRun = useCallback(({ told }) => {
     const r = runNow.current
     runNow.current = null
@@ -71,83 +82,82 @@ export function AnnotationJobProvider({ children }) {
   // While a job is already tracked that loop picks up the next one, and this only
   // counts what has joined the line.
   const again = useRef(false)
-  const lost = useRef(false)
-  const retry = useRef(null)
   const watchJobs = useCallback(async () => {
-    const asked = attached.current
     again.current = true
     let active
-    try {
-      active = await getActiveAnnotationJobs()
-    } catch {
-      if (lost.current && !attached.current && mounted.current) retry.current = setTimeout(watchJobs, LOST_RETRY_MS)
-      return
-    }
+    try { active = await getActiveAnnotationJobs() } catch { return }
     if (!mounted.current) return
     if (attached.current) {
-      if (asked && runNow.current) note(active)
+      // Not while a run is being started here: the jobs on the list may be the ones before it.
+      if (trackedKind.current) note(active)
       return
     }
-    lost.current = false
     if (!active.length) return
     attached.current = true
     while (active.length && mounted.current) {
       const [first, ...queued] = active
-      setJob(first)
+      track(first)
       note(active)
       try {
-        const result = await pollAnnotationJob(first.id, j => {
-          setJob(j)
-          // What waits behind another kind of job is not in its answer.
-          note(j.kind === 'annotate' ? [j] : [j, ...queued], { polled: true })
-        })
+        // What waits behind another kind of job is not in its answer.
+        const result = await followJob(first.id, j => { track(j); note(j.kind === 'annotate' ? [j] : [j, ...queued]) }, away)
         if (first.kind === 'annotate' && result?.llm_error && runNow.current) runNow.current.stopped = true
-      } catch (e) {
-        if (noAnswer(e)) { lost.current = true; break }
+      } catch {
         if (first.kind === 'annotate' && runNow.current) runNow.current.failed = true
       }
       // The next one is known before this one's progress goes, so nothing blinks between them.
-      again.current = false
-      try { active = await getActiveAnnotationJobs() } catch { lost.current = true; break }
+      active = null
+      while (!active && mounted.current) {
+        again.current = false
+        try { active = await getActiveAnnotationJobs() } catch (e) {
+          if (noAnswer(e)) away()
+          await waitForAnswer()
+        }
+      }
     }
     attached.current = false
     if (!mounted.current) return
-    setJob(null)
-    endRun({ told: lost.current })
-    if (lost.current) retry.current = setTimeout(watchJobs, LOST_RETRY_MS)
+    track(null)
+    endRun({ told: false })
     // A statement that landed while the last answer was on its way.
-    else if (again.current) watchJobs()
-  }, [note, endRun])
+    if (again.current) watchJobs()
+  }, [note, track, away, endRun])
 
   const startAnnotation = useCallback(async body => {
     // A job this tab already tracks (started here or re-attached on mount)
     // holds the slot; don't overwrite its card with a run that can't start.
-    if (attached.current) throw new JobBusyError(trackedKind.current)
-    // Show the card immediately (indeterminate) instead of waiting for the
-    // first poll to come back.
+    if (attached.current) throw new JobBusyError(trackedKind.current ?? 'annotate')
     attached.current = true
     setJob({ status: 'queued', kind: 'annotate' })
+    let id = null
+    const progress = j => { id = j.id; track(j); note([j]) }
     try {
-      return await runAnnotationJob(body, j => { setJob(j); note([j], { polled: true }) })
+      return await runAnnotationJob(body, progress)
+    } catch (e) {
+      // Started, and then the app stopped answering: it goes on when the app is back.
+      if (!id || !noAnswer(e)) throw e
+      away()
+      await waitForAnswer()
+      return await followJob(id, progress, away)
     } finally {
-      setJob(null)
+      track(null)
       endRun({ told: true })
       attached.current = false
       // Statements may have queued behind this run (an upload while it ran):
       // keep the card, and with it the disabled Sort again, until they finish.
       if (mounted.current) watchJobs()
     }
-  }, [watchJobs, note, endRun])
+  }, [watchJobs, note, track, away, endRun])
 
   useEffect(() => {
     mounted.current = true
     watchJobs()
-    return () => { mounted.current = false; clearTimeout(retry.current) }
+    return () => { mounted.current = false }
   }, [watchJobs])
 
   const holdLine = useCallback(() => {
     setLines(n => n + 1)
-    return () => setLines(n => n - 1)
+    return () => { setTimeout(() => setLines(n => n - 1), LINE_LINGERS_MS) }
   }, [])
 
   return (

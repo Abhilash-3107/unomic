@@ -191,14 +191,19 @@ def _run_annotation_job(
     conn = _open_job_connection()
     try:
         last_commit = 0.0
+        written = last = (0, 0)
 
         def progress(processed: int, total: int) -> None:
-            nonlocal last_commit
+            nonlocal last_commit, written, last
             # Write at most ~once per second, and commit every write it makes.
             # A throttled UPDATE left uncommitted would hold the write lock into
             # the next slow LLM call and block every other writer.
+            # The same count twice means the run is about to wait for something slow: a
+            # count still held back is written then, however soon.
             now = time.monotonic()
-            if now - last_commit < 1.0 and processed != total:
+            held_back = (processed, total) == last != written
+            last = (processed, total)
+            if now - last_commit < 1.0 and processed != total and not held_back:
                 return
             conn.execute(
                 "UPDATE annotation_jobs SET processed=?, total=?, updated_at=datetime('now') "
@@ -207,6 +212,7 @@ def _run_annotation_job(
             )
             conn.commit()
             last_commit = now
+            written = last
 
         result = auto_annotate(conn, statement_id, transaction_ids, progress_cb=progress)
         conn.execute(

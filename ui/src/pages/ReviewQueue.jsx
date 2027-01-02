@@ -36,7 +36,7 @@ import { shortName } from '../lib/text.js'
 let _catCache = null
 
 // What categorising at work means for the list.
-const NOT_FINAL = 'This list is not final yet. What gets a sure category leaves it at the end.'
+const NOT_FINAL = 'This list is not final yet.'
 
 function PropagateDialog({ propagate, onApply, onDismiss, applying }) {
   const { label, items } = propagate

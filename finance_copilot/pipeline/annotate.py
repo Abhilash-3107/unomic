@@ -666,6 +666,8 @@ def auto_annotate(
     category_list = stage.category_list
     if needs_rag:
         logger.info("stage 2+3 | rag | %d txns", len(needs_rag))
+        # What the rules settled, said before the first slow answer.
+        _heartbeat()
         for txn in needs_rag:
             _release_write_lock()
             rag_result, rag_trace = _try_rag_annotation(

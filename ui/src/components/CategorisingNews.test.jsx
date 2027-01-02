@@ -32,7 +32,7 @@ describe('CategorisingNews', () => {
   it('says once that it is done, with what to do next', async () => {
     const { rerender } = await endedOn('/transactions')
     expect(toast).toHaveBeenCalledWith('Categorising is done. 12 transactions to check.', 'success',
-      expect.objectContaining({ action: expect.objectContaining({ label: 'Check them' }) }))
+      expect.objectContaining({ duration: 0, action: expect.objectContaining({ label: 'Check them' }) }))
     rerender(at('/transactions'))
     await act(async () => {})
     expect(toast).toHaveBeenCalledTimes(1)

@@ -94,7 +94,7 @@ describe('AnnotationJobProvider', () => {
     const { now, seen } = await watching()
     server.jobs = [job('a', { processed: 2, total: 30 })]
     act(() => { now().watchJobs() })
-    await second()
+    await second(3)
     expect(now().run).toMatchObject({ done: 2, total: 30, shown: true })
 
     // Another file lands while the first is being categorised.
@@ -118,11 +118,11 @@ describe('AnnotationJobProvider', () => {
     expect(now()).toMatchObject({ job: null, run: null, ended: { shown: true, failed: false, stopped: false } })
   })
 
-  it('never shows a run that is over by the first look', async () => {
+  it.each([[0, 0], [1, 30]])('never shows a run that is over in about two seconds (%i done at the first look)', async (processed, total) => {
     const { now, seen } = await watching()
-    server.jobs = [job('a', { total: 30 })]
+    server.jobs = [job('a', { processed, total })]
     act(() => { now().watchJobs() })
-    await second(0)
+    await second(1.5)
     end('a')
     await second(2)
     expect(now().job).toBeNull()
@@ -133,7 +133,7 @@ describe('AnnotationJobProvider', () => {
   it('goes on with a run found at work after a reload, and says the time left once the pace is steady', async () => {
     server.jobs = [job('a', { processed: 40, total: 180 })]
     const { now } = await watching()
-    await second()
+    await second(3)
     expect(now().run).toMatchObject({ done: 40, total: 180, shown: true, left: null })
     for (let s = 0; s < 30; s++) {
       if (s % 3 === 0) server.jobs[0].processed++
@@ -145,11 +145,10 @@ describe('AnnotationJobProvider', () => {
   it('finds the run again when the app was restarted under it', async () => {
     server.jobs = [job('a', { processed: 11, total: 31 })]
     const { now } = await watching()
-    await second()
+    await second(3)
     server.gone = true
     await second(8)
-    expect(now().run).toBeNull()
-    expect(now().ended).toBeNull()
+    expect(now()).toMatchObject({ job: null, run: null, ended: null })
 
     server.gone = false
     server.jobs = [job('a', { processed: 1, total: 20 })]
@@ -157,10 +156,73 @@ describe('AnnotationJobProvider', () => {
     expect(now().run).toMatchObject({ done: 1, total: 20, shown: true })
   })
 
+  it('tells the end of a run that ended while the app did not answer', async () => {
+    server.jobs = [job('a', { processed: 11, total: 31 })]
+    const { now } = await watching()
+    await second(3)
+    server.gone = true
+    await second(8)
+    end('a')
+    server.gone = false
+    await second(5)
+    expect(now()).toMatchObject({ job: null, run: null, ended: { shown: true, failed: false } })
+  })
+
+  it('follows a run started by hand through a restart, and answers whoever started it', async () => {
+    const { now } = await watching()
+    server.jobs = [job('a', { processed: 3, total: 20 })]
+    start('a')
+    let run
+    act(() => { run = now().startAnnotation({ statement_id: 's-a' }) })
+    await second(3)
+    expect(now().run.shown).toBe(true)
+    server.gone = true
+    await second(10)
+    expect(now().run).toBeNull()
+    server.gone = false
+    server.jobs = [job('a', { processed: 1, total: 17 })]
+    await second(5)
+    expect(now().run).toMatchObject({ done: 1, total: 17, shown: true })
+    end('a', { result: { total_processed: 17 } })
+    await second()
+    await expect(run).resolves.toEqual({ total_processed: 17 })
+  })
+
+  it('still says when a run could not be started at all', async () => {
+    const { now } = await watching()
+    api.post.mockRejectedValue(new TypeError('Failed to fetch'))
+    let error
+    await act(async () => { error = await now().startAnnotation({}).catch(e => e) })
+    expect(error).toBeInstanceOf(TypeError)
+    expect(now().job).toBeNull()
+  })
+
+  it('counts a statement that lands while another kind of job is already at work', async () => {
+    server.jobs = [job('dl', { kind: 'model_download', processed: 1, total: 9 })]
+    const { now } = await watching()
+    await second(5)
+    expect(now().run).toBeNull()
+    server.jobs.push(job('a', { status: 'queued', total: 31 }))
+    act(() => { now().watchJobs() })
+    await second(3)
+    expect(now().run).toMatchObject({ behind: 'model_download', done: 0, total: 31, shown: true })
+  })
+
+  it('lets the corner stay empty for a moment after a page with the large line is left', async () => {
+    const { now } = await watching()
+    let release
+    act(() => { release = now().holdLine() })
+    expect(now().lineShown).toBe(true)
+    act(() => release())
+    expect(now().lineShown).toBe(true)
+    await second(2)
+    expect(now().lineShown).toBe(false)
+  })
+
   it('says what categorising waits for while another kind of job is at work', async () => {
     server.jobs = [job('dl', { kind: 'model_download', processed: 1, total: 9 }), job('a', { status: 'queued', total: 31 })]
     const { now } = await watching()
-    await second()
+    await second(3)
     expect(now().job.kind).toBe('model_download')
     expect(now().run).toMatchObject({ behind: 'model_download', done: 0, total: 31, shown: true, slow: false })
     await second(60)
@@ -176,7 +238,7 @@ describe('AnnotationJobProvider', () => {
   ])('says at the end that %s', async (_name, how, expected) => {
     server.jobs = [job('a', { processed: 3, total: 30 })]
     const { now } = await watching()
-    await second()
+    await second(3)
     end('a', how)
     await second()
     expect(now().ended).toMatchObject({ shown: true, ...expected })

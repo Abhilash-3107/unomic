@@ -73,6 +73,16 @@ export default function AnnotationProgress({ job, files = [], slim = false }) {
   const bar = height => <ProgressBar label={title} done={processed} total={indeterminate ? 0 : total} className={height} />
 
   if (slim) {
+    // The time left says more than the count, and fits beside the short title.
+    const left = shown.kind === 'annotate' && !needs && !more && shown.left
+    if (left) {
+      return (
+        <Link to={to} data-progress-line className={LINE}>
+          <span className="min-w-0 flex-1 truncate">Categorising, {left}</span>
+          <span className="absolute inset-x-0 -top-px">{bar('h-0.5')}</span>
+        </Link>
+      )
+    }
     return (
       <Link to={to} data-progress-line className={LINE}>
         <span className="min-w-0 flex-1 truncate">{title}</span>

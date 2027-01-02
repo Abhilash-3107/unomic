@@ -1158,7 +1158,7 @@ describe('ReviewQueue unsorted payments', () => {
     stubGet([bare(100, 'SWIGGY')])
     await renderQueue()
     expect(screen.getByText('Categorising 42 of 180, about 6 minutes left')).toBeInTheDocument()
-    expect(screen.getByText(/This list is not final yet/)).toBeInTheDocument()
+    expect(screen.getByText('This list is not final yet.')).toBeInTheDocument()
     expect(screen.queryByText(/Categorising has not run/)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Categorise' })).not.toBeInTheDocument()
   })

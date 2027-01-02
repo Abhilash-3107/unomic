@@ -540,6 +540,24 @@ describe('The month summary', () => {
     expect(note.closest('dd')).toBeNull()
   })
 
+  it('says that the figures are not final while categorising runs', async () => {
+    Object.assign(jobCtx, { run: { done: 42, total: 180, left: 6, slow: false, behind: null, shown: true } })
+    try {
+      const { rerender } = renderMonth('/month/2026-10/summary')
+      expect(await screen.findByText('Not closed yet. Categorising is still running, so these figures are not final.')).toBeInTheDocument()
+      expect(screen.queryByText(/live figures/)).not.toBeInTheDocument()
+      // Once it is done they are read again.
+      const reads = () => mockApi.get.mock.calls.filter(([path]) => path.startsWith('/insights')).length
+      const before = reads()
+      jobCtx.run = null
+      rerender(tree('/month/2026-10/summary'))
+      expect(await screen.findByText('Not closed yet. These are live figures.')).toBeInTheDocument()
+      await waitFor(() => expect(reads()).toBeGreaterThan(before))
+    } finally {
+      jobCtx.run = null
+    }
+  })
+
   it('says Not closed yet over live figures for an open month', async () => {
     renderMonth('/month/2026-10/summary')
     expect(await screen.findByText('Not closed yet. These are live figures.')).toBeInTheDocument()

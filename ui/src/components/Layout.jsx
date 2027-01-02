@@ -35,6 +35,11 @@ export default function Layout() {
     mainRef.current?.focus()
   }
 
+  // A page with the large line says it all about categorising, and the adding screen about
+  // its files; away from them, the card speaks for both.
+  const adding = pathname === '/add'
+  const saidOnPage = job?.kind === 'annotate' && (lineShown || (adding && entries.length > 0))
+
   return (
     <div data-app-shell className="flex h-dvh overflow-hidden bg-ground text-ink">
       <a
@@ -59,12 +64,10 @@ export default function Layout() {
             <Outlet />
           </ErrorBoundary>
         </main>
-        {/* A page with the large line says it all about categorising, and the adding screen
-            about its files; away from them, this speaks for both. On a phone it is a line between
-            the page and the bar. */}
+        {/* On a phone it is a line between the page and the bar. */}
         <AnnotationProgress
-          job={lineShown && job?.kind === 'annotate' ? null : job}
-          files={pathname === '/add' ? [] : lineShown ? entries.filter(e => e.status === 'needs' || e.status === 'failed') : entries}
+          job={saidOnPage ? null : job}
+          files={adding ? [] : lineShown ? entries.filter(e => e.status === 'needs' || e.status === 'failed') : entries}
           slim={!sideMenu}
         />
         <CategorisingNews />

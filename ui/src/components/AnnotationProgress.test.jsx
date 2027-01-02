@@ -65,6 +65,12 @@ describe('AnnotationProgress', () => {
     expect(screen.getByRole('progressbar', { name: 'Categorising your transactions' })).not.toHaveAttribute('aria-valuenow')
   })
 
+  it('on a phone says how long is left in place of the count, once that is known', () => {
+    jobCtx.run = running(12, 40, { left: 6 })
+    const { container } = render(show(ANNOTATE, { slim: true }))
+    expect(container.querySelector('a')).toHaveTextContent(/^Categorising, about 6 minutes left$/)
+  })
+
   it('on a phone is one line in the flow of the screen, with its count and a progress bar', () => {
     jobCtx.run = running(12, 40)
     const { container } = render(show(ANNOTATE, { slim: true }))

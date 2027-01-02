@@ -360,7 +360,7 @@ export default function AddStatements() {
   // Categorising is watched from when it is known to take more than a moment until the files
   // say how it went. Without a model it is over at once, and nothing comes and goes for it.
   const underway = useRef(false)
-  underway.current = working && (underway.current || categorising !== null || resumed !== null)
+  underway.current = working && (underway.current || categorising !== null)
   const watching = underway.current
   // What the files brought, and once categorising is over, how much of it was reached.
   const found = resumed ? resumed.total : added.reduce((t, e) => t + (e.statement.rows_added ?? e.statement.transaction_count ?? 0), 0)
@@ -409,11 +409,9 @@ export default function AddStatements() {
           </div>
         )}
 
-        {watching && (statementIds.length > 0 || resumed) && (
-          <>
-            <CategorisingLine note="You can look around while this runs." hold />
-            <LiveCategorising statementIds={resumed ? [resumed.statement_id] : statementIds} progress={progress} onMonth={setLiveMonth} />
-          </>
+        {!empty && <CategorisingLine note="You can look around while this runs." hold={watching} />}
+        {watching && step === 1 && (
+          <LiveCategorising statementIds={resumed ? [resumed.statement_id] : statementIds} progress={progress} onMonth={setLiveMonth} />
         )}
 
         {entries.length > 0 && (
