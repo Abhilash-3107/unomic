@@ -12,10 +12,10 @@ import ulid
 
 from finance_copilot.db.queries.common import dump_string_list, parse_string_list
 from finance_copilot.parsers.line import (
+    CUT_LETTERS,
     is_way_of_paying,
     line_parts,
     may_be_someone,
-    names_in_line,
     payee_in_line,
     printed_parts,
     says_something,
@@ -169,11 +169,17 @@ def remove_payee(conn: sqlite3.Connection, person: dict, shown: str) -> None:
         _set_payees(conn, person["id"], now)
 
 
-def unclaimed(conn: sqlite3.Connection, payees: str | None) -> str | None:
-    """Stored payees without those someone has by now."""
-    taken = {p for person in list_people(conn) for p in parse_string_list(person["payees"])}
-    left = [p for p in parse_string_list(payees) if p not in taken]
-    return dump_string_list(left) if left else None
+def leave_claimed(conn: sqlite3.Connection, person_id: str) -> None:
+    """Take off a person the payees that are someone else's too: an undo put them back."""
+    had, taken = [], set()
+    for person in list_people(conn):
+        payees = parse_string_list(person["payees"])
+        if person["id"] == person_id:
+            had = payees
+        else:
+            taken.update(payees)
+    if not taken.isdisjoint(had):
+        _set_payees(conn, person_id, [p for p in had if p not in taken])
 
 
 def move_person_payee(conn: sqlite3.Connection, old_key: str, new_key: str) -> None:
@@ -245,7 +251,8 @@ def person_token_matches(
     """Whether one person match-token matches a transaction.
 
     Single source of truth for person→transaction matching, shared by the
-    annotation pipeline (stage-1 person rule) and the People page stats.
+    annotation pipeline (stage-1 person rule) and the People page stats. `desc` is the line
+    as printed.
 
     - One exact payee (begins with '='; see payee_token): that payee and no other.
     - VPA tokens (contain '@'): exact VPA equality when the txn has a VPA, else
@@ -260,7 +267,7 @@ def person_token_matches(
     if "@" in token:
         if vpa:
             return vpa == token
-        return token in desc
+        return token in desc.lower()
     words, in_line = _of_token(token)
     if not words:
         return False
@@ -270,13 +277,13 @@ def person_token_matches(
             all(printed.startswith(word) for printed, word in zip(name[i:], words, strict=False))
             for i in range(len(name) - len(words) + 1)
         )
-    return in_line(desc) is not None
+    return in_line(desc.lower()) is not None
 
 
 def _exact_matches(vpa: str | None, counterparty_key: str | None, desc: str) -> set[str]:
     """Every exact match that would find a transaction."""
-    payees = [vpa, counterparty_key] if counterparty_key else [vpa, *(_LINE + n for n in names_in_line(desc))]
-    return {_EXACT + p.lower() for p in payees if p}
+    name = None if counterparty_key else payee_in_line(desc)
+    return {_EXACT + p.lower() for p in (vpa, counterparty_key, name and _LINE + name) if p}
 
 
 @lru_cache(maxsize=1000)
@@ -309,10 +316,10 @@ def _any_matched(tokens: Iterable[str], prepared: list[tuple]) -> Iterator[sqlit
 
 
 def _prepared(rows: list[sqlite3.Row]) -> list[tuple]:
-    """(row, its line in small letters, its VPA, the exact matches that find it)."""
+    """(row, its line, its VPA, the exact matches that find it)."""
     out = []
     for r in rows:
-        line, vpa = (r["raw_description"] or "").lower(), txn_vpa(r["upi_meta"])
+        line, vpa = r["raw_description"] or "", txn_vpa(r["upi_meta"])
         out.append((r, line, vpa, _exact_matches(vpa, r["counterparty_key"], line)))
     return out
 
@@ -327,8 +334,6 @@ def txn_vpa(upi_meta) -> str | None:
         return None
 
 
-# How much of a word the bank cut short has to be left for the name to be recognised.
-_CUT_LETTERS = 3
 
 
 def _name_words(name: str | None) -> list[str]:
@@ -351,7 +356,7 @@ def is_own_name(bank_name: str | None, payee: str | None) -> bool:
     if not " ".join(own).startswith(" ".join(printed)):
         return False
     told = [len(word) for word in printed if len(word) > 1]  # initials tell nobody apart
-    return len(told) >= 2 and told[-1] >= _CUT_LETTERS and len(printed[-1]) > 1
+    return len(told) >= 2 and told[-1] >= CUT_LETTERS and len(printed[-1]) > 1
 
 
 def own_name_in_line(bank_name: str | None, raw_description: str | None) -> bool:
@@ -423,8 +428,9 @@ def ids_with_person(conn: sqlite3.Connection, person: str) -> list[str]:
 
 
 def rows_by_person(conn: sqlite3.Connection, rows: list[sqlite3.Row], only: str | None = None) -> dict[str, list[sqlite3.Row]]:
-    """Whose each transaction is, as categorising has it: {person_id: their rows}. One whose
-    exact payee is someone's is theirs alone; any other is of everyone whose match finds it.
+    """The transactions of each person: {person_id: their rows}. One whose
+    exact payee is someone's is theirs alone. Typed matches may overlap: a transaction that
+    two of them find counts for both here, though categorising takes the closer one.
     `only`: the id of the one person asked about."""
     prepared = _prepared(rows)
     owner: dict[str, str] = {}

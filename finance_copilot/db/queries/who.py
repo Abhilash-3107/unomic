@@ -51,7 +51,7 @@ def person_payee(txn: dict) -> str | None:
 
 def whos_there(conn: sqlite3.Connection, txn: dict) -> dict | None:
     """The person a transaction is recognised as with already, never the user."""
-    line, vpa = (txn["raw_description"] or "").lower(), txn_vpa(txn["upi_meta"])
+    line, vpa = txn["raw_description"] or "", txn_vpa(txn["upi_meta"])
     return next((
         person for person, token in match_entries(conn)
         if not is_self_relationship(person["relationship"])

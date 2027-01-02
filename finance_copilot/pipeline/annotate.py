@@ -218,7 +218,7 @@ def _known_person(
         except (json.JSONDecodeError, AttributeError):
             pass
 
-    desc = (txn.get("raw_description") or "").lower()
+    desc = txn.get("raw_description") or ""
     counterparty_key = txn["counterparty_key"]
     guess = None
     for name, token, relationship in known_people:

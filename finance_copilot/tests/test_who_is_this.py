@@ -89,6 +89,24 @@ def test_a_bank_transfer_is_known_by_the_whole_name_it_prints(app):  # noqa: F81
     assert sorted(_say(client, "a", name="Tarini")["moved"]) == ["a", "b"]
 
 
+def test_a_line_that_only_mentions_someone_is_not_theirs(app):  # noqa: F811
+    client, conn = app
+    lines = {
+        "hers": "NEFT-N123450001234-TARINI KULKARNI-RENT", "too": "IMPS/512345678901/TARINI KULKARNI/HDFC",
+        "note": "TPT-TARINI KULKARNI-OMKAR DESAI", "after": "IMPS/512345678902/OMKAR DESAI/TARINI KULKARNI",
+        "typed": "IMPS/512345678903/XXXX1234/tarini kulkarni",
+    }
+    for tid, raw in lines.items():
+        _pay(conn, tid, None, raw=raw)
+    conn.commit()
+    _pick(client, "hers")
+    assert sorted(_say(client, "hers", name="Tarini")["moved"]) == ["hers", "too"]
+    assert client.get("/api/people").json()[0]["stats"]["matched"] == 2
+    auto_annotate(conn)
+    merchants = dict(conn.execute("SELECT transaction_id, merchant FROM annotations").fetchall())
+    assert {t for t, m in merchants.items() if m == "Tarini"} == {"too"}  # "hers" is the user's own answer
+
+
 def test_a_person_added_by_hand_still_finds_by_the_words_typed(app):  # noqa: F811
     client, conn = app
     for tid, payee in (("a", "KIRAN"), ("b", "KIRAN RAO")):
@@ -347,6 +365,31 @@ def test_undoing_a_delete_does_not_take_a_payee_back_from_someone_else(app):  # 
         "Elina": [], "Elina P": ["elina pinto"]}
 
 
+def test_undoing_a_remove_does_not_take_a_payee_back_from_someone_else(app):  # noqa: F811
+    client, conn = app
+    _pay(conn, "a", "ELINA PINTO")
+    conn.commit()
+    _pick(client, "a")
+    first = _say(client, "a", name="Elina")["person"]
+    removed = _take_off(client, first, "elina pinto")["change_id"]
+    _say(client, "a", name="Elina P")
+    _undo(client, removed)
+    assert {p["name"]: p["payees"] for p in client.get("/api/people").json()} == {
+        "Elina": [], "Elina P": ["elina pinto"]}
+
+
+def test_undoing_an_answer_gives_the_payee_back_to_whom_it_was(app):  # noqa: F811
+    client, conn = app
+    _pay(conn, "a", "ELINA PINTO")
+    conn.commit()
+    _pick(client, "a")
+    _say(client, "a", name="Elina")
+    nora = _post(client, name="Nora", relationship="friend")
+    before = dump(conn)
+    _undo(client, _say(client, "a", name="Nora", known=nora["id"])["change_id"])
+    assert dump(conn) == before
+
+
 # --- whom it is asked about ---------------------------------------------------------------
 
 
@@ -388,6 +431,10 @@ def test_a_bank_transfer_line_still_suggests_someone(app, line, name):  # noqa: 
     (None, "TO TRANSFER-INB IMPS512345678901/9000000001/XX1234/gift--"),
     (None, "IMPS/P2A/512345678901//HDFCBANK/RENT"), (None, "IMPS/512345678901/XXXXX1234/RENT"),
     (None, "INF/INFT/012345678901/house/ANITA"), (None, "IMPS-TARINI-RENT SHARE"), (None, "NEFT-N123450001234-MR TARINI"),
+    # Right before a masked account there is a note: a name has its bank in between.
+    (None, "IMPS/512345678901/CRICKET KIT/XXXX9999"), (None, "IMPS-512345678901-CRICKET KIT-**9999"),
+    (None, "UPI LITE TOPUP"), (None, "WALLET LOAD-REMARKS"),
+    (None, "MMT/IMPS/512345678901/rent/ANITA SH/HDFC0001234"),  # cut by the bank: many may begin so
     (None, "VPS/CMS/123456789012"), (None, "IB FUNDS TRANSFER DR-50100012345678"),
     # Two that may be the name, or words somebody typed: no telling which.
     (None, "INF/INFT/012345678901/sea view/ANITA SHETTY"), (None, "IMPS/512345678901/XXXXX1234/sea view"),

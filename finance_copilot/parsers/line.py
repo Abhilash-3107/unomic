@@ -85,12 +85,15 @@ def without_title(words: list[str]) -> list[str]:
     return words
 
 
-# A bank's own codes for a kind of transfer.
+# A bank's own codes and words for a kind of transfer, and the label it prints before a note.
 _CODES = frozenset("""
-    BIL CMS EBANK FT FUND FUNDS IBFT IFN IFT INB INF INFT INET MB MMT MOB NB NETBANK TPFT TPT UTR VPS
+    BIL CMS EBANK FT FUND FUNDS IBFT IFN IFT INB INF INFT INET LITE LOAD MB MMT MOB NB NETBANK REMARKS
+    TOPUP TPFT TPT UTR VPS WALLET
 """.split())
-# Words people write as a note, and hardly in a name. Taken for a name, a note would make one
-# person of everyone it is written to; a name taken for a note is only not asked about.
+# Common words of a note, hardly ever in a name. They do two things for payee_in_line: a name
+# beside such a note is still the only one in its line ("TARINI KULKARNI/RENT"), and a note of
+# two words in capitals is not a name itself ("HOUSE RENT"). The list cannot be complete, and
+# need not be: beside a name, a note it lacks only means that nobody is asked about.
 _NOTES = frozenset("""
     ADVANCE AGAINST AND ANNUAL APARTMENT BALANCE BDAY BIKE BIRTHDAY BOOK BOOKING BOOKS BUILDING CAR CHARGES CLASS
     CLEANING COURSE DINNER DONATION DRIVER DUE DUES ELECTRICITY EMI EXPENSE EXPENSES FAMILY FEE FEES FINAL FIRST FLAT
@@ -103,6 +106,8 @@ _NOTES = frozenset("""
 """.split())
 _MONTH_WORD = re.compile(_MONTH, re.IGNORECASE)
 _MASK = re.compile(r"[X*.]+", re.IGNORECASE)
+# How much of a word the bank cut short has to be left for the name to be recognised.
+CUT_LETTERS = 3
 
 
 def _is_the_banks(word: str) -> bool:
@@ -133,26 +138,29 @@ def _letters(word: str) -> int:
 
 
 def _is_full_name(name: str) -> bool:
-    return sum(_letters(w) > 1 for w in name.split()) > 1  # an initial tells nobody apart
+    words = name.split()
+    # An initial tells nobody apart, and many names begin with the two letters a cut one ends in.
+    return sum(_letters(w) > 1 for w in words) > 1 and _letters(words[-1]) >= CUT_LETTERS
+
+
+def _before_an_account(name: str, line: str) -> bool:
+    """Whether a masked account follows right after: what stands there is a note. A name has
+    its bank in between ("OMKAR DESAI-HDFC-XXXX1234")."""
+    printed = r"\s+".join(map(re.escape, name.split()))
+    return re.search(rf"{printed}\s*[/|:,;-]+\s*[X*]{{2,}}\d*(?!\w)", line, re.IGNORECASE) is not None
 
 
 @lru_cache(maxsize=100_000)
-def _somebodies(raw_description: str | None) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(filter(None, map(_somebody, printed_parts(raw_description)))))
-
-
-def names_in_line(raw_description: str | None) -> list[str]:
-    """The full names a line with no payee key prints, whatever else is in it."""
-    return [name for name in _somebodies(raw_description) if _is_full_name(name)]
-
-
 def payee_in_line(raw_description: str | None) -> str | None:
-    """Who a line with no payee key is with, as printed, when there is no doubt: a full name,
-    and no other words that may be the name instead. To be wrong here would make one person
-    of many payees, so when in doubt it is None."""
-    found = _somebodies(raw_description)
-    if len(found) != 1 or not _is_full_name(found[0]):
+    """Who a line with no payee key is with, when there is no doubt: a full name, and no other
+    words that may be the name instead. Takes the line as printed, in its own letters. To be
+    wrong here would make one person of many payees, so when in doubt it is None. A person is
+    stored by it and found by it, so a line that only mentions them is not theirs."""
+    found = {name for words in printed_parts(raw_description) if (name := _somebody(words))}
+    if len(found) != 1:
         return None
     [name] = found
+    if not _is_full_name(name) or _before_an_account(name, raw_description):
+        return None
     # Typed by a person, in a line the bank prints in capitals: a note.
-    return None if name.islower() and any(c.isupper() for c in raw_description or "") else name
+    return None if name.islower() and any(c.isupper() for c in raw_description) else name

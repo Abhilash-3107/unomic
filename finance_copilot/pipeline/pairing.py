@@ -199,10 +199,9 @@ class _Signs:
         ]
 
     def _is_self_person(self, p: Payment) -> bool:
-        desc = p.description.lower()
         vpa = txn_vpa(p.upi_meta)
         return any(
-            self_person_matches(token, vpa, p.counterparty_key, desc, self._bank_name) == "sure"
+            self_person_matches(token, vpa, p.counterparty_key, p.description, self._bank_name) == "sure"
             for token in self._self_tokens)
 
     def _side(self, p: Payment, other: Payment) -> bool:
