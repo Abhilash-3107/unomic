@@ -91,7 +91,7 @@ def _isolate_llm_settings(monkeypatch):
     fastembed.__spec__ = ModuleSpec("fastembed", None)
     fastembed.TextEmbedding = _StandInEmbedder
     monkeypatch.setitem(sys.modules, "fastembed", fastembed)
-    for name in ("_loaded", "_load_failed", "table_problem"):  # each test is a new process
+    for name in ("_loaded", "_load_failed", "_not_here", "table_problem"):  # each test is a new process
         monkeypatch.setattr(embed, name, None)
     monkeypatch.setenv("LLM_PROVIDER", "ollama")
     # Nobody answers here: an Ollama running on the developer's computer is never asked.

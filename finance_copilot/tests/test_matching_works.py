@@ -56,11 +56,26 @@ def ollama(*models, lists=None):
         yield sent
 
 
-def built_in(fails: Exception | None = None):
-    """The built-in matcher's model: a download that fails, or one that is there."""
-    made = MagicMock(side_effect=fails)
+def built_in(fails: Exception | None = None, *, here: bool = False):
+    """The built-in matcher's model: a download that fails, or one that works. `here`: its
+    files are on this computer already, as they are once it was downloaded."""
+    made = MagicMock()
+
+    def load(**given):
+        if not here and given.get("local_files_only"):
+            raise ValueError("Could not find model in cache_dir")
+        if fails:
+            raise fails
+        return made.return_value
+
+    made.side_effect = load
     made.return_value.embed.side_effect = lambda texts: [MagicMock(tolist=lambda: [0.1] * 384) for _ in texts]
     return patch.dict(sys.modules, {"fastembed": MagicMock(TextEmbedding=made)}), made
+
+
+def downloads(made):
+    """How many times the model was asked for in a way that may download it."""
+    return sum(not c.kwargs.get("local_files_only") for c in made.call_args_list)
 
 
 def rows(sql, *args):
@@ -268,7 +283,7 @@ class TestADownloadThatFails:
             assert job["result"]["llm_annotated"] == 3
             assert job["result"]["embed_error"] is None, "said once by the app, not after every run"
             assert job["result"]["matching_failed"] is True
-            assert made.call_count == 1, "not once for each transaction"
+            assert downloads(made) == 1, "not once for each transaction"
             state, why = health(client)
             assert state == "unavailable"
             assert "could not be downloaded" in why and "tries again" in why
@@ -307,29 +322,44 @@ class TestADownloadThatFails:
                 refused = client.post("/api/embeddings/generate", json={})
                 assert refused.status_code == 409
                 assert refused.json()["detail"] == embed.NOT_DOWNLOADED
-        assert made.call_count == 2
+        assert downloads(made) == 2
         assert client.get("/api/embeddings/coverage").json()["unavailable"] is None
 
 
-class TestOnlyARunLoadsTheModel:
+class TestOnlyARunDownloadsTheModel:
     """An answer, or a look at similar ones, never waits for a download."""
 
     @pytest.fixture(autouse=True)
     def built_in_chosen(self):
         start(llm_provider="ollama", embedding_provider="local")
         add("s1", "CORNER SHOP", label=("Shopping", "manual", 1))
+        add("s2", "CORNER SHOP TWO", label=("Shopping", "llm", 0.9))
 
-    def test_an_answer_does_not_load_it_and_the_next_run_brings_it_in(self, client):
+    def similar(self, client):
+        return [c["transaction_id"] for c in client.get("/api/annotations/a-s1-0/similar").json()]
+
+    def test_files_that_are_here_are_loaded_by_whoever_asks_first(self, client):
+        # After a restart, with no run yet.
+        fake, made = built_in(here=True)
+        with fake, get_connection() as conn:
+            fit_vector_table(conn)
+            assert embed.embed_transactions(conn, ["s1-0", "s2-0"]) == 2
+            assert self.similar(client) == ["s2-0"]
+        assert (made.call_count, downloads(made)) == (1, 0)
+
+    def test_an_answer_does_not_download_it_and_the_next_run_brings_it_in(self, client):
         fake, made = built_in()
         with fake, ollama("qwen3.5:4b"), get_connection() as conn:
-            assert embed.embed_transaction(conn, "s1-0") is False
+            for _ in range(3):
+                assert embed.embed_transaction(conn, "s1-0") is False
             assert embed.embed_transactions(conn, ["s1-0"]) == 0
-            assert made.call_count == 0
-            add("s2", "OTHER LANE")
-            categorise(client, "s2")
+            assert self.similar(client) == []
+            assert (made.call_count, downloads(made)) == (1, 0), "looked for once"
+            add("s3", "OTHER LANE")
+            categorise(client, "s3")
             assert rows("SELECT COUNT(*) FROM embedding_meta WHERE transaction_id = 's1-0'") == [(1,)]
-            assert embed.embed_transaction(conn, "s2-0") is True
-        assert made.call_count == 1
+            assert self.similar(client) == ["s2-0"]
+        assert downloads(made) == 1
 
     def test_an_answer_does_not_wait_while_it_downloads(self, client):
         under_way, release = threading.Event(), threading.Event()

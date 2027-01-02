@@ -39,6 +39,7 @@ NOT_DOWNLOADED = (
     "The built-in matcher could not be downloaded. Check your internet connection and free disk space. "
     "Unomic tries again the next time it categorises."
 )
+NOT_READY = "The built-in matcher gets ready the next time Unomic categorises."
 NO_ROOM_TO_CHANGE = (
     "Matching with another model starts again from nothing, and no restore point could be saved "
     "before that. Free some disk space, then try again."
@@ -147,47 +148,54 @@ def embed_text_hash(text: str) -> str:
     return hashlib.sha1(text.encode()).hexdigest()[:16]
 
 
-# The built-in model once a run has loaded it, with its name: a settings change mid-process
+# The built-in model once it is loaded, with its name: a settings change mid-process
 # must not serve stale vectors.
 _loaded: tuple[str, Any] | None = None
 _loading = threading.Lock()  # one download, whichever run asks first
-_load_failed: str | None = None  # why the last try failed, until one succeeds
+_load_failed: str | None = None  # why the last download failed, until one succeeds
+_not_here: str | None = None  # the model whose files were looked for and not found: a run brings them
 # Why the stored vectors, of another model, could not make way for the active one's
 # (db/lifecycle.py, fit_vector_table).
 table_problem: str | None = None
 
 
-def load_matcher(*, again: bool = True) -> None:
-    """Load the built-in model, which downloads at first use. For a run only, as it can take
-    minutes: whatever else finds it missing goes on without it (_get_local_embedder). With
-    again=False not after a try that failed."""
-    global _loaded, _load_failed
+def load_matcher(*, download: bool = True) -> None:
+    """Load the built-in model, which takes about a second once its files are on this
+    computer. Only a run may download them, as that can take minutes. Anything else
+    (download=False) asks no network, does not wait for a load under way, and goes on
+    without the model where it is not here."""
+    global _loaded, _load_failed, _not_here
     if not local_embeddings_installed():
         raise EmbeddingsUnavailable(NO_BUILT_IN)
     name = settings.local_embedding_model
-    with _loading:
+    if (not download and _not_here == name) or not _loading.acquire(blocking=download):
+        raise EmbeddingsUnavailable(_load_failed or NOT_READY)
+    try:
         if _loaded is not None and _loaded[0] == name:
             return
-        if _load_failed and not again:
-            raise EmbeddingsUnavailable(_load_failed)
-        try:
-            from fastembed import TextEmbedding  # deferred: pulls onnxruntime
+        from fastembed import TextEmbedding  # deferred: pulls onnxruntime
 
-            cache_dir = Path(settings.data_dir) / "models" / "embeddings"
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            logger.info("loading local embedding model %s (first use downloads ~100MB into %s)", name, cache_dir)
-            _loaded = name, TextEmbedding(model_name=name, cache_dir=str(cache_dir))
-        except Exception as e:  # offline, a full disk, a blocked address, a file cut short
+        cache_dir = Path(settings.data_dir) / "models" / "embeddings"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        logger.info("loading local embedding model %s (first use downloads ~100MB into %s)", name, cache_dir)
+        _loaded = name, TextEmbedding(model_name=name, cache_dir=str(cache_dir), local_files_only=not download)
+        _load_failed = None
+    except Exception as e:  # offline, a full disk, a blocked address, a file cut short
+        if download:
             logger.warning("the built-in matcher could not be loaded | %s: %s", type(e).__name__, e)
             _load_failed = NOT_DOWNLOADED
-            raise EmbeddingsUnavailable(_load_failed) from e
-        _load_failed = None
+        else:
+            _not_here = name
+        raise EmbeddingsUnavailable(_load_failed or NOT_READY) from e
+    finally:
+        _loading.release()
 
 
 def _get_local_embedder():
     loaded = _loaded
     if loaded is None or loaded[0] != settings.local_embedding_model:
-        raise EmbeddingsUnavailable(_load_failed or "The built-in matcher gets ready the next time Unomic categorises.")
+        load_matcher(download=False)
+        loaded = _loaded
     return loaded[1]
 
 

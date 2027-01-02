@@ -88,6 +88,7 @@ def auto_annotate_endpoint(
     progress, and the stale-job reaper; this path has none of them."""
     _refuse_before_choice(conn)
     with trying(for_job(model_now(conn))):  # as a job: a switch in the middle stops it
+        prepare_matching(conn)
         return auto_annotate(conn, body.statement_id, body.transaction_ids)
 
 

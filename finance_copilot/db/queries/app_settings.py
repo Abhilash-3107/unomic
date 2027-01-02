@@ -18,7 +18,6 @@ _DEV_MODE_KEY = "dev_mode"
 _CONFIDENCE_THRESHOLD_KEY = "confidence_threshold"
 # On a ledger that was new when the app first opened it and has to be asked for its model.
 _WAITING_KEY = "model_choice_waiting"
-# Matching was moved off an Ollama without its model (mend_matching).
 # Who the user is: what to call them, and their full name as the bank prints it.
 _YOU_KEYS = {"name": "your_name", "bank_name": "your_bank_name"}
 
