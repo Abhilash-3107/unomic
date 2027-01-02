@@ -23,7 +23,7 @@ const MATCH_PROVIDERS = [
 
 // A sentence on what is sorting payments right now, from the saved settings
 // and what the server can reach. Plain words first; the controls come after it.
-function AiStatus({ saved, health, localReady, chosen }) {
+function AiStatus({ saved, health, reach, chosen }) {
   let ok = false
   let text = null
   if (!chosen) {
@@ -31,15 +31,17 @@ function AiStatus({ saved, health, localReady, chosen }) {
   } else if (saved.llm_provider === 'none') {
     text = health?.ai_message || 'Only your rules and remembered payees are categorising. Add an AI model for the rest.'
   } else if (saved.llm_provider === 'ollama') {
-    if (!health) return null
-    ok = health.ollama === 'ok'
+    if (!reach) return null
+    ok = reach.ok
+    const model = saved.ollama_model || 'your Ollama model'
     text = ok
-      ? `Categorising uses ${saved.ollama_model || 'your Ollama model'} through Ollama on your computer. It is reachable.`
-      : health.ai_message || "Ollama isn't reachable right now, so only your rules and remembered payees are categorising."
+      ? `Categorising uses ${model} through Ollama on your computer. It is reachable.`
+      : `${model} can't be used right now, so only your rules and remembered payees are categorising. ${reach.detail}`
   } else if (saved.llm_provider === 'local') {
-    ok = localReady === true
-    text = ok
-      ? 'Categorising uses the model on this computer.'
+    if (!reach) return null
+    ok = reach.ok && !reach.downloading
+    text = reach.downloading ? 'The model on this computer is downloading. Your statement is categorised when it is ready.'
+      : ok ? 'Categorising uses the model on this computer.'
       : "The model on this computer isn't ready yet, so only your rules and remembered payees are categorising."
   } else if (serviceOf(saved)?.company) {
     const service = serviceOf(saved)
@@ -136,7 +138,8 @@ export default function ModelSettings() {
   const [testing, setTesting] = useState(false)
   const [result, setResult] = useState(null)
   const [health, setHealth] = useState(null)
-  const [localReady, setLocalReady] = useState(null)
+  // Whether the saved model can be used, as the Add page says it.
+  const [reach, setReach] = useState(null)
   const [advanced, setAdvanced] = useState(false)
   // `saved` is what is stored, which the status sentence describes; `cfg` also holds what
   // is typed but not saved yet.
@@ -162,11 +165,15 @@ export default function ModelSettings() {
   }, [])
   useEffect(() => { if (known) loadConfig() }, [known, loadConfig])
 
-  // Whether the model on this computer is there, for the status sentence.
+  // Asked again after each save, and when a job ends: a download is one. A service's own
+  // model is not asked for here, as Test connection does that.
+  const jobActive = !!useAnnotationJob()?.job
   useEffect(() => {
-    if (saved?.llm_provider !== 'local') return
-    api.get('/local-llm/status').then(st => setLocalReady(!!st.model_present)).catch(() => setLocalReady(false))
-  }, [saved?.llm_provider])
+    if (!['ollama', 'local'].includes(saved?.llm_provider)) return undefined
+    let stale = false
+    api.get('/config/llm/reach').then(r => { if (!stale) setReach(r) }, () => {})
+    return () => { stale = true }
+  }, [saved, jobActive])
 
   // Resolves true once the config is persisted; false when the save failed
   // (already toasted), so callers that depend on it can stop.
@@ -252,7 +259,7 @@ export default function ModelSettings() {
             one, takes the rest. A new choice is used for statements you add from now on.
           </p>
         )}
-        {saved && <div className="mb-3"><AiStatus saved={saved} health={health} localReady={localReady} chosen={chosen} /></div>}
+        {saved && <div className="mb-3"><AiStatus saved={saved} health={health} reach={reach} chosen={chosen} /></div>}
         <ModelChoice form={form} health={health} labelledBy="ai-model-title" />
       </section>
 

@@ -140,14 +140,14 @@ describe('the name', () => {
   })
 
   it('goes on when the names cannot be read or saved', async () => {
-    serve({ '/config/you': refusal(404, 'Not found') })
-    mockApi.put.mockRejectedValueOnce(refusal(404, 'Not found'))
+    serve({ '/config/you': refusal(500, 'The server had a problem') })
+    mockApi.put.mockRejectedValueOnce(refusal(500, 'The server had a problem'))
     await open('/welcome')
     fireEvent.change(field('What should we call you?'), { target: { value: 'Tara' } })
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await waitFor(() => expect(at()).toBe('/welcome/ai'))
     await screen.findByRole('radio', { name: /^No AI model/ })
-    expect(toast).toHaveBeenCalledWith("Couldn't save your name. Not found", 'error')
+    expect(toast).toHaveBeenCalledWith("Couldn't save your name.", 'error')
   })
 
   it('shows what was given before', async () => {
@@ -155,6 +155,19 @@ describe('the name', () => {
     await open('/welcome')
     await waitFor(() => expect(field('What should we call you?')).toHaveValue('Tara'))
     expect(field('Your name as your bank prints it')).toHaveValue('TARA EXAMPLE')
+  })
+
+  it('takes a name away when both are emptied, and takes no longer one than is kept', async () => {
+    serve({ '/config/you': { name: 'Tara', bank_name: 'TARA EXAMPLE' } })
+    await open('/welcome')
+    await waitFor(() => expect(field('What should we call you?')).toHaveValue('Tara'))
+    for (const label of ['What should we call you?', 'Your name as your bank prints it']) {
+      expect(field(label)).toHaveAttribute('maxlength', '80')
+      fireEvent.change(field(label), { target: { value: '' } })
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(mockApi.put).toHaveBeenCalledWith('/config/you', { name: '', bank_name: '' }))
+    await screen.findByRole('radio', { name: /^No AI model/ })
   })
 })
 

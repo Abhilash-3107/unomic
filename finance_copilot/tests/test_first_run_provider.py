@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from finance_copilot.config import Settings, settings
 from finance_copilot.db.connection import get_connection, init_db
 from finance_copilot.db.lifecycle import reconcile_database
-from finance_copilot.db.queries import app_settings
+from finance_copilot.db.queries import annotations, app_settings
 from finance_copilot.db.queries.app_settings import (
     apply_llm_config,
     ensure_model_defaults,
@@ -335,6 +335,25 @@ class TestWhatIsAddedBeforeTheChoice:
         client.put("/api/config/llm", json={"llm_provider": "none"})
         assert self.status(client, job) == "completed"
         assert rows("SELECT transaction_id FROM annotations WHERE transaction_id = 'atm'") == [("atm",)]
+
+    def test_a_person_and_the_persons_own_name_wait_for_it_too(self, client, no_model):
+        job = self.add()
+        with get_connection() as conn:
+            conn.execute("UPDATE transactions SET counterparty_key = 'KIRAN SAMPLE' WHERE id = 'other'")
+            conn.commit()
+        friend = client.post("/api/people", json={"name": "Corner", "upi": "corner bo", "relationship": "Friend"}).json()
+        you = client.put("/api/config/you", json={"name": "Kiran", "bank_name": "Kiran Sample"}).json()
+        assert you["updated"] == 0
+        # Changed while it waits: it is the person as they are then that counts.
+        client.patch(f"/api/people/{friend['id']}", json={"relationship": "Brother"})
+        assert rows("SELECT * FROM annotations") == []
+        client.put("/api/config/llm", json={"llm_provider": "none"})
+        assert self.status(client, job) == "completed"
+        found = rows("SELECT transaction_id, category, subcategory, confidence < 0.7 FROM annotations "
+                     "WHERE transaction_id != 'atm' ORDER BY transaction_id")
+        assert found == [("other", "Self Transfers", "Self Transfer", 1), ("shop", "Transfers", "Family", 0)]
+        with get_connection() as conn:
+            assert annotations.waiting_ids(conn, 0.0, ["other"]) == {"other"}  # it is asked in Check
 
     def test_waits_through_a_restart_and_starts_after_one(self, client, no_model):
         from finance_copilot.api.routes.annotations import runner

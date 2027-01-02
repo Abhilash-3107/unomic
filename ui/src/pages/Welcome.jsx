@@ -24,11 +24,13 @@ function YourName({ onDone }) {
   const [bankName, setBankName] = useState(null)
   const [saving, setSaving] = useState(false)
   const typed = useRef(false)
+  const kept = useRef(false) // a name was given before, so an empty one takes it away
 
   // Someone who comes back finds what they gave.
   useEffect(() => {
     let stale = false
     api.get('/config/you').then(you => {
+      kept.current = !!(you?.name || you?.bank_name)
       if (stale || typed.current) return
       setName(you?.name ?? '')
       if (you?.bank_name) setBankName(you.bank_name)
@@ -40,7 +42,7 @@ function YourName({ onDone }) {
     event.preventDefault()
     if (saving) return
     const you = { name: name.trim(), bank_name: (bankName ?? name).trim() }
-    if (you.name || you.bank_name) {
+    if (you.name || you.bank_name || kept.current) {
       setSaving(true)
       try {
         await api.put('/config/you', you)
@@ -56,10 +58,10 @@ function YourName({ onDone }) {
       <h1 className={TITLE}>Welcome to Unomic</h1>
       <div className="mt-8 space-y-6">
         <Field label="What should we call you?">
-          <Input autoFocus autoComplete="name" maxLength={100} value={name} onChange={e => { typed.current = true; setName(e.target.value) }} />
+          <Input autoFocus autoComplete="name" maxLength={80} value={name} onChange={e => { typed.current = true; setName(e.target.value) }} />
         </Field>
         <Field label="Your name as your bank prints it" hint="Your full name, as on your statement. It helps us recognise transfers between your own accounts.">
-          <Input autoComplete="off" maxLength={100} value={bankName ?? name} onChange={e => { typed.current = true; setBankName(e.target.value) }} />
+          <Input autoComplete="off" maxLength={80} value={bankName ?? name} onChange={e => { typed.current = true; setBankName(e.target.value) }} />
         </Field>
       </div>
       <div className="mt-8 flex flex-wrap gap-2">

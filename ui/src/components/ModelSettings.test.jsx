@@ -36,9 +36,9 @@ const CONFIG = {
 // Every route the screen reads; a test overrides the ones it cares about.
 const LOCAL = { extra_installed: true, model_present: true, quant: 'Q4', size: 2.7 * 1024 ** 3 }
 const READY = { ready: 36, total: 44, unavailable: null }
-const serve = ({ cfg = CONFIG, health = { ollama: 'ok' }, coverage = READY } = {}) =>
+const serve = ({ cfg = CONFIG, health = { ollama: 'ok' }, coverage = READY, reach = { ok: true, detail: '' } } = {}) =>
   mockApi.get.mockImplementation(path => Promise.resolve(
-    path === '/config/llm' ? cfg : path === '/health' ? health : path === '/embeddings/coverage' ? coverage : path === '/local-llm/status' ? LOCAL : path.startsWith('/annotations/jobs') ? [] : {}
+    path === '/config/llm' ? cfg : path === '/config/llm/reach' ? reach : path === '/health' ? health : path === '/embeddings/coverage' ? coverage : path === '/local-llm/status' ? LOCAL : path.startsWith('/annotations/jobs') ? [] : {}
   ))
 
 describe('ModelSettings', () => {
@@ -310,9 +310,37 @@ describe('ModelSettings', () => {
     })
 
     it('says sorting uses rules and remembered payees only when Ollama is down', async () => {
-      serve({ health: { ollama: 'unavailable', ai_message: "Ollama isn't reachable right now, so only your rules your rules and remembered payees only." } })
+      serve({ reach: { ok: false, detail: "Ollama isn't running. Open it, then try again." } })
       render(<ModelSettings />)
-      expect(await screen.findByRole('status')).toHaveTextContent('rules and remembered payees only')
+      expect(await screen.findByRole('status')).toHaveTextContent(
+        "qwen3.5:4b can't be used right now, so only your rules and remembered payees are categorising. Ollama isn't running. Open it, then try again.")
+    })
+
+    it('does not call it reachable when Ollama runs without the chosen model', async () => {
+      serve({ health: { ollama: 'ok' }, reach: { ok: false, detail: 'Ollama does not have it yet. Get it with: ollama pull qwen3.5:4b' } })
+      render(<ModelSettings />)
+      expect(await screen.findByRole('status')).toHaveTextContent('Ollama does not have it yet. Get it with: ollama pull qwen3.5:4b')
+      expect(screen.getByRole('status')).not.toHaveTextContent(/is reachable/)
+    })
+
+    it('asks again once another model is saved', async () => {
+      serve({ reach: { ok: false, detail: 'Ollama does not have it yet.' } })
+      render(<ModelSettings />)
+      await screen.findByText(/does not have it yet/)
+      serve()
+      mockApi.put.mockResolvedValue({ ...CONFIG, ollama_model: 'qwen3.5:9b' })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('qwen3.5:9b through Ollama on your computer. It is reachable.'))
+    })
+
+    it.each([
+      [{ ok: true, detail: '' }, 'Categorising uses the model on this computer.'],
+      [{ ok: true, detail: '', downloading: true }, 'The model on this computer is downloading. Your statement is categorised when it is ready.'],
+      [{ ok: false, detail: 'It has not been downloaded yet.' }, "The model on this computer isn't ready yet, so only your rules and remembered payees are categorising."],
+    ])('says how the built-in model is: %o', async (reach, text) => {
+      serve({ cfg: { ...CONFIG, llm_provider: 'local' }, reach })
+      render(<ModelSettings />)
+      expect(await screen.findByRole('status')).toHaveTextContent(text)
     })
 
     it('says the same when no model is chosen', async () => {

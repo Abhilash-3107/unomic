@@ -2001,19 +2001,22 @@ def apply_own_name(conn: sqlite3.Connection) -> list[str]:
     """Look for the user's name at the bank, just saved, in what waits: a transaction with
     no category or a guess below the review bar becomes a guess of Self Transfers, and such
     a guess by a name that is no longer theirs is decided again without it. Nothing that is
-    settled changes, and no closed month. Returns the ids of those that changed.
+    settled changes, and no closed month, and nothing before a model, or none, is chosen:
+    the job that waits for that looks for the name too. Returns the ids of those that changed.
 
     Rule stages only. The caller holds the write transaction."""
     stage = load_stage_context(conn)
     changed = []
-    for row in conn.execute(
+    found = conn.execute(
         f"{_LABELLED} WHERE (a.id IS NULL OR {own_name_guess_sql('a')} "
         f"OR (a.confidence < ? AND a.source IN ({','.join('?' * len(GUESS_SOURCES))}))) "
         f"AND {OUTSIDE_CLOSED_MONTHS_SQL} ORDER BY t.id",
         (get_confidence_threshold(conn), *sorted(GUESS_SOURCES)),
-    ).fetchall():
+    ).fetchall()
+    early = waiting_ids(conn, [row["id"] for row in found])
+    for row in found:
         txn = dict(row)
-        if _names_the_user(stage.bank_name, txn) == bool(txn["by_own_name"]):
+        if txn["id"] in early or _names_the_user(stage.bank_name, txn) == bool(txn["by_own_name"]):
             continue
         result, trace = rule_annotation(
             conn, txn, stage.known_people, stage.user_rules, stage.policies, as_of=None, bank_name=stage.bank_name)
@@ -2057,7 +2060,8 @@ def apply_person(conn: sqlite3.Connection, before: dict | None, person: dict) ->
     had = (before["upi"] or "").strip().lower() if before else ""
     let_go = set(matched_transaction_ids(conn, had)) - set(matched) if had != token else set()
     candidates = [*matched, *sorted(let_go)]
-    frozen = ids_touching_closed(conn, candidates)
+    # What waits for the choice of a model gets its person from the job that waits with it.
+    frozen = ids_touching_closed(conn, candidates) | waiting_ids(conn, candidates)
     answers: dict[tuple, LabelStats | None] = {}
 
     def answered(txn: dict) -> LabelStats | None:

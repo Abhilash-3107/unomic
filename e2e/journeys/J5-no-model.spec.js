@@ -69,7 +69,6 @@ test.describe('J5 no AI chosen on the first run', () => {
   test.use({ firstRun: true })
 
   test('the rules still categorise, matching is off too, and the Add page says so', async ({ page, app }) => {
-    await page.route('**/api/config/you', (route) => route.fulfill({ json: { name: '', bank_name: '' } }))
     await open(page, '/welcome')
     await page.getByRole('button', { name: 'Skip' }).click()
     await page.getByRole('radio', { name: /^No AI model/ }).click()

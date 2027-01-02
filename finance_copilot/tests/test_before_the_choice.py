@@ -32,7 +32,7 @@ def client(monkeypatch):
 
 def fill(conn):
     """A statement nobody has chosen an AI for. One line each for a built-in rule, a remembered
-    payee, a rule of the person's own, a person and a policy; and a best guess a rule would
+    payee, a rule of the person's own, a person, a name nobody gave yet and a policy; and a best guess a rule would
     better. `done` is the one the person labelled."""
     conn.executemany("INSERT INTO accounts (id, bank_name) VALUES (?, 'kotak')", [("a1",), ("a2",)])
     conn.executemany("INSERT INTO statements (id, bank_name, parser_version, statement_month, account_id) "
@@ -46,6 +46,7 @@ def fill(conn):
          ("other", "s1", "UPI/UNHEARD OF/456", 130, "debit", "unheard of", None),
          ("friend", "s1", "UPI/TARA EXAMPLE/78", 50, "debit", "tara example",
           '{"vpa": "tara.example@okaxis", "ref": "78", "note": null}'),
+         ("namesake", "s1", "UPI/KIRAN SAMPLE/79", 60, "debit", "kiran sample", None),
          ("guess", "s1", "UPI/UNHEARD OF/457", 140, "debit", "unheard of", None),
          ("out", "s1", "SELF TRANSFER TO A2", 500, "debit", None, None),
          ("in", "s2", "SELF TRANSFER FROM A1", 500, "credit", None, None)])
@@ -148,7 +149,7 @@ ROUTES = {
     "POST /api/groups/{g1}/members": ({"json": {"transaction_id": "atm"}}, 201),
     "PATCH /api/groups/{g1}/members/{done}": ({"json": {"people": ["p1"]}}, 200),
     "DELETE /api/groups/{g1}/members/{done}": ({}, 200),
-    "POST /api/people": ({"json": {"name": "Unheard Of", "relationship": "Friend"}}, 201),
+    "POST /api/people": ({"json": {"name": "Kiran", "upi": "kiran sample", "relationship": "Friend"}}, 201),
     "PATCH /api/people/{p1}": ({"json": {"relationship": "Friend"}}, 200),
     "DELETE /api/people/{p1}": ({}, 200),
     "POST /api/rules/preview": ({"json": {"pattern": "books", "category": "Shopping"}}, 200),
@@ -181,6 +182,7 @@ ROUTES = {
     "DELETE /api/chat/conversations/{none}": ({}, 404),
     "POST /api/chat/conversations/{none}/messages": ({"json": {"text": "Hello"}}, 404),
     "PUT /api/config": ({"json": {"confidence_threshold": 0.2}}, 200),
+    "PUT /api/config/you": ({"json": {"name": "Una", "bank_name": "Kiran Sample"}}, 200),
     "PUT /api/config/llm": ({"json": {"ollama_model": "another"}}, 200),  # not the choice itself
     "POST /api/config/llm/test": ({"json": {"llm_provider": "none"}}, 200),
     "DELETE /api/assistant/permissions": ({}, 200),
