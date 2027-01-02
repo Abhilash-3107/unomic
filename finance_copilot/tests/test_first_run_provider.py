@@ -21,6 +21,7 @@ from finance_copilot.db.queries.app_settings import (
     set_llm_config,
 )
 from finance_copilot.main import app
+from finance_copilot.pipeline.embed import matching_unavailable_reason
 from finance_copilot.pipeline.pairing import pair_transfers
 
 real_matching = app_settings._built_in_matching  # conftest.py replaces it for each test
@@ -131,14 +132,16 @@ class TestMatchingFollowsTheChoice:
             assert self.matching(conn, llm_provider=provider) == "local"
 
     @pytest.mark.parametrize(("models", "expected"), [
-        ([NOMIC], "ollama"), (["qwen3.5:4b"], "none"), ([], "none")])
+        ([NOMIC], "ollama"), (["qwen3.5:4b"], "local"), ([], "local"),
+        (["nomic-embed-text:v1.5"], "local")])
     def test_without_the_built_in_one_ollama_only_with_its_model(self, conn, models, expected):
         with patch(FASTEMBED, return_value=False), ollama_with(*models):
             assert self.matching(conn, llm_provider="ollama") == expected
 
-    def test_without_either_it_is_off(self, conn):
+    def test_without_either_it_cannot_run_and_says_why(self, conn):
         with patch(FASTEMBED, return_value=False), patch("httpx.get", side_effect=ConnectionError):
-            assert self.matching(conn, llm_provider="openai") == "none"
+            assert self.matching(conn, llm_provider="openai") == "local"
+            assert "Python version" in matching_unavailable_reason()
 
     def test_to_none_and_back_in_settings(self, conn):
         # The form sends every field, so matching comes along as it was.
@@ -159,6 +162,12 @@ class TestMatchingFollowsTheChoice:
             self.matching(conn, llm_provider="ollama", embedding_provider="ollama")
             assert self.matching(conn, llm_provider="ollama", embedding_provider="none") == "none"
             assert self.matching(conn, llm_provider="openai", embedding_provider="none") == "local"
+
+    def test_a_save_that_chooses_no_ai_turns_it_off_whatever_else_it_says(self, conn):
+        assert self.matching(conn, llm_provider="none", embedding_provider="local") == "none"
+        self.matching(conn, llm_provider="ollama", embedding_provider="none")
+        set_llm_config(conn, {"embedding_provider": "none"})
+        assert self.matching(conn, llm_provider="none", embedding_provider="local") == "none"
 
     def test_set_by_hand_while_there_is_no_model(self, conn):
         self.matching(conn, llm_provider="none")

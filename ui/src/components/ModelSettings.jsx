@@ -21,8 +21,15 @@ const MATCH_PROVIDERS = [
   { id: 'none', label: 'Off', hint: 'Similar transactions are not matched. Your rules still work.' },
 ]
 
-// A sentence on what is sorting payments right now, from the saved settings
-// and what the server can reach. Plain words first; the controls come after it.
+const MATCHING_STATE = {
+  ok: 'It is working.',
+  unavailable: "It isn't working right now.",
+  off: 'It is turned off.',
+}
+
+// A sentence on what is sorting payments right now, from the saved settings and what the
+// server can reach, and one more when similar ones cannot be matched. Plain words first; the
+// controls come after it.
 function AiStatus({ saved, health, reach, chosen }) {
   let ok = false
   let text = null
@@ -61,7 +68,13 @@ function AiStatus({ saved, health, reach, chosen }) {
         aria-hidden="true"
         className={cx('mt-1.5 size-2 shrink-0 rounded-full', ok ? 'bg-positive' : 'bg-warning')}
       />
-      <span>{text}</span>
+      <span>
+        {text}
+        {/* Without a model there is no matching to miss. */}
+        {chosen && saved.llm_provider !== 'none' && health?.embeddings === 'unavailable' && (
+          <span className="mt-1 block text-muted">Similar transactions are not being matched. {health.embeddings_message}</span>
+        )}
+      </span>
     </p>
   )
 }
@@ -70,7 +83,7 @@ function AiStatus({ saved, health, reach, chosen }) {
 // the rest ready. Only categorised ones count: they are the ones that serve as
 // examples. Update now is there only when something is missing, and says why
 // when it can't run (matching off or unreachable, or a job holding the line).
-function MatchingCoverage({ health, reloadKey }) {
+function MatchingCoverage({ reloadKey }) {
   const toast = useToast()
   const jobActive = !!useAnnotationJob()?.job
   const [coverage, setCoverage] = useState(null)
@@ -103,7 +116,6 @@ function MatchingCoverage({ health, reloadKey }) {
 
   const missing = coverage.ready < coverage.total
   const blocked = coverage.unavailable
-    || (health?.embeddings === 'unavailable' ? "Ollama isn't reachable right now." : null)
     || (jobActive ? 'Unomic is busy categorising. Try again when it finishes.' : null)
   return (
     <div>
@@ -282,21 +294,9 @@ export default function ModelSettings() {
               <p className="text-sm text-muted">
                 Unomic compares a new transaction with ones you already categorised, so it
                 can categorise similar ones on its own.
+                {MATCHING_STATE[health?.embeddings] && ` ${MATCHING_STATE[health.embeddings]}`}
               </p>
             </div>
-
-            {health && !health.ai_message && health.embeddings === 'unavailable' && (
-              <p className="rounded-control border border-border bg-surface px-3 py-2 text-sm text-muted">
-                {health.embedding_provider === 'local'
-                  ? <>Matching similar transactions is paused: the built-in matcher isn't available on
-                      this Python version. Switch to Ollama below, or run{' '}
-                      <code className="font-mono text-ink">uvx --python 3.14 finance-copilot</code>.</>
-                  : builtinAvailable
-                    ? <>Matching similar transactions is paused because Ollama isn't reachable. Switch
-                        to Built-in below to run it inside the app instead.</>
-                    : <>Matching similar transactions is paused because Ollama isn't reachable.</>}
-              </p>
-            )}
 
             <div>
               <h3 className="mb-1 text-sm font-medium text-ink">How transactions are matched</h3>
@@ -327,7 +327,7 @@ export default function ModelSettings() {
 
             <div>
               <h3 className="mb-1 text-sm font-medium text-ink">Ready to match</h3>
-              <MatchingCoverage health={health} reloadKey={saved?.embedding_provider} />
+              <MatchingCoverage reloadKey={saved?.embedding_provider} />
             </div>
           </div>
         )}

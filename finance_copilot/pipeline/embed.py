@@ -11,12 +11,13 @@ import hashlib
 import json
 import logging
 import sqlite3
+import threading
 from pathlib import Path
 
 import httpx
 
-from finance_copilot.config import current_embedding_model, settings
-from finance_copilot.db.queries.embeddings import upsert_embedding
+from finance_copilot.config import current_embedding_model, settings, trying
+from finance_copilot.db.queries.embeddings import upsert_embedding, vec_dimension_changed
 from finance_copilot.models.transaction import TxnRow
 from finance_copilot.parsers.description import is_known_shape, parse_description
 
@@ -24,8 +25,19 @@ logger = logging.getLogger(__name__)
 
 
 class EmbeddingsUnavailable(RuntimeError):
-    """No usable embedding provider: "none" is configured, or "local" is
-    configured but fastembed is not installed."""
+    """Transactions cannot be matched, for the reason given, in words a person can act on:
+    matching is off, or the model it needs is not there. Nothing else stops for it."""
+
+
+OFF = "Matching similar transactions is turned off. Turn it on under Advanced in Settings > Categorising."
+NO_BUILT_IN = (
+    "The built-in matcher isn't available on this Python version. "
+    "Switch to Ollama under Advanced in Settings > Categorising."
+)
+NOT_DOWNLOADED = (
+    "The built-in matcher could not be downloaded. Check your internet connection and free disk space. "
+    "Unomic tries again the next time it categorises."
+)
 
 
 def local_embeddings_installed() -> bool:
@@ -40,19 +52,51 @@ def local_embeddings_installed() -> bool:
     return importlib.util.find_spec("fastembed") is not None
 
 
+def ollama_models(timeout: float = 1.5) -> list[str] | None:
+    """What Ollama has, None when it does not answer."""
+    try:
+        answer = httpx.get(f"{settings.ollama_url}/api/tags", timeout=timeout)
+        answer.raise_for_status()
+        return [str(m.get("name", "")) for m in answer.json().get("models", [])]
+    except Exception:
+        return None
+
+
+def has_matching_model(models: list[str] | None) -> bool:
+    """Whether Ollama's model for matching is among `models`. Without a tag, Ollama takes
+    a name to mean its latest."""
+    name = settings.ollama_embedding_model
+    return name in (models or []) or (":" not in name and f"{name}:latest" in (models or []))
+
+
+def _ollama_lacks_it() -> str:
+    way_out = ", or switch to Built-in under Advanced in Settings > Categorising" if local_embeddings_installed() else ""
+    return (
+        "Ollama does not have the model that matches similar transactions. "
+        f"Get it with: ollama pull {settings.ollama_embedding_model}{way_out}."
+    )
+
+
 def matching_unavailable_reason() -> str | None:
-    """Why similar payments cannot be matched right now, in words a person can
-    act on, or None when the configured provider can run. Ollama being
-    unreachable is only known by trying it, so it is not decided here."""
+    """Why similar transactions cannot be matched right now, in words a person can act on,
+    or None when they can. Asks Ollama what it has when matching uses it. A built-in matcher
+    that could not be downloaded is not decided here, as trying again is what helps
+    (matching_problem)."""
     provider = settings.embedding_provider
     if provider == "none":
-        return "Matching similar transactions is turned off. Turn it on under Advanced in Settings > Categorising."
-    if provider == "local" and not local_embeddings_installed():
-        return (
-            "The built-in matcher isn't available on this Python version. "
-            "Switch to Ollama under Advanced in Settings > Categorising."
-        )
-    return None
+        return OFF
+    if provider == "local":
+        return None if local_embeddings_installed() else NO_BUILT_IN
+    models = ollama_models()
+    if models is None:
+        return "Matching similar transactions uses Ollama, which can't be reached right now."
+    return None if has_matching_model(models) else _ollama_lacks_it()
+
+
+def matching_problem() -> str | None:
+    """matching_unavailable_reason, or that the built-in matcher could not be loaded when it
+    was last tried."""
+    return matching_unavailable_reason() or (_load_failed if settings.embedding_provider == "local" else None)
 
 
 def build_embed_text(txn: TxnRow) -> str:
@@ -99,24 +143,35 @@ def embed_text_hash(text: str) -> str:
 # stale vectors.
 _local_embedder = None
 _local_embedder_model: str | None = None
+_loading = threading.Lock()  # one download, whoever asks first
+# Why the last try failed, None when it did not. Until refresh_embeddings tries again nothing
+# else does: each answer of the user's would wait for another failed download.
+_load_failed: str | None = None
 
 
 def _get_local_embedder():
-    global _local_embedder, _local_embedder_model
-    if _local_embedder is None or _local_embedder_model != settings.local_embedding_model:
-        from fastembed import TextEmbedding  # deferred: pulls onnxruntime
+    global _local_embedder, _local_embedder_model, _load_failed
+    with _loading:
+        if _local_embedder is not None and _local_embedder_model == settings.local_embedding_model:
+            return _local_embedder
+        if _load_failed:
+            raise EmbeddingsUnavailable(_load_failed)
+        try:
+            from fastembed import TextEmbedding  # deferred: pulls onnxruntime
 
-        cache_dir = Path(settings.data_dir) / "models" / "embeddings"
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        logger.info(
-            "loading local embedding model %s (first use downloads ~100MB into %s)",
-            settings.local_embedding_model, cache_dir,
-        )
-        _local_embedder = TextEmbedding(
-            model_name=settings.local_embedding_model, cache_dir=str(cache_dir)
-        )
-        _local_embedder_model = settings.local_embedding_model
-    return _local_embedder
+            cache_dir = Path(settings.data_dir) / "models" / "embeddings"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            logger.info(
+                "loading local embedding model %s (first use downloads ~100MB into %s)",
+                settings.local_embedding_model, cache_dir,
+            )
+            loaded = TextEmbedding(model_name=settings.local_embedding_model, cache_dir=str(cache_dir))
+        except Exception as e:  # offline, a full disk, a blocked address, a file cut short
+            logger.warning("the built-in matcher could not be loaded | %s: %s", type(e).__name__, e)
+            _load_failed = NOT_DOWNLOADED
+            raise EmbeddingsUnavailable(_load_failed) from e
+        _local_embedder, _local_embedder_model = loaded, settings.local_embedding_model
+        return _local_embedder
 
 
 def _ollama_embeddings_batch(texts: list[str], timeout: float) -> list[list[float]]:
@@ -128,6 +183,8 @@ def _ollama_embeddings_batch(texts: list[str], timeout: float) -> list[list[floa
     # Short connect: a stopped or unreachable Ollama should fail in seconds,
     # not hold a run for the whole read timeout.
     response = httpx.post(url, json=payload, timeout=httpx.Timeout(timeout, connect=min(5.0, timeout)))
+    if response.status_code == 404:  # how Ollama says that it does not have the model
+        raise EmbeddingsUnavailable(_ollama_lacks_it())
     response.raise_for_status()
     return response.json()["embeddings"]
 
@@ -139,13 +196,10 @@ def get_embeddings_batch(
     """Embed a batch of texts with the configured provider. Returns vectors."""
     provider = settings.embedding_provider
     if provider == "none":
-        raise EmbeddingsUnavailable("embedding_provider is 'none'")
+        raise EmbeddingsUnavailable(OFF)
     if provider == "local":
         if not local_embeddings_installed():
-            raise EmbeddingsUnavailable(
-                "embedding_provider is 'local' but fastembed is not installed "
-                "(onnxruntime has no wheels for this Python version)"
-            )
+            raise EmbeddingsUnavailable(NO_BUILT_IN)
         return [vec.tolist() for vec in _get_local_embedder().embed(texts)]
     return _ollama_embeddings_batch(texts, timeout)
 
@@ -189,6 +243,8 @@ def embed_transactions(
     /embeddings/generate endpoint backfills gaps). A failed embedding call never
     raises; a database write that fails does.
     """
+    if vec_dimension_changed(conn):
+        return 0  # the store still holds another model's vectors: prepare_matching replaces them
     rows: list[dict] = []
     for i in range(0, len(transaction_ids), 500):
         chunk = transaction_ids[i : i + 500]
@@ -270,9 +326,15 @@ def refresh_embeddings(
     Incremental and resumable: rows already current are skipped, and a run cut
     short leaves the rest stale for the next one. Raises on a dead provider: a
     rebuild that silently produces nothing would strand RAG with no
-    explanation.
+    explanation. A built-in matcher that could not be downloaded is tried again.
     """
+    global _load_failed
+    _load_failed = None
     stale = stale_embedding_rows(conn, statement_id)
+    if stale and vec_dimension_changed(conn):
+        raise EmbeddingsUnavailable(
+            "Matching with another model starts again from nothing, and no restore point could be saved "
+            "before that. Free some disk space, then try again.")
     model = current_embedding_model()
     done = 0
     for i in range(0, len(stale), batch_size):
@@ -282,3 +344,21 @@ def refresh_embeddings(
         if progress_cb:
             progress_cb(done, len(stale))
     return {"embedded": done, "model": model}
+
+
+def prepare_matching(conn: sqlite3.Connection) -> None:
+    """Before a statement is categorised: make what is already categorised ready to be
+    matched with, where it is not (matching was turned on or moved since, or its model could
+    not be downloaded). For the matching that is chosen now, whatever this runs in was given
+    (config.trying). No label changes. Never raises: categorising goes on without it."""
+    from finance_copilot.db.lifecycle import fit_vector_table
+
+    with trying({}):
+        if settings.embedding_provider == "none":
+            return
+        try:
+            fit_vector_table(conn)
+            refresh_embeddings(conn)
+        except Exception as e:
+            conn.rollback()
+            logger.warning("similar transactions may not be matched in this run | %s", e)

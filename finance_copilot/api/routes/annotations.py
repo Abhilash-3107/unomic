@@ -53,6 +53,7 @@ from finance_copilot.pipeline.annotate import (
 from finance_copilot.pipeline.embed import (
     build_embed_text,
     get_embedding_single,
+    prepare_matching,
 )
 from finance_copilot.pipeline.pairing import pair_transfers
 from finance_copilot.pipeline.review_queue import group_review_queue, take_whole_groups
@@ -221,6 +222,7 @@ def _run_annotation_job(
             conn.commit()
             last_commit = now
 
+        prepare_matching(conn)
         result = auto_annotate(conn, statement_id, transaction_ids, progress_cb=progress)
         conn.execute(
             """UPDATE annotation_jobs
@@ -818,7 +820,7 @@ def review_queue_counts(month: str | None = _QUEUE_MONTH, conn: sqlite3.Connecti
 def review_queue_rescore(conn: sqlite3.Connection = Depends(get_db)):
     """Re-decide every queued item with the deterministic stages (no LLM), so
     items that current rules, learned rules, or donors can now settle leave the
-    queue. Also runs after a re-embed job."""
+    queue."""
     changed = rescore_review_queue(conn)
     return {"resolved": sum(c["resolved"] for c in changed), "changed": len(changed)}
 

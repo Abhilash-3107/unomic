@@ -1,0 +1,405 @@
+"""Matching with similar past transactions works, or the app says why it cannot."""
+from __future__ import annotations
+
+import json
+import sys
+from contextlib import contextmanager
+from unittest.mock import MagicMock, patch
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from finance_copilot.config import Settings, settings
+from finance_copilot.db.connection import get_connection
+from finance_copilot.db.lifecycle import reconcile_database
+from finance_copilot.db.queries.app_settings import set_llm_config
+from finance_copilot.main import app
+from finance_copilot.pipeline import embed
+
+NOMIC = "nomic-embed-text:latest"
+FASTEMBED = "finance_copilot.pipeline.embed.local_embeddings_installed"
+NO_REFRESH = "finance_copilot.api.routes.embeddings.refresh_stale_embeddings_in_background"
+
+
+@pytest.fixture(autouse=True)
+def as_installed(monkeypatch):
+    for name in ("LLM_PROVIDER", "EMBEDDING_PROVIDER"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(settings, "llm_provider", Settings().llm_provider)
+    monkeypatch.setattr(settings, "embedding_provider", Settings().embedding_provider)
+    for name in ("_local_embedder", "_local_embedder_model", "_load_failed"):
+        monkeypatch.setattr(embed, name, None)
+    with patch(FASTEMBED, return_value=True):
+        yield
+
+
+@contextmanager
+def ollama(*models, lists=None):
+    """An Ollama with these models, in place of every request the app sends. `lists`: what
+    it says it has, when that is something else."""
+    def answer(request):
+        path = request.url.path
+        if path in ("/api/tags", "/api/ps"):
+            named = models if lists is None else lists
+            return httpx.Response(200, json={"models": [{"name": m} for m in named]}, request=request)
+        body = json.loads(request.content)
+        if body["model"] not in models and f"{body['model']}:latest" not in models:
+            return httpx.Response(404, json={"error": f"model \"{body['model']}\" not found"}, request=request)
+        if path == "/api/embed":
+            return httpx.Response(200, json={"embeddings": [[0.1] * 768 for _ in body["input"]]}, request=request)
+        label = {"category": "Shopping", "subcategory": None, "merchant": None, "tags": [], "confidence": 0.95}
+        return httpx.Response(200, json={"message": {"content": json.dumps(label)}}, request=request)
+
+    with patch("httpx.HTTPTransport.handle_request", side_effect=answer) as sent:
+        yield sent
+
+
+def built_in(fails: Exception | None = None):
+    """The built-in matcher's model: a download that fails, or one that is there."""
+    made = MagicMock(side_effect=fails)
+    made.return_value.embed.side_effect = lambda texts: [MagicMock(tolist=lambda: [0.1] * 384) for _ in texts]
+    return patch.dict(sys.modules, {"fastembed": MagicMock(TextEmbedding=made)}), made
+
+
+def rows(sql, *args):
+    with get_connection() as conn:
+        return [tuple(r) for r in conn.execute(sql, args)]
+
+
+def start(**stored):
+    """The app starting on the ledger, after storing these settings as an earlier version did."""
+    with get_connection() as conn, patch(NO_REFRESH):
+        from finance_copilot.db.connection import init_db
+
+        init_db(conn)
+        conn.executemany("INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)", list(stored.items()))
+        conn.commit()
+        for key in ("llm_provider", "embedding_provider"):  # a new process
+            setattr(settings, key, getattr(Settings(), key))
+        reconcile_database(conn)
+    return settings.embedding_provider
+
+
+def add(statement="s1", *payees, label=None):
+    with get_connection() as conn:
+        conn.execute("INSERT INTO statements (id, bank_name, parser_version, statement_month) "
+                     "VALUES (?, 'kotak', '1', '2026-10')", (statement,))
+        for i, payee in enumerate(payees):
+            txn = f"{statement}-{i}"
+            conn.execute("INSERT INTO transactions (id, statement_id, txn_date, raw_description, amount, debit_credit) "
+                         "VALUES (?, ?, '2026-10-01', ?, 100, 'debit')", (txn, statement, payee))
+            if label:
+                conn.execute("INSERT INTO annotations (id, transaction_id, category, source, confidence) "
+                             "VALUES (?, ?, ?, ?, ?)", (f"a-{txn}", txn, *label))
+        conn.commit()
+
+
+def categorise(client, statement="s1"):
+    job = client.post("/api/annotations/auto-annotate/jobs", json={"statement_id": statement}).json()["job_id"]
+    return client.get(f"/api/annotations/jobs/{job}").json()
+
+
+def matched(result):
+    return result["rag_direct_annotated"] + result["rag_prompted_annotated"]
+
+
+@pytest.fixture
+def client():
+    return TestClient(app, base_url="http://127.0.0.1")
+
+
+def health(client):
+    found = client.get("/api/health").json()
+    return found["embeddings"], found["embeddings_message"]
+
+
+class TestHealth:
+    def test_ollama_without_the_model_cannot_match(self, client):
+        settings.embedding_provider = "ollama"
+        with ollama("qwen3.5:4b"):
+            state, why = health(client)
+        assert state == "unavailable"
+        assert "ollama pull nomic-embed-text" in why and "Built-in" in why
+
+    def test_ollama_with_it_can(self, client):
+        settings.embedding_provider = "ollama"
+        with ollama(NOMIC):
+            assert health(client) == ("ok", "")
+
+    def test_another_version_of_the_model_is_not_it(self, client):
+        # Ollama takes the name without a tag to mean :latest, and refuses it here.
+        settings.embedding_provider = "ollama"
+        with ollama("nomic-embed-text:v1.5"):
+            assert health(client)[0] == "unavailable"
+
+    def test_a_stopped_ollama_is_said_to_be_that(self, client):
+        settings.embedding_provider = "ollama"
+        state, why = health(client)
+        assert state == "unavailable"
+        assert "can't be reached" in why and "pull" not in why
+
+    def test_no_built_in_one_on_this_python(self, client):
+        settings.embedding_provider = "local"
+        with patch(FASTEMBED, return_value=False):
+            state, why = health(client)
+        assert state == "unavailable" and "Python version" in why
+
+    def test_off_is_off(self, client):
+        settings.embedding_provider = "none"
+        assert health(client)[0] == "off"
+
+    def test_update_now_gives_the_same_reason(self, client):
+        start(llm_provider="ollama", embedding_provider="ollama", matching_mended="true")
+        with ollama("qwen3.5:4b"):
+            refused = client.post("/api/embeddings/generate", json={})
+            assert refused.status_code == 409
+            assert refused.json()["detail"] == health(client)[1]
+            assert client.get("/api/embeddings/coverage").json()["unavailable"] == health(client)[1]
+
+
+class TestAModelFromTheEnvironment:
+    """Nobody is asked, so nobody would turn matching on."""
+
+    @pytest.fixture(autouse=True)
+    def named(self, monkeypatch):
+        monkeypatch.setenv("LLM_PROVIDER", "openai")
+
+    def test_an_existing_ledger_with_no_ollama_gets_the_built_in_one(self):
+        start()
+        with get_connection() as conn:
+            conn.execute("DELETE FROM app_settings")  # as 0.10.0 left one: nothing stored
+            conn.commit()
+        add("s1", "CORNER SHOP", label=("Shopping", "manual", 1))
+        assert start() == "local"
+        assert rows("SELECT value FROM app_settings WHERE key = 'llm_provider'") == []
+
+    def test_one_that_was_matched_by_ollama_before_waits_for_it(self):
+        add_schema()
+        add("s1", "CORNER SHOP", label=("Shopping", "manual", 1))
+        with get_connection() as conn:
+            conn.execute("INSERT INTO embedding_meta (id, transaction_id, model_version, text_hash) "
+                         "VALUES ('e', 's1-0', 'nomic-embed-text', 'h')")
+            conn.commit()
+        assert start() == "ollama"
+
+    def test_matching_it_names_itself_stays(self, monkeypatch):
+        monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+        with ollama("qwen3.5:4b"):
+            assert start() == "ollama"
+
+
+def add_schema():
+    from finance_copilot.db.connection import init_db
+
+    with get_connection() as conn:
+        init_db(conn)
+
+
+class TestMovingOffAnOllamaWithoutTheModel:
+    OLD = {"llm_provider": "ollama", "embedding_provider": "ollama"}
+
+    def test_moves_once_and_who_goes_back_stays(self):
+        with ollama("qwen3.5:4b"):
+            assert start(**self.OLD) == "local"
+            assert start() == "local"
+            assert start(embedding_provider="ollama") == "ollama"
+
+    def test_matching_that_works_stays(self):
+        with ollama("qwen3.5:4b", NOMIC):
+            assert start(**self.OLD) == "ollama"
+
+    def test_matching_that_works_though_the_model_is_not_listed_stays(self):
+        with ollama(NOMIC, lists=["qwen3.5:4b"]):
+            assert start(**self.OLD) == "ollama"
+
+    @pytest.mark.parametrize("provider", ["ollama", "openai"])
+    def test_a_stopped_ollama_stays(self, provider):
+        assert start(**{**self.OLD, "llm_provider": provider}) == "ollama"
+
+    def test_stays_where_there_is_no_built_in_one(self):
+        with ollama("qwen3.5:4b"), patch(FASTEMBED, return_value=False):
+            assert start(**self.OLD) == "ollama"
+
+    def test_no_ai_gets_no_model_to_download(self):
+        with ollama("qwen3.5:4b"):
+            assert start(**{**self.OLD, "llm_provider": "none"}) == "ollama"
+
+
+class TestADownloadThatFails:
+    @pytest.fixture(autouse=True)
+    def chosen(self, client):
+        start()
+        with get_connection() as conn:
+            set_llm_config(conn, {"llm_provider": "ollama", "embedding_provider": "local"})
+            conn.commit()
+
+    @pytest.mark.parametrize("error", [
+        httpx.ConnectError("refused"), OSError(28, "No space left on device"), ValueError("Could not load model")])
+    def test_categorising_goes_on_and_the_next_run_tries_again(self, client, error):
+        add("s1", "QUIET LANE", "BUSY LANE", "THIRD LANE")
+        fake, made = built_in(error)
+        with ollama("qwen3.5:4b"), fake:
+            job = categorise(client)
+            assert job["status"] == "completed"
+            assert job["result"]["llm_annotated"] == 3
+            assert job["result"]["embed_error"] is None, "said once by the app, not after every run"
+            assert made.call_count == 1, "not once for each transaction"
+            state, why = health(client)
+            assert state == "unavailable"
+            assert "could not be downloaded" in why and "tries again" in why
+        add("s2", "FOURTH LANE")
+        fake, made = built_in()
+        with ollama("qwen3.5:4b"), fake:
+            assert categorise(client, "s2")["status"] == "completed"
+            assert health(client) == ("ok", "")
+        assert rows("SELECT COUNT(*) FROM embedding_meta WHERE transaction_id LIKE 's1-%'") == [(3,)]
+
+    def test_answers_do_not_each_wait_for_another_try(self):
+        fake, made = built_in(OSError("no"))
+        with fake:
+            for _ in range(3):
+                with pytest.raises(embed.EmbeddingsUnavailable):
+                    embed.get_embedding_single("x")
+        assert made.call_count == 1
+
+    def test_update_now_tries_again_and_says_it_in_the_same_words(self, client):
+        add("s1", "CORNER SHOP", label=("Shopping", "manual", 1))
+        fake, made = built_in(httpx.ConnectError("refused"))
+        with fake:
+            for _ in range(2):
+                refused = client.post("/api/embeddings/generate", json={})
+                assert refused.status_code == 409
+                assert refused.json()["detail"] == embed.NOT_DOWNLOADED
+        assert made.call_count == 2
+        assert client.get("/api/embeddings/coverage").json()["unavailable"] is None
+
+
+class TestTurningItOnLater:
+    @pytest.fixture(autouse=True)
+    def without_it(self, client):
+        start()
+        client.put("/api/config/llm", json={"llm_provider": "none"})
+        add("s1", "CORNER SHOP", "CORNER SHOP TWO", label=("Shopping", "manual", 1))
+        add("s2", "CORNER SHOP THREE", label=("Groceries", "llm", 0.3))
+        add("s3", "CORNER SHOP FOUR")
+
+    def before_and_after(self, client, act):
+        seen = "SELECT transaction_id, category, source, confidence, annotated_at FROM annotations ORDER BY 1"
+        before = rows(seen)
+        act()
+        assert rows(seen) == before
+
+    def test_older_ones_become_examples_and_nothing_else_changes(self, client):
+        fake, _ = built_in()
+
+        def act():
+            client.put("/api/config/llm", json={"llm_provider": "ollama", "embedding_provider": "local"})
+            job = client.post("/api/embeddings/reembed").json()["job_id"]
+            assert client.get(f"/api/annotations/jobs/{job}").json()["status"] == "completed"
+
+        with fake, ollama("qwen3.5:4b"):
+            self.before_and_after(client, act)
+        assert rows("SELECT COUNT(*) FROM embedding_meta WHERE model_version = ?",
+                    settings.local_embedding_model) == [(3,)]
+
+    def test_with_no_rebuild_asked_for_the_next_statement_brings_them_in(self, client):
+        # The first run and an assistant save the choice and ask for nothing more.
+        fake, _ = built_in()
+        with fake, ollama("qwen3.5:4b"):
+            client.put("/api/config/llm", json={"llm_provider": "ollama", "embedding_provider": "local"})
+            add("s4", "CORNER SHOP FIVE")
+            result = categorise(client, "s4")["result"]
+        assert matched(result) == 1
+        assert rows("SELECT category, source FROM annotations WHERE transaction_id = 's2-0'") == [("Groceries", "llm")]
+        assert rows("SELECT * FROM annotations WHERE transaction_id = 's3-0'") == []
+
+    def test_a_statement_added_between_the_move_and_the_rebuild_is_categorised(self, client):
+        # The store still holds the other model's vectors, of another size.
+        with ollama("qwen3.5:4b", NOMIC):
+            client.put("/api/config/llm", json={"llm_provider": "ollama", "embedding_provider": "ollama"})
+            assert client.post("/api/embeddings/generate", json={}).json()["embedded"] == 3
+            client.put("/api/config/llm", json={"llm_provider": "ollama", "embedding_provider": "local"})
+            add("s4", "CORNER SHOP FIVE")
+            fake, _ = built_in(OSError("offline"))
+            with fake:
+                assert categorise(client, "s4")["status"] == "completed"
+            add("s5", "CORNER SHOP SIX")
+            fake, _ = built_in()
+            with fake:
+                job = categorise(client, "s5")
+        assert (job["status"], matched(job["result"])) == ("completed", 1)
+
+
+def test_what_is_made_ready_is_for_the_matching_chosen_now():
+    # A job can run with the settings its statement was added with.
+    from finance_copilot.config import trying
+
+    add_schema()
+    add("s1", "CORNER SHOP", label=("Shopping", "manual", 1))
+    settings.embedding_provider = "local"
+    fake, _ = built_in()
+    with fake, get_connection() as conn, trying({"embedding_provider": "ollama"}):
+        embed.prepare_matching(conn)
+    assert rows("SELECT model_version FROM embedding_meta") == [(settings.local_embedding_model,)]
+
+
+class TestNoAiAndBack:
+    """Matching goes off with the model. Its memory stays, and is used again as it was."""
+
+    def off(self, client):
+        client.put("/api/config/llm", json={"llm_provider": "none"})
+        assert start() == "none"  # and a restart does not clear it
+        assert rows("SELECT COUNT(*) FROM embedding_meta") == [(1,)]
+
+    def back(self, client):
+        # As Settings saves it: matching comes along as it was.
+        return client.put("/api/config/llm", json={"llm_provider": "openai", "embedding_provider": "none"}).json()
+
+    @pytest.fixture(autouse=True)
+    def real_choice(self, monkeypatch):
+        from test_first_run_provider import real_matching
+
+        from finance_copilot.db.queries import app_settings
+
+        monkeypatch.setattr(app_settings, "_built_in_matching", real_matching)
+
+    def matched_by(self, client, provider):
+        start(llm_provider="ollama", embedding_provider=provider)
+        add("s1", "CORNER SHOP", label=("Shopping", "manual", 1))
+        assert client.post("/api/embeddings/generate", json={}).json() == {"embedded": 1}
+
+    def test_the_built_in_one_comes_back_with_nothing_to_rebuild(self, client):
+        fake, _ = built_in()
+        with fake:
+            self.matched_by(client, "local")
+            self.off(client)
+            saved = self.back(client)
+            assert (saved["embedding_provider"], saved["embedding_model_changed"]) == ("local", False)
+            # An answer given while it was off is not ready yet.
+            client.put("/api/config/llm", json={"llm_provider": "none"})
+            add("s2", "ANOTHER SHOP", label=("Shopping", "manual", 1))
+            assert self.back(client)["embedding_model_changed"] is True
+
+    def test_so_does_ollama_where_it_still_can(self, client):
+        with ollama("qwen3.5:4b", NOMIC):
+            self.matched_by(client, "ollama")
+            self.off(client)
+            saved = self.back(client)
+        assert (saved["embedding_provider"], saved["embedding_model_changed"]) == ("ollama", False)
+
+    def test_and_else_it_is_the_built_in_one(self, client):
+        with ollama("qwen3.5:4b", NOMIC):
+            self.matched_by(client, "ollama")
+        self.off(client)
+        saved = self.back(client)
+        assert (saved["embedding_provider"], saved["embedding_model_changed"]) == ("local", True)
+
+
+def test_vectors_of_another_size_are_never_searched():
+    from finance_copilot.db.queries.embeddings import find_similar
+
+    add_schema()
+    settings.embedding_provider = "local"
+    with get_connection() as conn:
+        assert find_similar(conn, [0.1] * 384) == []

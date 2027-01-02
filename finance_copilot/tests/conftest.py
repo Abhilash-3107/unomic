@@ -74,6 +74,9 @@ def _isolate_llm_settings(monkeypatch):
         monkeypatch.setattr(settings, key, getattr(settings, key))
     monkeypatch.setattr(app_settings, "_built_in_matching", lambda: "none")
     monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    # Nobody answers here: an Ollama running on the developer's computer is never asked.
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:1")
+    monkeypatch.setattr(settings, "ollama_url", "http://127.0.0.1:1")
     monkeypatch.setattr(settings, "llm_provider", "ollama")
 
 

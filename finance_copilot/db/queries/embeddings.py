@@ -169,7 +169,12 @@ def find_similar(
     before_txn_date restricts donors to transactions dated strictly earlier -
     used by the time-split eval harness to prevent retrieval leakage (a replayed
     transaction must never retrieve donors that didn't exist yet).
+
+    Nothing while the store still holds vectors of another size (vec_dimension_changed):
+    none of them is from the active model.
     """
+    if vec_dimension_changed(conn):
+        return []
     blob = _serialize_embedding(query_embedding)
     excluded = set(exclude_transaction_ids or [])
     # Over-fetch because post-MATCH filters drop candidates the vector index

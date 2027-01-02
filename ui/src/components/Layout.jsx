@@ -3,6 +3,7 @@ import { Outlet, useLocation } from 'react-router-dom'
 import Sidebar from './Sidebar.jsx'
 import BottomBar from './BottomBar.jsx'
 import AnnotationProgress from './AnnotationProgress.jsx'
+import MatchingNews from './MatchingNews.jsx'
 import ApprovalCard from './ApprovalCard.jsx'
 import CommandPalette from './CommandPalette.jsx'
 import ShortcutSheet from './ShortcutSheet.jsx'
@@ -61,6 +62,7 @@ export default function Layout() {
         {/* The adding screen shows its own progress; away from it, this speaks for the
             files too. On a phone it is a line between the page and the bar. */}
         {(pathname !== '/add' || (entries.length === 0 && !job?.statement_id)) && <AnnotationProgress job={job} files={entries} slim={!sideMenu} />}
+        <MatchingNews />
         <ApprovalCard floating={sideMenu} chat={sideMenu && /^\/ask(\/|$)/.test(pathname)} />
         {!sideMenu && <BottomBar />}
       </div>

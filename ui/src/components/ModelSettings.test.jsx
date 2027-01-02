@@ -96,16 +96,35 @@ describe('ModelSettings', () => {
     expect(screen.queryByText(/Not available on this Python version/)).not.toBeInTheDocument()
   })
 
-  it('explains paused matching instead of suggesting Built-in', async () => {
+  const NO_BUILT_IN = "The built-in matcher isn't available on this Python version."
+  it('says why matching cannot work, without opening Advanced', async () => {
     serve({
       cfg: { ...CONFIG, embedding_provider: 'local' },
-      health: { embedding_provider: 'local', embeddings: 'unavailable', local_embeddings_available: false },
+      health: { embedding_provider: 'local', embeddings: 'unavailable', embeddings_message: NO_BUILT_IN, local_embeddings_available: false },
+    })
+    render(<ModelSettings />)
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(NO_BUILT_IN))
+    await openAdvanced()
+    expect(screen.getByText(/It isn't working right now/)).toBeInTheDocument()
+  })
+
+  it.each([['ok', 'It is working.'], ['off', 'It is turned off.']])('says that matching is %s under Advanced only', async (embeddings, text) => {
+    serve({ health: { embeddings, embeddings_message: embeddings === 'off' ? 'Matching is turned off.' : '' } })
+    render(<ModelSettings />)
+    expect(await screen.findByRole('status')).not.toHaveTextContent(/match/i)
+    await openAdvanced()
+    expect(screen.getByText(/categorise similar ones on its own/)).toHaveTextContent(text)
+  })
+
+  it('does not speak of matching to someone with no model', async () => {
+    serve({
+      cfg: { ...CONFIG, llm_provider: 'none' },
+      health: { embeddings: 'unavailable', embeddings_message: NO_BUILT_IN, local_embeddings_available: false },
     })
     render(<ModelSettings />)
     await screen.findByText('Which AI does the categorising')
     await openAdvanced()
-    await screen.findByText(/the built-in matcher isn't available\s+on this Python version/)
-    expect(screen.queryByText(/Switch to Built-in/)).not.toBeInTheDocument()
+    expect(screen.queryByText(new RegExp(NO_BUILT_IN))).not.toBeInTheDocument()
   })
 
   it('keeps the machinery behind Advanced, in plain words', async () => {
@@ -388,9 +407,14 @@ describe('ModelSettings', () => {
     })
 
     it('is disabled with the reason when Ollama cannot be reached', async () => {
-      await open({ health: { ollama: 'unavailable', embeddings: 'unavailable', embedding_provider: 'ollama' } })
+      await open({ coverage: { ...READY, unavailable: "Ollama can't be reached right now." } })
       expect(update()).toBeDisabled()
-      expect(update()).toHaveAccessibleDescription("Ollama isn't reachable right now.")
+      expect(update()).toHaveAccessibleDescription("Ollama can't be reached right now.")
+    })
+
+    it('can be tried again after a download that failed', async () => {
+      await open({ health: { embeddings: 'unavailable', embeddings_message: 'It could not be downloaded.' } })
+      expect(update()).toBeEnabled()
     })
 
     it('is disabled while a job runs, and says why', async () => {

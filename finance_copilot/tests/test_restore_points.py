@@ -364,11 +364,11 @@ class TestMatchingMemory:
         assert _points(client) == []
 
     def test_clearing_it_at_startup_for_another_model_saves_one(self, file_db):  # noqa: F811
-        from finance_copilot.db.lifecycle import _fit_vector_table
+        from finance_copilot.db.lifecycle import fit_vector_table
 
         client, conn, tmp = file_db
         self._with_vector(conn, 16)
-        _fit_vector_table(conn, after_restore=False)
+        fit_vector_table(conn, after_restore=False)
         assert conn.execute("SELECT COUNT(*) FROM embedding_meta").fetchone()[0] == 0
         (point,) = _points(client)
         assert point["reason"] == "clear_matching"
@@ -380,13 +380,13 @@ class TestMatchingMemory:
         import threading
 
         from finance_copilot.api.routes.embeddings import refresh_stale_embeddings_in_background
-        from finance_copilot.db.lifecycle import _fit_vector_table
+        from finance_copilot.db.lifecycle import fit_vector_table
 
         _, conn, _ = file_db
         self._with_vector(conn, 16)
         conn.execute("INSERT INTO annotations (id, transaction_id, category, source) VALUES ('a', 't1', 'Shopping', 'manual')")
         conn.commit()
-        _fit_vector_table(conn, after_restore=False)
+        fit_vector_table(conn, after_restore=False)
         refresh_stale_embeddings_in_background()
         for thread in threading.enumerate():
             if thread.name == "embedding-refresh":

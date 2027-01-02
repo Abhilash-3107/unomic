@@ -72,6 +72,7 @@ from finance_copilot.model_config import (
     shown_address,
     where_text_goes,
 )
+from finance_copilot.pipeline import embed
 
 _SUFFIXES = (".pdf", ".csv", ".xlsx", ".xls")
 _CHANGED = (
@@ -732,13 +733,15 @@ class SetModel:
         for name in ("llm_model", "ollama_model", "local_llm_model"):
             if name in values:
                 said.append(f"model {in_summary(values[name])}")
-        if "embedding_provider" in values:
+        after = matching_after(conn, values)
+        if "embedding_provider" in values and not after:
             said.append(f"matching by {values['embedding_provider']}")
             means.append("Past transactions stop helping to categorise until matching memory is rebuilt.")
-        elif after := matching_after(conn, values):
+        elif after:
             new |= after
             on = after["embedding_provider"] != "none"
-            means.append(f"Matching with past transactions is turned {'on' if on else 'off'} with it.")
+            if after["embedding_provider"] != "local" or embed.local_embeddings_installed():
+                means.append(f"Matching with past transactions is turned {'on' if on else 'off'} with it.")
         means.append(where_text_goes(new))
         if _drops_key(cfg, values) and key:
             means.append("The saved API key is removed, because a key is only sent to the address it was saved "
