@@ -402,6 +402,7 @@ def _filter_conditions(
     account_id: str | None = None,
     account_ids: list[str] | None = None,
     guess: bool = False,
+    ids: list[str] | None = None,
 ) -> tuple[list[str], list]:
     """The one WHERE clause for payments, over transactions `t` LEFT JOINed to annotations
     `a`: the list, its summary, the grouped totals and the actions all build it here, so a
@@ -415,6 +416,7 @@ def _filter_conditions(
     text            a substring of the note (the user's or the UPI note) or the printed line
     payee_keys      the grouping keys insights rows carry (payee.payee_groups)
     guess           only the best guesses waiting to be checked (annotations.guess_condition)
+    ids             these transactions
     person_token    a person's match text (db/queries/people.py)
     start, end      first and last day, both included, as ISO dates
     direction       "in" (credits) or "out" (debits)
@@ -429,6 +431,10 @@ def _filter_conditions(
 
     if unannotated:
         conditions.append("a.id IS NULL")
+
+    if ids is not None:
+        conditions.append("t.id IN (SELECT value FROM json_each(?))")
+        params.append(json.dumps(ids))
 
     if guess:
         is_guess, guess_params = _guess_sql(conn)
@@ -636,18 +642,20 @@ def list_transactions(
 
 def get_transaction_row(conn: sqlite3.Connection, transaction_id: str) -> dict | None:
     """One payment in list_transactions' shape with its annotation, plus the reasoning trace."""
+    is_guess, params = _guess_sql(conn)
     row = conn.execute(
         f"""
         SELECT t.*, a.id AS annotation_id, a.merchant, a.category, a.subcategory,
                a.tags, a.confidence, a.source, a.annotated_at, a.reasoning,
-               {waiting_on_pair_sql('a')} AS waiting_on_pair, {waiting_reason_sql('a')} AS waiting_reason
+               {waiting_on_pair_sql('a')} AS waiting_on_pair, {waiting_reason_sql('a')} AS waiting_reason,
+               {is_guess} AS guess
         FROM transactions t
         LEFT JOIN annotations a ON a.transaction_id = t.id
         WHERE t.id = ?
         """,
-        (transaction_id,),
+        (*params, transaction_id),
     ).fetchone()
-    return {**dict(row), "waiting_on_pair": bool(row["waiting_on_pair"])} if row else None
+    return {**dict(row), **{f: bool(row[f]) for f in ("waiting_on_pair", "guess")}} if row else None
 
 
 def summarize_transactions(conn: sqlite3.Connection, **filters) -> dict:

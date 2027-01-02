@@ -195,6 +195,8 @@ describe('Upload', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(mockApi.delete).toHaveBeenCalledWith('/statements/s1'))
     await waitFor(() => expect(demoCtx.refresh).toHaveBeenCalledTimes(1))
+    // It may have been waiting to be categorised.
+    expect(jobCtx.watchJobs).toHaveBeenCalledTimes(1)
   })
 
   it('refreshes the sample-data status after resetting a statement', async () => {

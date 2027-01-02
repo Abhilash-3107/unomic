@@ -127,15 +127,18 @@ def update_llm(body: LlmConfigPatch, conn: sqlite3.Connection = Depends(get_db))
     # Surface whether this save moved the vector space, so the UI can offer the
     # re-embed job (provider switch = full re-embed; single vector space).
     from finance_copilot.api.routes.annotations import runner
+    from finance_copilot.chat import check
     from finance_copilot.config import current_embedding_model
     from finance_copilot.db.queries.embeddings import ensure_vec_dimension, has_embeddings
 
     before = settings.embedding_provider, current_embedding_model()
+    connected_before = check.connected()
     address = values.get("llm_base_url")
     if address is not None and origin(address) != origin(get_llm_config(conn)["llm_base_url"]):
         remove_llm_key(conn)  # a new key in `values` is stored below
     set_llm_config(conn, values)
     conn.commit()
+    check.settings_changed(connected_before)
     out = get_llm_config(conn)
     off = settings.embedding_provider == "none" or (
         settings.embedding_provider == "local" and not embed.local_embeddings_installed())
@@ -163,9 +166,10 @@ def test_llm(body: LlmConfigPatch | None = None, conn: sqlite3.Connection = Depe
         return test_connection()
     if problem := choice_problem(values):
         raise HTTPException(status_code=422, detail=problem)
-    with trying(llm_config_with(conn, values)):
+    # Someone is waiting for the answer: one try, and about 20 seconds in all.
+    with trying({**llm_config_with(conn, values), "llm_max_attempts": 1, "llm_timeout_s": 15.0}):
         # A service is asked about a made-up transaction, which also proves the key.
-        return test_connection() if settings.llm_provider == "openai" else _reach(conn)
+        return test_connection(timeout=5.0) if settings.llm_provider == "openai" else _reach(conn)
 
 
 @router.get("/llm/reach")

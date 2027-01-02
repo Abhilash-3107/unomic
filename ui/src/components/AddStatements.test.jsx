@@ -81,6 +81,9 @@ import AddStatements from './AddStatements.jsx'
 import { AddQueueProvider } from '../contexts/AddQueueContext.jsx'
 import { announceUndone } from '../lib/undone.js'
 
+// The run as AnnotationJobContext gives it, once it is known to take more than a moment.
+const running = (done, total, extra = {}) => ({ done, total, left: null, slow: false, behind: null, shown: true, ...extra })
+
 const page = <AddQueueProvider><HashRouter><AddStatements /></HashRouter></AddQueueProvider>
 const renderUpload = ({ devMode = false } = {}) => render(devMode ? <DevModeOn>{page}</DevModeOn> : page)
 
@@ -94,6 +97,8 @@ describe('AddStatements', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     jobCtx.job = null
+    jobCtx.run = null
+    jobCtx.ended = null
     jobCtx.startAnnotation = vi.fn()
     jobCtx.watchJobs = vi.fn()
     pollJob.mockResolvedValue(SORTED)
@@ -348,7 +353,8 @@ describe('AddStatements', () => {
       debit_credit: 'debit', category: null, guess: false, ...extra,
     })
 
-    it('shows each transaction once it has its category, and only then, as the job moves on', async () => {
+    it('shows each transaction once it is decided, and only then, as the job moves on', async () => {
+      jobCtx.run = running(1, 8, { left: 6 })
       ledger.txns = { s1: [row('t1', { category: 'Food', guess: true }), row('t2')] }
       let tick
       pollJob.mockImplementation((_id, onProgress) => {
@@ -364,13 +370,73 @@ describe('AddStatements', () => {
       expect(within(list).queryByText('Payee t2')).not.toBeInTheDocument()
       expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Categorising October')
       expect(screen.getByRole('list', { name: 'Steps' })).toHaveTextContent('8 transactions found')
-      expect(screen.getByRole('list', { name: 'Steps' })).toHaveTextContent('1 of 8 done')
+      // How far it is stands in one place, with what may be done meanwhile.
+      const line = screen.getByRole('region', { name: 'Categorising' })
+      expect(line).toHaveTextContent('Categorising 1 of 8, about 6 minutes leftYou can look around while this runs.')
+      expect(within(line).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '13')
+      expect(screen.getAllByText(/1 of 8/)).toHaveLength(1)
 
-      ledger.txns = { s1: [row('t1', { category: 'Food', guess: true }), row('t2', { category: 'Fuel' })] }
+      // One the model could not place was read too.
+      ledger.txns = { s1: [row('t1', { category: 'Food', guess: true }), row('t2', { category: 'Uncategorized' })] }
       act(() => tick(2))
       expect(await within(list).findByText('Payee t2')).toBeInTheDocument()
       // The newest is on top.
       expect(within(list).getAllByRole('listitem')[0]).toHaveTextContent('Payee t2')
+      expect(within(list).getAllByRole('listitem')[0]).toHaveTextContent('No category')
+    })
+
+    it('shows none of it for a run that is over in a moment', async () => {
+      ledger.statements = ledgerRows(['s1', 8, 7])
+      jobCtx.run = { ...running(0, 0), shown: false }
+      let finish
+      pollJob.mockImplementation(() => new Promise(r => { finish = r }))
+      const { container } = renderUpload()
+      fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf()] } })
+      const nothing = () => {
+        expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Statement added')
+        expect(screen.queryByRole('region', { name: 'Categorising' })).toBeNull()
+        expect(screen.queryByRole('region', { name: 'From your statement' })).toBeNull()
+      }
+      await screen.findByText('Getting started…')
+      nothing()
+      await act(async () => finish(SORTED))
+      await screen.findByRole('button', { name: 'See the month' })
+      nothing()
+    })
+
+    it('says that categorising runs over a file that waits for an answer', async () => {
+      jobCtx.run = running(7, 40)
+      mockApi.upload.mockRejectedValue(Object.assign(new Error('Overlap'), { status: 422, body: { needs: ['overlap'], overlap: { rows_in_overlap: 8, unmatched: 8, account_label: 'Example savings' } } }))
+      const { container } = renderUpload()
+      fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf()] } })
+      await screen.findByRole('button', { name: 'Add it anyway' })
+      expect(screen.getByText('Categorising 7 of 40')).toBeInTheDocument()
+    })
+
+    it('keeps the line in its place until the file says how it went', async () => {
+      jobCtx.run = running(7, 8)
+      pollJob.mockReturnValue(new Promise(() => {}))
+      const { container, rerender } = renderUpload()
+      fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf()] } })
+      await screen.findByText('Categorising 7 of 8')
+      jobCtx.run = null
+      rerender(<AddQueueProvider><HashRouter><AddStatements /></HashRouter></AddQueueProvider>)
+      expect(screen.getByText('Categorising 7 of 8')).toBeInTheDocument()
+      expect(screen.getByText('You can look around while this runs.')).toBeInTheDocument()
+    })
+
+    it('says that the app does not answer, with the last count and no time left', async () => {
+      jobCtx.run = running(14, 25, { left: 6 })
+      pollJob.mockReturnValue(new Promise(() => {}))
+      const { container, rerender } = renderUpload()
+      fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf()] } })
+      await screen.findByText(/^Categorising 14 of 25, /)
+      Object.assign(jobCtx, { run: null, away: true })
+      rerender(<AddQueueProvider><HashRouter><AddStatements /></HashRouter></AddQueueProvider>)
+      expect(screen.getByText('Categorising 14 of 25')).toBeInTheDocument()
+      expect(screen.getByText("Unomic isn't answering. This goes on when it is back.")).toBeInTheDocument()
+      expect(screen.queryByText(/look around/)).toBeNull()
+      jobCtx.away = false
     })
 
     it('lands on the month that holds most of the statement, saying what was added', async () => {
@@ -381,7 +447,7 @@ describe('AddStatements', () => {
       await waitFor(() => expect(window.location.hash).toBe('#/month/2026-10'))
       expect(period.setMonth).toHaveBeenCalledWith('2026-10')
       expect(monthStates.reload).toHaveBeenCalled()
-      expect(window.history.state.usr.added).toMatchObject({ transactions: 3, transfers: 1, account: { id: 'a1', label: 'Kotak savings' }, already: 0, unchecked: false, pending: 0, failed: [] })
+      expect(window.history.state.usr.added).toMatchObject({ transactions: 3, transfers: 1, categorised: true, account: { id: 'a1', label: 'Kotak savings' }, already: 0, unchecked: false, pending: 0, failed: [] })
     })
 
     it.each([
@@ -583,7 +649,7 @@ describe('AddStatements', () => {
       const { container } = renderUpload()
       fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf()] } })
 
-      expect(await screen.findByText('Categorising 3 of 8')).toBeInTheDocument()
+      expect(await screen.findByText('Categorising', { selector: 'p' })).toBeInTheDocument()
       // The floating progress card is pointed at the job the server started.
       expect(jobCtx.watchJobs).toHaveBeenCalled()
       expect(mockApi.post).not.toHaveBeenCalled()
@@ -623,12 +689,12 @@ describe('AddStatements', () => {
     it('counts only what was categorised when categorising stops, and ends the reason once', async () => {
       pollJob.mockImplementation((_id, onProgress) => {
         onProgress({ status: 'running', processed: 1, total: 8 })
-        return Promise.reject(new Error("Unomic isn't answering."))
+        return Promise.reject(Object.assign(new Error('That run is gone.'), { status: 404 }))
       })
       const { container } = renderUpload()
       fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf()] } })
       expect(await screen.findByText(
-        "Categorising stopped (Unomic isn't answering). Use Categorise again on Statements.")).toBeInTheDocument()
+        'Categorising stopped (That run is gone). Use Categorise again on Statements.')).toBeInTheDocument()
       const steps = screen.getByRole('list', { name: 'Steps' })
       expect(steps).toHaveTextContent('1 of 8 done')
       expect(steps).not.toHaveTextContent('8 of 8 done')
@@ -637,18 +703,46 @@ describe('AddStatements', () => {
     it('lands on the month of the statement after a reload, and claims nothing added', async () => {
       ledger.txns = { s1: [{ id: 't1', txn_date: '2026-10-03', amount: 40, debit_credit: 'debit', raw_description: 'X', category: 'Food' }] }
       jobCtx.job = { id: 'j1', kind: 'annotate', statement_id: 's1', status: 'running', processed: 1, total: 8 }
+      jobCtx.run = running(1, 8)
       const { rerender } = renderUpload()
-      await screen.findByText('1 of 8 done')
+      await screen.findByText('Categorising 1 of 8')
       await settle()
+      const again = () => rerender(<AddQueueProvider><HashRouter><AddStatements /></HashRouter></AddQueueProvider>)
+      // The app stopped answering: that is not the end of it, and nothing could be opened.
       jobCtx.job = null
-      rerender(<AddQueueProvider><HashRouter><AddStatements /></HashRouter></AddQueueProvider>)
+      jobCtx.run = null
+      again()
+      await settle()
+      expect(window.location.hash).toBe('#/add')
+      jobCtx.ended = { id: 1, shown: true, failed: false, stopped: false }
+      again()
+      // The screen stays as it was until the month opens.
+      expect(screen.queryByText('Drop your statement here')).toBeNull()
       await waitFor(() => expect(window.location.hash).toBe('#/month/2026-10'))
       expect(period.setMonth).toHaveBeenCalledWith('2026-10')
       expect(window.history.state?.usr ?? null).toBeNull()
     })
 
+    it('follows the same job again when the app stopped answering, and does not say it stopped', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        ledger.statements = ledgerRows(['s1', 8, 7])
+        pollJob.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(SORTED)
+        const { container } = renderUpload()
+        fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf()] } })
+        await waitFor(() => expect(pollJob).toHaveBeenCalledTimes(1))
+        await act(() => vi.advanceTimersByTimeAsync(1000))
+        expect(screen.queryByText(/Categorising stopped/)).toBeNull()
+        await act(() => vi.advanceTimersByTimeAsync(3000))
+        expect(pollJob.mock.calls.map(([id]) => id)).toEqual(['job-s1', 'job-s1'])
+        expect(await screen.findByText('7 categorised, 1 needs you')).toBeInTheDocument()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('reports a sorting job that failed, and keeps the statement', async () => {
-      pollJob.mockRejectedValue(new Error('Went stale without a worker'))
+      pollJob.mockRejectedValue(Object.assign(new Error('Went stale without a worker'), { status: 500 }))
       const { container } = renderUpload()
       fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf()] } })
       expect(await screen.findByText(/Categorising stopped/)).toBeInTheDocument()
@@ -674,6 +768,8 @@ describe('AddStatements with spreadsheets', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     jobCtx.job = null
+    jobCtx.run = null
+    jobCtx.ended = null
     jobCtx.startAnnotation = vi.fn()
     jobCtx.watchJobs = vi.fn()
     pollJob.mockResolvedValue(SORTED)
@@ -949,27 +1045,22 @@ describe('AddStatements with spreadsheets', () => {
   describe('after a reload while it categorises', () => {
     it('shows the running job, not an empty drop area', async () => {
       jobCtx.job = { id: 'j1', kind: 'annotate', status: 'running', processed: 3, total: 8, statement_id: 's1' }
+      jobCtx.run = running(3, 8)
       ledger.txns = { s1: [{ id: 't1', txn_date: '2026-10-02', amount: 40, debit_credit: 'debit', payee: 'Payee t1', category: 'Food' }] }
       renderUpload()
       expect(await screen.findByText('Payee t1')).toBeInTheDocument()
       expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Categorising October')
-      expect(screen.getByRole('list', { name: 'Steps' })).toHaveTextContent('3 of 8 done')
+      expect(screen.getByText('Categorising 3 of 8')).toBeInTheDocument()
       expect(screen.queryByText('Drop your statement here')).toBeNull()
       expect(screen.getByRole('button', { name: 'Go to the month now' })).toBeInTheDocument()
     })
 
-    it('says it is still working when nothing has moved for twenty seconds', async () => {
-      vi.useFakeTimers()
-      try {
-        jobCtx.job = { id: 'j1', kind: 'annotate', status: 'running', processed: 3, total: 8, statement_id: 's1' }
-        renderUpload()
-        await act(() => vi.advanceTimersByTimeAsync(19_000))
-        expect(screen.queryByText(/Still working/)).toBeNull()
-        await act(() => vi.advanceTimersByTimeAsync(2_000))
-        expect(screen.getByText(/Still working/)).toBeInTheDocument()
-      } finally {
-        vi.useRealTimers()
-      }
+    it('says it is still working when the model has gone quiet', async () => {
+      jobCtx.job = { id: 'j1', kind: 'annotate', status: 'running', processed: 3, total: 8, statement_id: 's1' }
+      jobCtx.run = running(3, 8, { slow: true })
+      renderUpload()
+      expect(screen.getByRole('region', { name: 'Categorising' })).toHaveTextContent('Still working. The model is taking a while to answer.')
+      await settle()
     })
   })
 })

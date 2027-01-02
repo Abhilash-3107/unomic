@@ -252,6 +252,16 @@
       "reason": "Each transaction now says whether its category is a best guess still waiting to be checked. It is worked out from the label when it is read, and nothing is written. The journey checks it against every row's label."
     },
     {
+      "id": "stored-row-waiting-reason",
+      "scope": "stored",
+      "path": "transactions[*].waiting_reason",
+      "kinds": [
+        "added"
+      ],
+      "to": null,
+      "reason": "A transaction that waits because it may be a transfer to the user now says why. It is worked out when it is read, and nothing that was there before has one."
+    },
+    {
       "id": "stored-row-guess-true-sample",
       "scope": "stored",
       "ledger": "sample",

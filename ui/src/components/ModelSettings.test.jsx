@@ -21,6 +21,10 @@ vi.mock('../contexts/AnnotationJobContext.jsx', () => ({
 const aiChoice = vi.hoisted(() => ({ now: null }))
 vi.mock('../contexts/ModelChosenContext.jsx', () => ({ useModelChosen: () => aiChoice.now }))
 
+const { refreshStatus } = vi.hoisted(() => ({ refreshStatus: vi.fn() }))
+vi.mock('../contexts/ChatContext.jsx', () => ({ useChat: () => ({ refreshStatus }) }))
+
+import { MemoryRouter } from '../test/router.jsx'
 import ModelSettings from './ModelSettings.jsx'
 
 const CONFIG = {
@@ -45,7 +49,7 @@ describe('ModelSettings', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     jobState.job = null
-    aiChoice.now = { chosen: true, setChosen: () => {} }
+    aiChoice.now = { chosen: true }
     serve()
   })
 
@@ -66,6 +70,7 @@ describe('ModelSettings', () => {
     render(<ModelSettings />)
     fireEvent.click(await screen.findByText('Test connection'))
     await waitFor(() => expect(mockApi.post).toHaveBeenCalledWith('/config/llm/test'))
+    expect(refreshStatus).toHaveBeenCalled() // Solon may be open beside it
     expect(mockApi.put.mock.invocationCallOrder[0])
       .toBeLessThan(mockApi.post.mock.invocationCallOrder[0])
   })
@@ -211,33 +216,15 @@ describe('ModelSettings', () => {
       expect(screen.getByText(/A new choice is used for statements you add from now on\./)).toBeInTheDocument()
     })
 
-    it('ticks none where none was ever chosen, and cannot save without one', async () => {
-      const setChosen = vi.fn()
-      aiChoice.now = { chosen: false, setChosen }
-      const choices = () => within(screen.getByRole('group', { name: 'Which AI does the categorising' }))
-      await open({ llm_provider: 'none' })
-      choices().getAllByRole('radio').forEach(r => expect(r).not.toBeChecked())
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-      expect(screen.getByText('Choose one to go on.')).toBeInTheDocument()
-      expect(choices().getAllByRole('radio')[0]).toHaveFocus()
-      expect(screen.getByRole('status')).toHaveTextContent('Nothing is categorised until you choose.')
-      expect(screen.queryByText(/are categorising|categorise what they can/)).not.toBeInTheDocument()
-      expect(mockApi.put).not.toHaveBeenCalled()
-      fireEvent.click(choices().getByRole('radio', { name: /^No AI model/ }))
-      mockApi.put.mockResolvedValue({ ...CONFIG, llm_provider: 'none' })
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-      await waitFor(() => expect(setChosen).toHaveBeenCalledWith(true))
-    })
-
-    it('tries the first choice without saving it', async () => {
-      aiChoice.now = { chosen: false, setChosen: vi.fn() }
-      await open({ ...CONFIG, llm_provider: 'none' })
-      mockApi.post.mockResolvedValue({ ok: false, detail: "Ollama isn't running." })
-      fireEvent.click(screen.getByRole('radio', { name: /^On this computer/ }))
-      fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
-      expect(await screen.findByText("Ollama isn't running.")).toBeInTheDocument()
-      expect(mockApi.post).toHaveBeenCalledWith('/config/llm/test', expect.objectContaining({ llm_provider: 'ollama' }))
-      expect(mockApi.put).not.toHaveBeenCalled()
+    it('has one sentence and the way to the first run, in place of the form, until one is chosen', async () => {
+      aiChoice.now = { chosen: false }
+      render(<MemoryRouter><ModelSettings /></MemoryRouter>)
+      expect(screen.getByRole('heading', { name: 'Which AI does the categorising' })).toBeInTheDocument()
+      expect(screen.getByText('Nothing is categorised until you choose.')).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Choose which AI to use' })).toHaveAttribute('href', '/welcome/ai')
+      expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button')).not.toBeInTheDocument()
+      expect(mockApi.get).not.toHaveBeenCalled()
     })
 
     it('asks a new user whose key they have, and picks none for them', async () => {

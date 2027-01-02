@@ -340,6 +340,9 @@ function GuessNotice({ txnId, annotation }) {
 
 // ─── AnnotationPanel ──────────────────────────────────────────────────────────
 
+const tagsOf = annotation => (Array.isArray(annotation?.tags) ? annotation.tags : (annotation?.tags ?? '').split(',').filter(Boolean))
+const sameCategory = (a, b) => a.category === b.category && (a.subcategory || '') === (b.subcategory || '')
+
 // `loadError` means the payment's own record could not be read, so whether it
 // already has an annotation is unknown: the form is replaced by the error and
 // saving waits for a successful Retry.
@@ -394,21 +397,30 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
   const [form, setForm] = useState({ category: '', subcategory: '', tags: [] })
   const [saving, setSaving] = useState(false)
 
-  // The form follows the label when the label's own values change. The same label read
-  // again (after a note's undo, say) leaves what is not saved yet alone. Another
-  // transaction is a new panel (see AnnotationPanel).
+  // The form follows the label, which another screen or a run can change while this is open.
+  // What the person changed here stays: the category they picked, the tags they added or took
+  // out. `elsewhere` is then the label it was given meanwhile, to be said. Another transaction
+  // is a new panel (see AnnotationPanel).
+  const followed = useRef(null)
+  const [elsewhere, setElsewhere] = useState(null)
   const labelled = annotation === undefined // still loading; wait for the real value
     ? null
     : JSON.stringify([annotation?.category ?? '', annotation?.subcategory ?? '', String(annotation?.tags ?? '')])
   useEffect(() => {
     if (!txn || labelled == null) return
-    setForm({
-      category:    annotation?.category    ?? '',
-      subcategory: annotation?.subcategory ?? '',
-      tags: annotation?.tags
-        ? (Array.isArray(annotation.tags) ? annotation.tags : annotation.tags.split(',').filter(Boolean))
-        : [],
-    })
+    const now = { category: annotation?.category ?? '', subcategory: annotation?.subcategory ?? '', tags: tagsOf(annotation) }
+    const was = followed.current
+    followed.current = now
+    if (!was) { setForm(now); return }
+    const picked = !sameCategory(form, was)
+    const tags = [
+      ...now.tags.filter(t => form.tags.includes(t) || !was.tags.includes(t)),
+      ...form.tags.filter(t => !was.tags.includes(t) && !now.tags.includes(t)),
+    ]
+    setForm({ ...(picked ? form : now), tags })
+    const draft = picked || noteDirty || Boolean(pendingTag.trim()) || form.tags.join() !== was.tags.join()
+    // An unpair pressed here is not from elsewhere.
+    if (!sameCategory(now, was)) setElsewhere(draft && !unpairing && !(picked && sameCategory(form, now)) ? now : null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [labelled])
 
@@ -468,6 +480,7 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
   }
 
   const tagsToSave = withTag(form.tags, pendingTag)
+  const tagsDirty = tagsToSave.join(',') !== tagsOf(annotation).join(',')
 
   async function handleSave() {
     if (!form.category) {
@@ -479,17 +492,24 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
     const noted = await saveDraftNote()
     if (noted === false) { setSaving(false); return }
     try {
-      const payload = {
-        category:    form.category,
-        subcategory: form.subcategory || null,
-        tags:        tagsToSave,
-      }
+      const label = { category: form.category, subcategory: form.subcategory || null }
       let saved
+      let only = false // the tags alone
       if (annotation?.id) {
-        saved = await api.patch(`/annotations/${annotation.id}`, payload)
+        // Only what was changed is sent, so that nothing given elsewhere meanwhile is undone.
+        // Update with nothing changed is a yes to a label that was not the person's own yet.
+        const picked = !sameCategory(form, annotation)
+        only = tagsDirty && !picked
+        if (!picked && !tagsDirty && annotation.source === 'manual') {
+          if (noted) sayNoted(noted)
+          onClose?.()
+          return
+        }
+        saved = await api.patch(`/annotations/${annotation.id}`, { ...(!only && label), ...(tagsDirty && { tags: tagsToSave }) })
       } else {
         saved = await api.post('/annotations', {
-          ...payload,
+          ...label,
+          tags: tagsToSave,
           transaction_id: txn.id,
           confidence: 1.0,
           source: 'manual',
@@ -497,7 +517,7 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
       }
       // One Undo takes back both.
       const also = noted ? ` and ${noted.done} your note` : ''
-      say(`Categorised ${who} as ${labelOf(payload)}${also}`, [noted?.changeId, saved.change_id])
+      say(only ? `Tags saved${noted ? ` and note ${noted.done}` : ''} for ${who}` : `Categorised ${who} as ${labelOf(label)}${also}`, [noted?.changeId, saved.change_id])
       onSaved?.(txn.id, saved)
       onClose?.()
     } catch (e) {
@@ -538,13 +558,8 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
     onConfirm && txn.guess && annotation?.id && annotation.category && annotation.category !== 'Uncategorized'
     && !txn.waiting_on_pair && !loadError,
   )
-  const savedTags = annotation?.tags
-    ? (Array.isArray(annotation.tags) ? annotation.tags : annotation.tags.split(',').filter(Boolean))
-    : []
   // Once something is changed the answer is the form's, saved as any other.
-  const tagsDirty = tagsToSave.join(',') !== savedTags.join(',')
-  const unchanged = guess && form.category === annotation.category
-    && (form.subcategory || '') === (annotation.subcategory || '') && !tagsDirty && !pendingTag.trim()
+  const unchanged = guess && sameCategory(form, annotation) && !tagsDirty && !pendingTag.trim()
 
   // A guess held back is not an answer: no source or confidence of its own beside it.
   const src = txn?.waiting_on_pair ? 'pending' : annotation?.source
@@ -657,6 +672,11 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
                 <span className="font-medium text-warning">{txn.waiting_reason ?? WAITING_WORDS}.</span>{' '}
                 The guess was {categoryText(annotation)}. It is in Check, where you can{' '}
                 {txn.waiting_reason ? 'say yes' : 'pair it with the other transaction'}, or pick a category here.
+              </p>
+            )}
+            {elsewhere && (
+              <p role="status" className="break-words text-sm text-ink">
+                {elsewhere.category ? `Changed elsewhere to ${labelOf(elsewhere)}.` : 'Its category was taken off elsewhere.'}
               </p>
             )}
             {guess && <GuessNotice txnId={txn.id} annotation={annotation} />}

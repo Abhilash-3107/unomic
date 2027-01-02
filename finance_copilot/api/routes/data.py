@@ -20,6 +20,7 @@ from starlette.background import BackgroundTask
 
 from finance_copilot.api.deps import get_db
 from finance_copilot.changes.replacing import one_replacement_at_a_time
+from finance_copilot.chat import check
 from finance_copilot.chat.asked import drop_orphaned
 from finance_copilot.chat.store import ledger_replaced
 from finance_copilot.config import Settings, settings
@@ -212,6 +213,7 @@ def _replace_ledger(source_path: str | Path, *, label: str, keep: Collection[str
             live.rollback()
             raise
         ledger_replaced()  # a chat turn under way writes nothing from here on
+        check.ledger_replaced()
         with closing(sqlite3.connect(stripped)) as source:
             source.backup(live)
         forget_marker(live)
@@ -440,6 +442,7 @@ def _wipe_everything(conn: sqlite3.Connection, *, forget_copies: bool) -> dict:
         conn.execute("PRAGMA foreign_keys=ON")
     # The wipe is committed: nothing from here may turn the answer into a failure.
     ledger_replaced()  # conversations kept in memory too; a chat turn under way writes nothing
+    check.ledger_replaced()
     # The model settings are gone from the ledger, so from memory too: the key with them.
     defaults = Settings()
     for key in KEY_FIRST:

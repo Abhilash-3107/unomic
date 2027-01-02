@@ -19,6 +19,9 @@ vi.mock('../contexts/DemoDataContext.jsx', () => ({ useDemoData: () => demo }))
 
 vi.mock('../contexts/AnnotationJobContext.jsx', () => ({ useAnnotationJob: () => ({ job: null, watchJobs }) }))
 
+const { refreshStatus } = vi.hoisted(() => ({ refreshStatus: vi.fn() }))
+vi.mock('../contexts/ChatContext.jsx', () => ({ useChat: () => ({ refreshStatus }) }))
+
 import FirstRunGate from '../components/FirstRunGate.jsx'
 import { ModelChosenProvider } from '../contexts/ModelChosenContext.jsx'
 import Welcome from './Welcome.jsx'
@@ -63,12 +66,12 @@ beforeEach(() => {
 })
 
 describe('who is sent to the first run', () => {
-  it.each(['/', '/month', '/add'])('a new ledger opened at %s', async path => {
+  it.each(['/', '/month', '/add', '/check'])('a new ledger opened at %s', async path => {
     await open(path)
     await waitFor(() => expect(at()).toBe('/welcome'))
   })
 
-  it.each(['/settings/data', '/people', '/check'])('nobody from %s, so a backup can be restored', async path => {
+  it.each(['/settings/data', '/people'])('nobody from %s, so a backup can be restored', async path => {
     await open(path)
     expect(screen.getByText('the app')).toBeInTheDocument()
     expect(at()).toBe(path)
@@ -80,6 +83,12 @@ describe('who is sent to the first run', () => {
     ['the server does not answer', () => serve({ '/config': new Error('down') })],
     ['the sample data is loaded', () => { demo.sample = true }],
   ]
+  it('nobody from Check with the sample data, which has guesses to check', async () => {
+    demo.sample = true
+    await open('/check')
+    expect(await screen.findByText('the app')).toBeInTheDocument()
+  })
+
   it.each(STAYS)('nobody when %s', async (_, given) => {
     given()
     await open('/month')
@@ -242,6 +251,77 @@ describe('which AI', () => {
     expect(mockApi.put).toHaveBeenCalledTimes(1)
   })
 
+  // What the person turned away from while it was being checked is never stored.
+  const TURNS = [
+    ['another choice', () => pick(/^No AI model/), '/welcome/ai'],
+    ['an edit', () => fireEvent.change(screen.getByLabelText('API key'), { target: { value: 'sk-other' } }), '/welcome/ai'],
+    ['another service', () => fireEvent.click(screen.getByRole('radio', { name: 'Claude' })), '/welcome/ai'],
+    ['Back', () => fireEvent.click(screen.getByRole('link', { name: 'Back' })), '/welcome'],
+    ['leaving', () => fireEvent.click(screen.getByRole('link', { name: 'Restore a backup' })), '/settings/data'],
+  ]
+  describe.each(TURNS)('a check that %s has overtaken', (_, turn, where) => {
+    it.each([['its answer is in', '/config/llm/test'], ['it is stored', '/config']])('before %s stores nothing', async (_, waitsFor) => {
+      await arrive()
+      pick(/^A cloud hosted model/)
+      fireEvent.click(screen.getByRole('radio', { name: 'GPT' }))
+      fireEvent.change(screen.getByLabelText('API key'), { target: { value: 'sk-made-up' } })
+      let answer
+      const late = new Promise(resolve => { answer = resolve })
+      const method = waitsFor === '/config' ? mockApi.get : mockApi.post
+      const usual = method.getMockImplementation()
+      method.mockImplementation(path => (path === waitsFor ? late : usual?.(path) ?? Promise.resolve({ ok: true, detail: '' })))
+      go()
+      await waitFor(() => expect(method.mock.calls.filter(([path]) => path === waitsFor).length).toBe(waitsFor === '/config' ? 3 : 1))
+      await act(async () => turn())
+      await act(async () => answer(waitsFor === '/config' ? { model_chosen: false } : { ok: true, detail: '' }))
+      expect(at()).toBe(where)
+      expect(mockApi.put).not.toHaveBeenCalledWith('/config/llm', expect.anything())
+      expect(watchJobs).not.toHaveBeenCalled()
+      if (where === '/welcome/ai') expect(screen.getByRole('button', { name: 'Continue' })).not.toHaveAttribute('aria-busy')
+    })
+  })
+
+  it('loading the sample data instead overtakes it too', async () => {
+    await arrive()
+    pick(/^On this computer/)
+    let answer
+    mockApi.post.mockImplementation(path => (path === '/data/demo' ? new Promise(() => {}) : new Promise(resolve => { answer = resolve })))
+    go()
+    fireEvent.click(screen.getByRole('button', { name: 'Try it with sample data' }))
+    await act(async () => answer({ ok: true, detail: '' }))
+    expect(mockApi.put).not.toHaveBeenCalled()
+  })
+
+  it('does not wait for ever for an answer', async () => {
+    await arrive()
+    pick(/^On this computer/)
+    vi.useFakeTimers()
+    try {
+      mockApi.post.mockImplementation(() => new Promise(() => {}))
+      go()
+      await act(async () => vi.advanceTimersByTime(25_000))
+      expect(screen.getByRole('alert')).toHaveTextContent("This can't be used yet. Couldn't reach the model: it took too long to answer.")
+      expect(screen.getByRole('button', { name: 'Go on anyway' })).toBeInTheDocument()
+      expect(mockApi.put).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['Continue', 'Go on anyway'])('keeps what another tab chose meanwhile, with %s', async button => {
+    await arrive()
+    mockApi.post.mockResolvedValue({ ok: button === 'Continue', detail: 'Not there.' })
+    pick(/^On this computer/)
+    if (button === 'Go on anyway') {
+      go()
+      await screen.findByRole('button', { name: button })
+    }
+    server['/config'] = { model_chosen: true }
+    go(button)
+    await waitFor(() => expect(at()).toBe('/add'))
+    expect(mockApi.put).not.toHaveBeenCalled()
+  })
+
   it('says that a model cannot be used, and what going on means', async () => {
     mockApi.post.mockResolvedValue({ ok: false, detail: "Ollama isn't running. Open it, then try again." })
     await arrive()
@@ -303,6 +383,29 @@ describe('which AI', () => {
     await waitFor(() => expect(at()).toBe('/add'))
     expect(watchJobs).toHaveBeenCalled()
   })
+
+  it('tells Solon, which then answers without a reload', async () => {
+    await arrive()
+    pick(/^No AI model/)
+    go()
+    await waitFor(() => expect(at()).toBe('/add'))
+    expect(refreshStatus).toHaveBeenCalled()
+    expect(refreshStatus.mock.invocationCallOrder[0]).toBeGreaterThan(mockApi.put.mock.invocationCallOrder[0])
+  })
+
+  it('tells Solon of a model that has come, and of one that was removed', async () => {
+    const status = { extra_installed: true, model_present: false, quant: 'Q4', size: 2.7 * 1024 ** 3, preflight: { ok: true } }
+    serve({ '/local-llm/status': status, '/annotations/jobs?active=1': [{ id: 'j1', kind: 'model_download', status: 'running', processed: 30, total: 100 }],
+      '/annotations/jobs/j1': { id: 'j1', kind: 'model_download', status: 'completed' } })
+    await arrive()
+    pick(/^On this computer/)
+    pick(/^Built-in download/)
+    await screen.findByText('Downloading model… 30%')
+    server['/local-llm/status'] = { ...status, model_present: true }
+    await waitFor(() => expect(refreshStatus).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove model' }))
+    await waitFor(() => expect(refreshStatus).toHaveBeenCalledTimes(2))
+  })
 })
 
 describe('without answering', () => {
@@ -311,6 +414,20 @@ describe('without answering', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Try it with sample data' }))
     await waitFor(() => expect(mockApi.post).toHaveBeenCalledWith('/data/demo'))
     expect(mockApi.put).not.toHaveBeenCalled()
+  })
+
+  it.each(['/welcome', '/welcome/ai'])('the way back to the sample data is at %s, only when it is loaded', async path => {
+    demo.sample = true
+    ledger.months = [{ month: '2026-10' }]
+    await open(path)
+    fireEvent.click(await screen.findByRole('link', { name: 'Back to the sample data' }))
+    expect(at()).toBe('/month')
+    expect(screen.getByText('the app')).toBeInTheDocument()
+  })
+
+  it('there is none without it', async () => {
+    await open('/welcome')
+    expect(screen.queryByRole('link', { name: 'Back to the sample data' })).not.toBeInTheDocument()
   })
 
   it('a backup can be restored', async () => {

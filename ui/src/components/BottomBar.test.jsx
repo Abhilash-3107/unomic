@@ -22,10 +22,10 @@ const more = () => within(bar()).getByRole('button', { name: 'More' })
 const openSheet = () => { fireEvent.click(more()); return screen.getByRole('dialog', { name: 'More' }) }
 
 describe('BottomBar', () => {
-  it('has This month, Transactions and Money Map as links, and More as a button', () => {
+  it('has This month, Transactions and Ask Solon as links, and More as a button', () => {
     renderAt('/month')
     expect(within(bar()).getAllByRole('link').map(a => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['This month', '/month'], ['Transactions', '/transactions'], ['Money Map', '/money-map'],
+      ['This month', '/month'], ['Transactions', '/transactions'], ['Ask Solon', '/ask'],
     ])
     expect(more()).toHaveAttribute('aria-haspopup', 'dialog')
     expect(more()).toHaveAttribute('aria-expanded', 'false')
@@ -40,7 +40,7 @@ describe('BottomBar', () => {
     renderAt('/month')
     const sheet = openSheet()
     expect(within(sheet).getAllByRole('link').map(a => [a.textContent, a.getAttribute('href')])).toEqual([
-      ['Statements', '/statements'], ['People', '/people'], ['Settings', '/settings'],
+      ['Statements', '/statements'], ['Money Map', '/money-map'], ['People', '/people'], ['Settings', '/settings'],
     ])
     // The screen behind is still there.
     expect(screen.getByText('elsewhere')).toBeInTheDocument()

@@ -12,6 +12,7 @@ import { useToast } from '../contexts/ToastContext.jsx'
 import { api } from '../lib/api.js'
 import { couldnt } from '../lib/errors.js'
 import { plainDirection } from '../lib/bidi.js'
+import { useAddModelPath } from '../lib/useAddModelPath.js'
 import { modelName } from '../lib/modelName.js'
 import { count } from '../lib/plural.js'
 
@@ -70,6 +71,7 @@ function Model({ status }) {
   const [busy, setBusy] = useState(false)
   const { state, progress, check, hosted } = status
   const checking = state === 'checking'
+  const addModel = useAddModelPath()
   useEffect(() => {
     const button = (checking ? stopButton : checkButton).current
     if (follow.current !== (checking ? 'stop' : 'check') || !button) return
@@ -90,10 +92,11 @@ function Model({ status }) {
     }
   }
 
-  if (state === 'no_model') {
+  if (state === 'no_model' || state === 'downloading') {
     return (
       <p className="max-w-xl text-base text-ink">
-        <Link to="/settings/categorising" className={LINK}>Add a model to use Solon</Link>
+        {status.reason}
+        {state === 'no_model' && <>{' '}<Link to={addModel} className={LINK}>Add a model</Link></>}
       </p>
     )
   }
@@ -101,9 +104,10 @@ function Model({ status }) {
     <div className="space-y-3">
       <div aria-live="polite">
         <p className="text-base font-medium text-ink [overflow-wrap:anywhere]">
-          {modelName(status.model)}, {hosted ? `online at ${status.host}` : 'on this computer'}
+          {modelName(status.model)}, {hosted ? `cloud hosted at ${status.host}` : 'on this computer'}
         </p>
-        <p className="max-w-xl text-sm text-muted">{state === 'ready' ? 'Ready to use.' : status.reason}</p>
+        <p className="max-w-xl text-sm text-muted">{checking ? 'The model is being checked.' : status.warning ?? 'Ready to use.'}</p>
+        {status.reason && !checking && <p className="max-w-xl text-sm text-muted">{status.reason}</p>}
       </div>
       {state === 'checking' ? (
         <CheckProgress progress={progress} stopRef={stopButton} onStop={() => { follow.current = 'check'; ask(() => api.delete('/chat/check'), 'stop the check') }} />
@@ -181,7 +185,7 @@ function Choices({ status }) {
 
   return (
     <>
-      {status.hosted && toggle(hideId, 'Hide amounts from an online model', 'Amounts it looks up are replaced before sending, and filled in here.', status.hide_amounts, value => save({ hide_amounts: value }))}
+      {status.hosted && toggle(hideId, 'Hide amounts from a cloud hosted model', 'Amounts it looks up are replaced before sending, and filled in here.', status.hide_amounts, value => save({ hide_amounts: value }))}
       {toggle(saveId, 'Save conversations', 'Keep them here so you can come back to them.', status.save, value => save({ save: value }))}
       {toggle(onlyId, 'Only answers', 'Solon answers questions and never prepares a change.', onlyAnswers, only)}
       <div className="border-t border-rule pt-4">

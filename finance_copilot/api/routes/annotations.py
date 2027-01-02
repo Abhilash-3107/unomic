@@ -13,7 +13,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from finance_copilot.actions.write_common import after_response
-from finance_copilot.actions.write_labels import CHANGED_ELSEWHERE
+from finance_copilot.actions.write_labels import CHANGED_ELSEWHERE, Shown
 from finance_copilot.api.deps import get_db
 from finance_copilot.api.live_jobs import JobRunner, live_job_ids, tracks_live_job
 from finance_copilot.changes import apply_now
@@ -39,6 +39,7 @@ from finance_copilot.db.queries.feedback_stats import category_accuracy
 from finance_copilot.db.queries.jobs import CHOOSE_FIRST, in_flight_sql
 from finance_copilot.db.queries.months import MONTH_PATTERN, ids_touching_closed
 from finance_copilot.db.queries.payee import name_groups, payee_groups, payee_labels, with_payee
+from finance_copilot.db.queries.transactions import summarize_transactions
 from finance_copilot.models.annotation import (
     Annotation,
     AnnotationCreate,
@@ -205,14 +206,19 @@ def _run_annotation_job(
     conn = _open_job_connection()
     try:
         last_commit = 0.0
+        written = last = (0, 0)
 
         def progress(processed: int, total: int) -> None:
-            nonlocal last_commit
+            nonlocal last_commit, written, last
             # Write at most ~once per second, and commit every write it makes.
             # A throttled UPDATE left uncommitted would hold the write lock into
             # the next slow LLM call and block every other writer.
+            # The same count twice means the run is about to wait for something slow: a
+            # count still held back is written then, however soon.
             now = time.monotonic()
-            if now - last_commit < 1.0 and processed != total:
+            held_back = (processed, total) == last != written
+            last = (processed, total)
+            if now - last_commit < 1.0 and processed != total and not held_back:
                 return
             conn.execute(
                 "UPDATE annotation_jobs SET processed=?, total=?, updated_at=datetime('now') "
@@ -221,6 +227,7 @@ def _run_annotation_job(
             )
             conn.commit()
             last_commit = now
+            written = last
 
         prepare_matching(conn)
         result = auto_annotate(conn, statement_id, transaction_ids, progress_cb=progress)
@@ -400,6 +407,12 @@ def list_active_annotation_jobs(active: int = 0, conn: sqlite3.Connection = Depe
         job = dict(row)
         if job.get("result"):
             job["result"] = json.loads(job["result"])
+        # A statement in line has not been counted by its run yet: say what it holds, so the
+        # progress covers everything that is still to come.
+        if active and job["status"] == "queued" and job["kind"] == "annotate" and not job["transaction_ids"]:
+            job["total"] = summarize_transactions(
+                conn, statement_id=job["statement_id"], unannotated=True,
+            )["count"]
         jobs.append(job)
     return jobs
 
@@ -413,7 +426,7 @@ def get_annotation_job(job_id: str, conn: sqlite3.Connection = Depends(get_db)):
         conn.commit()
     row = conn.execute("SELECT * FROM annotation_jobs WHERE id = ?", (job_id,)).fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail="Job not found")
+        raise HTTPException(status_code=404, detail="This run is no longer there.")
     job = dict(row)
     if job.get("result"):
         job["result"] = json.loads(job["result"])
@@ -519,6 +532,9 @@ class BulkLabelRequest(BaseModel):
     # The label on the card the user answered: confirming the group sends the
     # card's own label, so no member is stamped with a label nobody saw.
     label: GroupLabel
+    # What the screen showed of them. With it, 409 `answered_elsewhere` refuses the request
+    # when one has been answered by the person since.
+    seen: list[Shown] = Field(default_factory=list)
 
 
 @router.post("/bulk-label")
@@ -536,7 +552,7 @@ def bulk_label(body: BulkLabelRequest, conn: sqlite3.Connection = Depends(get_db
     values = body.label.model_dump(exclude_unset=True)
     values.setdefault("subcategory", None)
     out, change_id = apply_now(
-        conn, "set_category", {"transaction_ids": body.transaction_ids, "values": values})
+        conn, "set_category", {"transaction_ids": body.transaction_ids, "values": values, "shown": body.seen})
     return {"updated": len(out.updated), **_answered(out, change_id)}
 
 
@@ -599,6 +615,7 @@ class ApplySimilarRequest(BaseModel):
 @router.get("/{annotation_id}/similar")
 def similar_candidates(
     annotation_id: str,
+    same_payee: bool = False,
     conn: sqlite3.Connection = Depends(get_db),
 ):
     """Machine-labeled neighbours of this annotation's transaction, for bulk fix-up.
@@ -606,7 +623,8 @@ def similar_candidates(
     A human correction is worth 5-20 corrections when propagated: return every
     machine-sourced annotation whose transaction is either ≥ apply_similar_floor
     cosine-similar or shares the same UPI counterparty identity. Human-sourced
-    annotations are never offered for overwriting.
+    annotations are never offered for overwriting. `same_payee` keeps to transactions of
+    the payee in the same direction, and compares no text.
     """
     ann = get_annotation(conn, annotation_id)
     if ann is None:
@@ -620,14 +638,15 @@ def similar_candidates(
 
     candidate_ids: dict[str, float | None] = {}  # transaction_id → similarity
 
-    try:
-        vec = get_embedding_single(build_embed_text(txn))
-        for m in find_similar(conn, vec, top_k=50, exclude_transaction_ids=[txn["id"]]):
-            similarity = 1.0 - m["distance"]
-            if similarity >= settings.apply_similar_floor:
-                candidate_ids[m["transaction_id"]] = round(similarity, 4)
-    except Exception as e:
-        logger.warning("apply-similar | embedding unavailable, identity-only | %s", e)
+    if not same_payee:
+        try:
+            vec = get_embedding_single(build_embed_text(txn))
+            for m in find_similar(conn, vec, top_k=50, exclude_transaction_ids=[txn["id"]]):
+                similarity = 1.0 - m["distance"]
+                if similarity >= settings.apply_similar_floor:
+                    candidate_ids[m["transaction_id"]] = round(similarity, 4)
+        except Exception as e:
+            logger.warning("apply-similar | embedding unavailable, identity-only | %s", e)
 
     # Same-counterparty candidates via the indexed, resolved counterparty_key
     # (truncation variants of one payee share it; see pipeline/counterparty.py).
@@ -658,6 +677,8 @@ def similar_candidates(
     frozen = ids_touching_closed(conn, [r["transaction_id"] for r in rows])
     for r in rows:
         if r["source"] not in _MACHINE_SOURCES or r["transaction_id"] in frozen:
+            continue
+        if same_payee and r["debit_credit"] != txn["debit_credit"]:
             continue
         item = dict(r)
         item["similarity"] = candidate_ids.get(r["transaction_id"])

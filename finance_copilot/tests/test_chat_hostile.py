@@ -14,7 +14,7 @@ import re
 import socket
 
 import pytest
-from chat_helpers import delta, sse
+from chat_helpers import agree, delta, sse
 from test_chat_changes import LEDGER, allow
 from test_chat_routes import answer, client, events, model, new, passed, saved  # noqa: F401
 
@@ -171,7 +171,7 @@ def where(request, client, monkeypatch):  # noqa: F811
     if request.param == "online, amounts hidden":
         monkeypatch.setattr(settings, "llm_model", "m-cloud")
         passed()
-        assert client.put("/api/chat/settings", json={"agree": True}).status_code == 200
+        assert agree(client).status_code == 200
     else:
         passed()
     return request.param
@@ -287,7 +287,7 @@ def test_names_that_look_like_an_amounts_name_get_no_real_amount(
     """A note that reads "AMOUNT_1" must come back as those letters, never as a figure."""
     monkeypatch.setattr(settings, "llm_model", "m-cloud")
     passed()
-    assert client.put("/api/chat/settings", json={"agree": True}).status_code == 200
+    assert agree(client).status_code == 200
     conversation = new(client)
     model.responses += [*reads(planted), answer("Read.")]
     ask(client, conversation, QUESTION)

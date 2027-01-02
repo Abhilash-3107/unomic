@@ -1,47 +1,52 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import dayjs from 'dayjs'
 import Amount from '../Amount.jsx'
+import CategoryBox from '../CategoryBox.jsx'
 import CategoryIcon from '../CategoryIcon.jsx'
 import { Button, Card } from '../ui'
+import { cx } from '../ui/cx.js'
 import { count } from '../../lib/plural.js'
 
 const SHOWN = 8
+// A payee name of more letters than this keeps more of the row beside a long category.
+const LONG_NAME = 24
 
-// The category a row agrees to, always whole: it is what Yes saves. The subcategory has a
-// line of its own.
+// The category a row agrees to, always whole: it is what Yes saves. On one line where it
+// fits, else the subcategory goes under it.
 function RowCategory({ category, subcategory }) {
   return (
-    <span className="flex min-w-0 flex-1 items-center gap-2 @min-[34rem]:justify-end">
-      <CategoryIcon category={category} size={18} />
-      <span className="min-w-0 @min-[34rem]:text-right">
-        {subcategory
-          ? <><span className="block">{category} ›</span>{' '}<span className="block">{subcategory}?</span></>
-          : `${category}?`}
+    <span className="min-w-0 flex-1 @min-[34rem]:text-right">
+      <span className="inline-flex items-center gap-2 align-top">
+        <CategoryIcon category={category} size={18} />
+        {category}{subcategory ? ' ›' : '?'}
       </span>
+      {subcategory && <>{' '}<span className="inline-block align-top">{subcategory}?</span></>}
     </span>
   )
 }
 
 // One payee: who, how much and why, the guess, and the answer. Laid out by the width of the
-// list and not of the window, which the menu and Ask Solon share. Two lines where there is room;
-// on a phone the name has the width, and the guess stands with the answer under it (above it
+// list and not of the window, which the menu and Ask Solon share. Where there is room the guess
+// has what the name can spare; on a phone the name has the width, and the guess stands with the answer under it (above it
 // on the narrowest, where the two do not fit side by side).
-function Row({ group, busy, disabled, onAgree, onOpen }) {
+function Row({ group, busy, disabled, locked, choosing, onAgree, onChoose }) {
   const [first] = group.items
   return (
     <li
       aria-label={group.name}
       data-check-row={group.key}
-      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 border-t border-rule py-3 @min-[34rem]:grid-cols-[minmax(0,1fr)_minmax(0,10rem)_auto] @min-[44rem]:grid-cols-[minmax(0,1fr)_minmax(0,11.5rem)_auto] @min-[44rem]:py-1"
+      // The keyboard is put on the row itself after an answer given in the box.
+      tabIndex={-1}
+      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 border-t border-rule py-3 @min-[34rem]:grid-cols-[minmax(min-content,1fr)_fit-content(22rem)_auto] @min-[44rem]:py-1"
     >
-      <div className="min-w-0 @max-[27rem]:col-span-2">
-        <p className="break-words text-ink">{group.name}</p>
-        <p className="text-sm text-muted">
+      <div className={cx('min-w-0 @max-[27rem]:col-span-2', group.name.length > LONG_NAME ? '@min-[34rem]:min-w-48' : '@min-[34rem]:min-w-36')}>
+        <p className="text-ink [overflow-wrap:anywhere]">{group.name}</p>
+        <p className="text-sm text-muted @min-[34rem]:whitespace-nowrap">
           {group.items.length > 1
             ? <>{count(group.items.length, 'transaction')}, <Amount value={group.total} debitCredit={first.debit_credit === 'credit' ? 'credit' : undefined} /></>
             : <><Amount value={group.total} debitCredit={first.debit_credit === 'credit' ? 'credit' : undefined} />, {dayjs(first.txn_date).format('D MMM')}</>}
         </p>
-        {group.printed && <p className="break-words text-sm text-muted">{group.printed} on your statement</p>}
+        {group.printed && <p className="text-sm text-muted [overflow-wrap:anywhere]">{group.printed} on your statement</p>}
         {/* The reason is read whole, on its own line. */}
         {group.reason && <p className="text-sm text-muted">{group.reason}</p>}
       </div>
@@ -51,17 +56,50 @@ function Row({ group, busy, disabled, onAgree, onOpen }) {
           : <span className="flex-1 text-muted @min-[34rem]:text-right">No category</span>}
       </p>
       <div className="flex shrink-0 items-center gap-1">
-        {group.canAgree && <Button onClick={() => onAgree(group)} loading={busy} disabled={disabled}>Yes</Button>}
-        <Button variant="ghost" onClick={() => onOpen(group)} disabled={disabled}>{group.category ? 'Change' : 'Choose'}</Button>
+        {group.canAgree && <Button onClick={onAgree} loading={busy} disabled={disabled}>Yes</Button>}
+        <Button
+          variant="ghost"
+          onClick={event => { if (!locked) onChoose(group, event.currentTarget) }}
+          // Not `disabled`, which would drop the keyboard from it.
+          aria-disabled={locked || undefined}
+          aria-haspopup="dialog"
+          aria-expanded={choosing}
+        >
+          {group.category ? 'Change' : 'Choose'}
+        </Button>
       </div>
     </li>
   )
 }
 
 // What is waiting, by payee. The fairly sure ones come first, every one of them, as one button
-// confirms them together; the rest are read one by one, a few at first.
-export default function BatchList({ groups, saving, reveal, onConfirm, onOpen }) {
+// confirms them together; the rest are read one by one, a few at first. Change and Choose open
+// a small box at the row, where one pick answers for the payee (`onAnswer`); from it `onOpen`
+// leads to the full card. `onAnswer` returns a promise, refused with the reason. `onGone` hears
+// of a row that left, or became another question, while its box was open. `locked`: something is
+// being saved or undone.
+export default function BatchList({ groups, saving, locked, reveal, onConfirm, onAnswer, onOpen, onGone }) {
   const [all, setAll] = useState(false)
+  // The row whose box is open, and the button that opened it.
+  const [choosing, setChoosing] = useState(null)
+  const anchor = useRef(null)
+  const asked = groups.find(g => g.key === choosing)
+  function toggle(group, button) {
+    anchor.current = button
+    setChoosing(choosing === group.key ? null : group.key)
+  }
+  // The open box's row as last drawn: who it is for, and its place on the list.
+  const last = useRef(null)
+  useEffect(() => {
+    if (choosing === null) return
+    if (asked) {
+      const rows = [...document.querySelectorAll('[data-check-row]')]
+      last.current = { group: asked, at: rows.findIndex(row => row.dataset.checkRow === choosing) }
+      return
+    }
+    setChoosing(null)
+    onGone(last.current.group, last.current.at)
+  }, [choosing, asked, onGone])
   const sure = groups.filter(g => g.sure)
   const rest = groups.filter(g => !g.sure)
   const sureCount = sure.reduce((t, g) => t + g.items.length, 0)
@@ -77,7 +115,9 @@ export default function BatchList({ groups, saving, reveal, onConfirm, onOpen })
           busy={saving === g.key}
           disabled={saving !== null && saving !== g.key}
           onAgree={() => onConfirm(g.items, g.key)}
-          onOpen={onOpen}
+          locked={locked}
+          choosing={choosing === g.key}
+          onChoose={toggle}
         />
       ))}
     </ul>
@@ -86,9 +126,7 @@ export default function BatchList({ groups, saving, reveal, onConfirm, onOpen })
     <Card as="section" aria-label="Waiting, by payee">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="text-ink">
-            {sureCount > 0 ? `We are fairly sure about ${sureCount}` : `${count(groups.length, 'payee')} to look at`}
-          </h2>
+          <h2 className="text-ink">{sureCount > 0 ? 'We are fairly sure about these' : 'These need a look'}</h2>
           <p className="text-sm text-muted">
             {sureCount > 0 ? 'Confirm them together, or one payee at a time.' : 'One answer covers all of that payee’s transactions.'}
           </p>
@@ -115,6 +153,23 @@ export default function BatchList({ groups, saving, reveal, onConfirm, onOpen })
         <Button variant="ghost" className="-ml-4 mt-1" onClick={() => setAll(true)}>
           Show {rest.length - shownRest.length} more
         </Button>
+      )}
+      {asked && (
+        <CategoryBox
+          key={asked.key}
+          anchor={anchor.current}
+          beside={anchor.current.closest('li')}
+          title={asked.items.length > 1 ? `Category for all ${asked.items.length} from ${asked.name}` : `Category for ${asked.name}`}
+          suggestions={asked.others}
+          value={{ category: asked.category, subcategory: asked.items[0].subcategory }}
+          onPick={label => onAnswer(asked, label)}
+          onClose={() => setChoosing(null)}
+          onAdd={words => onOpen(asked, words)}
+        >
+          <Button variant="ghost" size="sm" className="-ml-3" onClick={() => onOpen(asked)}>
+            {asked.pair ? 'Pair with another transaction' : 'More options'}
+          </Button>
+        </CategoryBox>
       )}
     </Card>
   )

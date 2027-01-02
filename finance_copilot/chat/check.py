@@ -1,4 +1,5 @@
-"""Which model is connected, whether it has passed the check, and running the check.
+"""Which model is connected, whether it can answer, what is known of its answers, and the
+check that tells. Any connected model answers: the check decides only the warning.
 
 Nothing here reads the ledger but the check's own row and the chat's settings: the
 questions are asked of the invented ledger (fixture.py).
@@ -91,9 +92,11 @@ def agreed(conn: sqlite3.Connection) -> list[str]:
 
 
 def change_settings(
-    conn: sqlite3.Connection, *, hide: bool | None = None, keep: bool | None = None, agree: bool = False,
-    only_answers: bool | None = None,
+    conn: sqlite3.Connection, *, hide: bool | None = None, keep: bool | None = None,
+    agree: tuple[str, str] | None = None, only_answers: bool | None = None,
 ) -> None:
+    """`agree` is the host and the model that were on the screen. Another window may have
+    connected a different one since, and nobody has agreed to that."""
     now = status(conn)
     with ledger_write(), write_transaction(conn):
         if hide is not None:
@@ -102,7 +105,7 @@ def change_settings(
             _set(conn, store.SAVE_KEY, "true" if keep else "false")
         if only_answers is not None:
             _set(conn, store.ONLY_ANSWERS_KEY, "true" if only_answers else "false")
-        if agree and now["hosted"] and now["host"] not in agreed(conn):
+        if now["hosted"] and agree == (now["host"], now["model"]) and now["host"] not in agreed(conn):
             _set(conn, _CONSENT_KEY, json.dumps([*agreed(conn), now["host"]]))
 
 
@@ -114,17 +117,59 @@ def host_of(provider: ChatProvider) -> str:
     return Connected(provider.provider, address, provider.model, True).host
 
 
-def out_of_date(conn: sqlite3.Connection) -> str:
-    """Forget the check of the connected model, which no longer runs where it did when it
-    was checked. Says why, for the person."""
-    model = connected()
-    why = "This model now runs elsewhere. Check it again."
-    if model:
+class Unreachable(Exception):
+    """The model's server did not say where the model runs, so it is sent nothing."""
+
+
+def sends_away(conn: sqlite3.Connection, provider: ChatProvider) -> bool:
+    """Whether what `provider` is sent leaves this computer. Asked of the provider itself: a
+    local Ollama can run a model elsewhere under any name. What it says is kept for the
+    status, until the app is closed."""
+    model, away = connected(), provider.hosted
+    if getattr(provider, "untold", False):
+        raise Unreachable
+    if model is None or model.away:
+        return away
+    # A result from when it ran somewhere else is not about the model that answers now.
+    same = "provider = ? AND address = ? AND model = ? AND hosted != ?"
+    values = (model.provider, model.address, model.model, int(away))
+    if conn.execute(f"SELECT 1 FROM chat_checks WHERE {same}", values).fetchone():
         with ledger_write(), write_transaction(conn):
-            conn.execute("DELETE FROM chat_checks WHERE provider = ? AND address = ? AND model = ?",
-                         (model.provider, model.address, model.model))
-        _failed[model] = why
-    return why
+            conn.execute(f"DELETE FROM chat_checks WHERE {same}", values)
+        now = "is now cloud hosted" if away else "now runs on this computer"
+        _failed[model] = f"This model {now}, so its earlier check no longer counts."
+    if away:
+        _elsewhere.add(model)
+    else:
+        _elsewhere.discard(model)
+    return away
+
+
+def look_again(conn: sqlite3.Connection) -> None:
+    """Ask the connected model's server once more where the model runs."""
+    provider = current_provider() if connected() else None
+    if provider:
+        try:
+            sends_away(conn, provider)
+        except Unreachable:
+            pass  # nothing new is known
+
+
+def settings_changed(before: Connected | None) -> None:
+    """The model's settings were saved, or its file removed; `before` is what was connected
+    until then. Answers under way stop if they come from a model no longer connected."""
+    _elsewhere.clear()  # a model is asked about again when it is next used
+    if connected() != before:
+        turn.stop(reason="model_changed")
+
+
+def ledger_replaced() -> None:
+    """Everything was deleted, or a copy restored: a check under way was of the model of the
+    ledger that is gone, and its result must not land in this one. Answers under way are
+    stopped by store.ledger_replaced."""
+    stop()
+    _failed.clear()
+    _elsewhere.clear()
 
 
 # --- status ------------------------------------------------------------------------------
@@ -142,6 +187,16 @@ _lock = threading.Lock()
 _job: _Job | None = None
 # Why the last check of a model gave no result. Forgotten on the next start of the app.
 _failed: dict[Connected, str] = {}
+# Models a local Ollama said it runs elsewhere, under names that do not say so.
+_elsewhere: set[Connected] = set()
+
+# Models we have checked ourselves, at the provider's own address.
+_KNOWN_AT_OPENAI = ("gpt-6-luna",)
+
+NO_MODEL = "No AI model is connected, so Solon can't answer yet."
+DOWNLOADING = "Your AI model is still downloading. Solon can answer once it is done."
+NOT_CHECKED = "We haven't checked this model. Its answers may be wrong."
+DID_NOT_PASS = "This model did not pass our check. Its answers may be wrong."
 
 
 def _last(conn: sqlite3.Connection, model: Connected) -> sqlite3.Row | None:
@@ -150,15 +205,15 @@ def _last(conn: sqlite3.Connection, model: Connected) -> sqlite3.Row | None:
         (model.provider, model.address, model.model, SUITE_VERSION)).fetchone()
 
 
-_OUTDATED = "The check has changed with this update. Check this model again to use Solon."
+def _downloading(conn: sqlite3.Connection) -> bool:
+    """Whether the built-in model was chosen and is on its way."""
+    return settings.llm_provider == "local" and local_llm.extra_installed() and conn.execute(
+        "SELECT 1 FROM annotation_jobs WHERE kind = 'model_download' AND status IN ('queued', 'running')",
+    ).fetchone() is not None
 
 
-def _last_before(conn: sqlite3.Connection, model: Connected) -> sqlite3.Row | None:
-    """The latest result for `model` from an older version of the check."""
-    return conn.execute(
-        "SELECT * FROM chat_checks WHERE provider = ? AND address = ? AND model = ? AND suite_version < ? "
-        "ORDER BY suite_version DESC LIMIT 1",
-        (model.provider, model.address, model.model, SUITE_VERSION)).fetchone()
+def _known(model: Connected) -> bool:
+    return model.provider == "openai" and model.model in _KNOWN_AT_OPENAI and common.is_openai(model.address)
 
 
 def _passed(row: sqlite3.Row) -> bool:
@@ -166,27 +221,30 @@ def _passed(row: sqlite3.Row) -> bool:
 
 
 def status(conn: sqlite3.Connection) -> dict:
-    """Where Solon stands. Never calls a model or the network."""
+    """Where Solon stands. Never calls a model or the network. `state` is how the check
+    stands, `can_answer` whether a question is taken, `reason` why not or what came of the
+    last check, and `warning` what to say beside the answers."""
     model, job = connected(), _job
     row = _last(conn, model) if model else None
-    hosted = bool(model and (model.away or (row and row["hosted"])))
+    hosted = bool(model and (model.away or model in _elsewhere or (row and row["hosted"])))
     host = None
     if hosted:
         host = model.host if model.away or model.provider != "ollama" else "ollama.com"
-    reason = _failed.get(model) if model else None
-    before = _last_before(conn, model) if model else None
-    # It passed once: true until it passes the check as it now is, however a new one is getting on.
-    outdated = bool(before and _passed(before) and not (row and _passed(row)))
+    can_answer, warning, reason = True, None, _failed.get(model) if model else None
     if model is None:
-        state, reason = "no_model", "Add a model in Settings to use Solon."
-    elif job:
-        state, reason = "checking", "The model is being checked."
-    elif row is None:
-        state, reason = "not_checked", reason or (_OUTDATED if before else "This model has not been checked yet.")
-    elif not _passed(row):
-        state, reason = "not_passed", reason or "This model did not pass the check."
-    else:
+        state, can_answer, reason = ("downloading", False, DOWNLOADING) if _downloading(conn) else ("no_model", False, NO_MODEL)
+    elif row is not None and not _passed(row):  # what was seen here counts over what we know
+        state, warning = "not_passed", DID_NOT_PASS
+    elif row is not None or _known(model):
         state = "ready"
+    else:
+        state, warning = "not_checked", NOT_CHECKED
+    if model and model.provider == "local" and turn.checking_locally():
+        state, can_answer, reason = "checking", False, turn.BEING_CHECKED
+    elif job and job.model == model:
+        state = "checking"
+    else:
+        job = None  # a check of a model that is no longer connected
     found = None
     if row is not None:
         found = {
@@ -194,7 +252,7 @@ def status(conn: sqlite3.Connection) -> dict:
             "passed": _passed(row), "checked_at": row["checked_at"], "missed": json.loads(row["details"]),
         }
     return {
-        "state": state, "reason": reason, "outdated": outdated,
+        "state": state, "can_answer": can_answer, "reason": reason, "warning": warning,
         "model": model.model if model else None, "hosted": hosted, "host": host,
         "hide_amounts": hosted and hide_amounts(conn), "save": save(conn),
         "only_answers": store.only_answers(conn),
@@ -218,12 +276,15 @@ def start() -> None:
     if provider is None:
         raise CannotCheck("Add a model in Settings first.")
     with _lock:
-        if _job:
+        if _job and _job.model == model:
             raise CannotCheck("A check is already running.")
         if model.provider == "local" and turn.answering_locally():
             raise CannotCheck("The built-in model is answering a question. Check it when it finishes.")
-        _job = job = _Job(model, Cancel())
+        before, _job = _job, _Job(model, Cancel())
+        job = _job
         _failed.pop(model, None)
+    if before:  # of a model no longer connected
+        before.cancel.set()
     threading.Thread(target=_run, args=(job, provider), name="fc-chat-check", daemon=True).start()
 
 
@@ -243,12 +304,16 @@ def _run(job: _Job, provider: ChatProvider) -> None:
     failure = None
     try:
         hosted = provider.hosted
+        if getattr(provider, "untold", False):
+            failure = turn.STOPPED["unreachable"]
+            return
 
         def progress(done: int, total: int, run) -> None:
             job.done, job.total = done, total
 
         result = run_suite(
-            provider, progress, workers=HOSTED_AT_ONCE if hosted else 1, hide_amounts=hosted, stop=job.cancel)
+            provider, progress, workers=HOSTED_AT_ONCE if hosted else 1, hide_amounts=hosted, stop=job.cancel,
+            shared=lambda since: turn.asked_since(provider, since))
         if not job.cancel.event.is_set():
             if result.errors:
                 errors = [r.error for r in result.runs if r.error]

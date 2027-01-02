@@ -8,6 +8,7 @@ describe('the menu', () => {
     expect(MENU.map(i => [i.label, i.to])).toEqual([
       ['This month', '/month'],
       ['Transactions', '/transactions'],
+      ['Ask Solon', '/ask'],
       ['Statements', '/statements'],
       ['Money Map', '/money-map'],
       ['People', '/people'],
@@ -16,8 +17,8 @@ describe('the menu', () => {
   })
 
   it('has four places in the bottom bar, and More holds the rest', () => {
-    expect(labels(BAR)).toEqual(['This month', 'Transactions', 'Money Map', 'More'])
-    expect(labels(MORE)).toEqual(['Statements', 'People', 'Settings'])
+    expect(labels(BAR)).toEqual(['This month', 'Transactions', 'Ask Solon', 'More'])
+    expect(labels(MORE)).toEqual(['Statements', 'Money Map', 'People', 'Settings'])
   })
 
   it('holds This month current on Check, which is not in the menu', () => {
@@ -33,7 +34,7 @@ describe('the menu', () => {
     const more = BAR.at(-1)
     // A sheet, not a screen: it has no address of its own.
     expect(more.to).toBeUndefined()
-    for (const path of ['/statements', '/people/groups', '/settings/rules']) expect(currentIn(more, path)).toBe('true')
-    expect(currentIn(more, '/money-map')).toBeUndefined()
+    for (const path of ['/statements', '/money-map', '/people/groups', '/settings/rules']) expect(currentIn(more, path)).toBe('true')
+    expect(currentIn(more, '/ask')).toBeUndefined()
   })
 })

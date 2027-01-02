@@ -8,7 +8,9 @@ import threading
 import time
 from pathlib import Path
 
+import agent_helpers
 import pytest
+from chat_helpers import agree, ndjson
 from test_chat_routes import (  # noqa: F401
     MARCH,
     SLOW,
@@ -142,17 +144,172 @@ def test_the_providers_error_text_is_not_logged(model, client, caplog):
     assert "Meera" not in caplog.text and "400" in caplog.text
 
 
-def test_a_local_name_that_now_runs_elsewhere_is_checked_again(model, client, monkeypatch):
+ELSEWHERE = {"body": {"capabilities": ["tools"], "remote_host": "https://ollama.com"}}
+
+
+@pytest.mark.parametrize("checked", [False, True])
+def test_a_local_name_that_runs_elsewhere_is_agreed_to_before_it_is_asked(model, client, monkeypatch, checked):
+    """Nothing says so until Ollama is asked, and no check has to have run."""
+    for key, value in (("llm_provider", "ollama"), ("ollama_url", model.url), ("ollama_model", "mine")):
+        monkeypatch.setattr(settings, key, value)
+    if checked:
+        passed()  # as it was while it ran here
+    before = client.get("/api/chat/status").json()
+    assert (before["hosted"], before["consent_needed"]) == (False, False)
+    conversation = new(client)
+    model.responses += [ELSEWHERE] * 2
+    for _ in range(2):
+        refused = post(client, conversation, {"text": "SECRET"})
+        assert (refused.status_code, refused.json()["detail"]) == (
+            409, "Agree to send your questions to ollama.com first.")
+    status = client.get("/api/chat/status").json()
+    assert (status["hosted"], status["host"], status["consent_needed"], status["hide_amounts"]) == (
+        True, "ollama.com", True, True)
+    # A result from when it ran here is not about what answers now.
+    assert (status["state"], status["check"]) == ("not_checked", None)
+    assert status["reason"] == (
+        "This model is now cloud hosted, so its earlier check no longer counts." if checked else None)
+    assert {path for path, _, _ in model.requests} == {"/api/show"}
+    assert "SECRET" not in json.dumps([r[1] for r in model.requests])
+
+    agree(client)
+    model.responses += [ELSEWHERE, {"lines": ndjson({"message": {"content": "Hi."}, "done": True})}]
+    assert post(client, conversation, {"text": "Agreed to"}).status_code == 200
+    assert "Agreed to" in json.dumps(model.requests[-1][1])
+
+    # Checked there, then moved back under the same name: that result does not count here.
+    passed(hosted_model=True)
+    model.responses += [{"body": {"capabilities": ["tools"]}}, {"lines": ndjson({"message": {"content": "Hi."}, "done": True})}]
+    assert post(client, conversation, {"text": "And now?"}).status_code == 200
+    status = client.get("/api/chat/status").json()
+    assert (status["hosted"], status["check"]) == (False, None)
+    assert status["reason"] == "This model now runs on this computer, so its earlier check no longer counts."
+
+
+def test_an_ollama_that_does_not_answer_is_not_taken_to_run_elsewhere(model, client, monkeypatch):
     for key, value in (("llm_provider", "ollama"), ("ollama_url", model.url), ("ollama_model", "mine")):
         monkeypatch.setattr(settings, key, value)
     passed()
-    conversation = new(client)
-    model.responses.append({"body": {"capabilities": ["tools"], "remote_host": "https://ollama.com"}})
-    refused = post(client, conversation, {"text": "SECRET"})
-    assert (refused.status_code, refused.json()["detail"]) == (409, "This model now runs elsewhere. Check it again.")
-    status = client.get("/api/chat/status").json()
-    assert status["state"] == "not_checked" and status["reason"] == "This model now runs elsewhere. Check it again."
+    before = client.get("/api/chat/status").json()
+    refused = post(client, new(client), {"text": "SECRET"})  # the server has no answer for it
+    assert (refused.status_code, refused.json()["detail"]) == (409, "The model could not be reached.")
+    assert client.get("/api/chat/status").json() == before and before["check"]["right"] == 24
     assert "SECRET" not in json.dumps([r[1] for r in model.requests])
+
+
+def _with_ollama(model, monkeypatch):
+    for key, value in (("llm_provider", "ollama"), ("ollama_url", model.url), ("ollama_model", "mine")):
+        monkeypatch.setattr(settings, key, value)
+
+
+HERE = {"body": {"capabilities": ["tools"]}}
+
+
+@pytest.mark.parametrize("how", ["saved", "looked"])
+def test_a_model_that_moved_back_here_is_not_called_cloud_hosted_until_a_restart(model, client, monkeypatch, how):
+    _with_ollama(model, monkeypatch)
+    model.responses.append(ELSEWHERE)
+    assert post(client, new(client), {"text": "SECRET"}).status_code == 409
+    assert client.get("/api/chat/status").json()["hosted"]
+    if how == "saved":
+        assert client.put("/api/config/llm", json={"ollama_model": "mine"}).status_code == 200
+        status = client.get("/api/chat/status").json()
+    else:
+        asked = len(model.requests)
+        assert client.get("/api/chat/status").json()["hosted"] and len(model.requests) == asked
+        # An Ollama that does not say changes nothing.
+        assert client.get("/api/chat/status?look=true").json()["hosted"]
+        model.responses.append(HERE)
+        status = client.get("/api/chat/status?look=true").json()
+    assert (status["hosted"], status["consent_needed"]) == (False, False)
+
+
+def test_an_ollama_slow_to_say_where_it_runs_ends_the_check_and_keeps_the_result(model, client, monkeypatch):
+    _with_ollama(model, monkeypatch)
+    passed()
+    monkeypatch.setattr(check, "run_suite", lambda *a, **k: pytest.fail("asked a model nobody can place"))
+    status = _checked(client)  # the server has no answer to /api/show
+    assert (status["reason"], status["hosted"]) == ("The model could not be reached.", False)
+    assert (status["state"], status["check"]["right"]) == ("ready", 24)
+
+
+CHANGES = {
+    "no model": {"llm_provider": "none"},
+    "another address": {"llm_base_url": "http://127.0.0.1:9/v1"},
+    "another model there": {"llm_model": "m-here"},
+}
+
+
+@pytest.mark.parametrize("how", [*CHANGES, "asked for"])
+def test_changing_the_model_stops_the_answer_under_way(hosted, client, how):
+    conversation = new(client)
+    hosted.responses.append(SLOW)
+    told: list = []
+    thread = threading.Thread(target=lambda: told.extend(ask(client, conversation)))
+    thread.start()
+    _until(lambda: turn._running and hosted.requests)
+    if how == "asked for":  # by an assistant, and approved
+        conn = get_connection()
+        try:
+            agent_helpers.approve(conn, agent_helpers.ask(conn, "set_model", {"llm_provider": "none"}))
+        finally:
+            conn.close()
+    else:
+        assert client.put("/api/config/llm", json=CHANGES[how]).status_code == 200
+    thread.join(5)
+    assert not thread.is_alive() and hosted.broken.wait(5), "the model call was not closed"
+    assert told[-1][0] == "done"
+    assert told[-1][1]["message"]["stopped"] == "The model was changed, so this answer was stopped."
+
+
+@pytest.mark.parametrize("what", ["text", "retry"])
+def test_a_model_changed_while_its_server_is_asked_about_it_gets_no_question(model, client, monkeypatch, what):
+    """Ollama is asked where the model runs, which takes a while, and no turn is there to stop yet."""
+    _with_ollama(model, monkeypatch)
+    conversation = new(client)
+    hello = {"lines": ndjson({"message": {"content": "Hi."}, "done": True})}
+    if what == "retry":
+        model.responses += [HERE, hello]
+        assert post(client, conversation, {"text": "first"}).status_code == 200
+    before = saved("SELECT id, text FROM chat_messages")
+    asked = len(model.requests)
+    model.responses += [{"delay": 1, **HERE}, hello]
+    answers: list = []
+    body = {"text": "SECRET"} if what == "text" else {"retry": True}
+    thread = threading.Thread(target=lambda: answers.append(post(client, conversation, body)))
+    thread.start()
+    _until(lambda: len(model.requests) > asked)
+    assert client.put("/api/config/llm", json={"ollama_model": "another"}).status_code == 200
+    thread.join(10)
+    assert (answers[0].status_code, answers[0].json()["detail"]) == (
+        409, "The model was just changed, so this was not sent. Send it again.")
+    assert saved("SELECT id, text FROM chat_messages") == before and not turn._running
+    assert [path for path, _, _ in model.requests[asked:]] == ["/api/show"]
+
+
+def test_saving_the_same_model_again_stops_nothing(model, client):
+    conversation = new(client)
+    model.responses.append({"lines": SLOW["lines"][:20] + answer("")["lines"], "gap": 0.05})
+    told: list = []
+    thread = threading.Thread(target=lambda: told.extend(ask(client, conversation)))
+    thread.start()
+    _until(lambda: turn._running and model.requests)
+    assert client.put("/api/config/llm", json={"llm_base_url": settings.llm_base_url}).status_code == 200
+    thread.join(10)
+    assert told[-1][0] == "done" and told[-1][1]["message"]["stopped"] is None
+
+
+def test_a_check_of_a_model_no_longer_connected_is_not_this_ones(model, client, monkeypatch):
+    other = check.Connected("openai", "https://api.example.com/v1", "other", True)
+    job = check._Job(other, check.Cancel())
+    monkeypatch.setattr(check, "_job", job)
+    status = client.get("/api/chat/status").json()
+    assert (status["state"], status["progress"]) == ("not_checked", None)
+    # Checking this one leaves that one.
+    monkeypatch.setattr(check, "current_provider", lambda: Slow("openai", False))
+    assert client.post("/api/chat/check").status_code == 202
+    assert job.cancel.event.is_set()
+    _until(lambda: client.get("/api/chat/status").json()["state"] != "checking", 30)
 
 
 def test_consent_is_compared_with_the_host_the_question_goes_to(hosted, client, monkeypatch):
@@ -248,6 +405,37 @@ def test_a_model_here_that_is_too_slow_fails_and_is_told_so(model, client, monke
     assert status["state"] == "not_passed" and "too slow" in status["check"]["missed"][0]["why"]
 
 
+def test_a_question_during_the_check_of_the_same_model_is_not_held_against_it(model, client, monkeypatch):
+    """One server, two things asked of it: how long the check waited says nothing."""
+    passed()
+    slow = Slow("openai", False)
+    slow._url = settings.llm_base_url
+    monkeypatch.setattr(check, "current_provider", lambda: slow)
+    answering = turn.Turn("a", "q", slow, False)
+    turn._claim(answering)
+    try:
+        status = _checked(client)
+    finally:
+        turn._release(answering)
+    assert status["state"] == "ready" and status["check"]["right"] == 24
+    assert status["reason"] == "The check could not finish: a question was being answered at the same time"
+
+
+def test_what_was_asked_of_a_server_since():
+    class At:
+        provider, _url = "ollama", "http://127.0.0.1:1"
+
+    class Other(At):
+        _url = "http://127.0.0.1:2"
+
+    began = time.monotonic()
+    one = turn.Turn("a", "q", At(), False)
+    turn._claim(one)
+    assert turn.asked_since(At(), began) and not turn.asked_since(Other(), began)
+    turn._release(one)
+    assert turn.asked_since(At(), began) and not turn.asked_since(At(), time.monotonic() + 1)
+
+
 def test_the_built_in_model_is_not_checked_while_it_answers_nor_the_reverse(model, client, monkeypatch):
     class Local:
         provider = "local"
@@ -262,7 +450,13 @@ def test_the_built_in_model_is_not_checked_while_it_answers_nor_the_reverse(mode
         assert refused.status_code == 409 and "answering" in refused.json()["detail"]
     finally:
         turn._release(answering)
+    conversation = new(client)
     monkeypatch.setattr(check, "_job", check._Job(here, check.Cancel()))
+    busy = "The built-in model is being checked. Try again when it finishes."
+    status = client.get("/api/chat/status").json()
+    assert (status["state"], status["can_answer"], status["reason"]) == ("checking", False, busy)
+    refused = post(client, conversation, {"text": "hi"})
+    assert (refused.status_code, refused.json()["detail"]) == (409, busy)
     with pytest.raises(turn.Busy, match="checked"):
         turn._claim(turn.Turn("b", "q", Local(), False))
 

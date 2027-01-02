@@ -4,7 +4,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { test, expect } from '../fixtures.js'
-import { chooseStatements, figureNear, goTo, landedOnMonth, open, skipToPayment, withFilters, openDetails } from '../lib/ui.js'
+import { chooseStatements, figureNear, goTo, landedOnMonth, open, openDetails, skipToPayment, waitForRows, withFilters } from '../lib/ui.js'
 import {
   FIXTURE_PDF, FIXTURE_PDF_NOV, FIXTURE_PDF_OTHER_BANK, FIXTURE_PDF_OVERLAP, FIXTURE_PDF_TRANSFER_IN, FIXTURE_PDF_TRANSFER_OUT,
   lockedPdf,
@@ -347,6 +347,74 @@ test.describe('J3 add a statement', () => {
     const statements = await app.api.get('/statements')
     const month = (id) => statements.find((s) => s.id === id).statement_month
     expect(jobs.map((j) => month(j.statement_id))).toEqual(['2026-10', '2026-11'])
+  })
+
+  test('while it categorises, every page says how far it is, and it says once when it is done', async ({ page, app }) => {
+    app.stub.hold()
+    await chooseStatements(page, FIXTURE_PDF)
+    const line = page.getByRole('region', { name: 'Categorising' })
+    await expect(line).toContainText(/Categorising \d of 8/)
+    await expect(line).toContainText('You can look around while this runs.')
+
+    // Away from the adding screen: what is not final says so, and asks for nothing yet.
+    await page.getByRole('button', { name: 'Go to the month now' }).click()
+    await landedOnMonth(page)
+    await expect(line).toContainText('These figures are not final yet.')
+    await expect(page.getByRole('link', { name: /^(Check|Categorise) (it|them)$/ })).toHaveCount(0)
+    // One place says it: the card is for the pages that have no line.
+    const card = page.getByRole('link', { name: /Categorising your transactions/ })
+    await expect(card).toHaveCount(0)
+    await open(page, '/check')
+    await expect(line).toContainText('This list is not final yet.')
+    await open(page, '/transactions')
+    await expect(card).toContainText(/\d of 8/)
+    await expect(line).toHaveCount(0)
+
+    // A reload in the middle finds it again.
+    await page.reload()
+    await expect(card).toContainText(/\d of 8/)
+
+    app.stub.release()
+    const done = page.locator('[data-toast]')
+    await expect(done).toContainText(/Categorising is done\. \d transactions? to check\./)
+    await expect(done).toHaveCount(1)
+    await expect(card).toHaveCount(0)
+    await done.getByRole('button', { name: /^Check (it|them)$/ }).click()
+    await expect(page).toHaveURL(/#\/check$/)
+    await expect(line).toHaveCount(0)
+  })
+
+  // There is no button to refresh the list: it follows the run, and what a person is in the
+  // middle of stays as it is.
+  test('the list of transactions follows categorising by itself, around what is open in it', async ({ page, app }) => {
+    app.stub.hold()
+    await chooseStatements(page, FIXTURE_PDF)
+    await expect(page.getByRole('region', { name: 'Categorising' })).toContainText(/Categorising \d of 8/)
+    await open(page, '/transactions?category=Uncategorized')
+    await waitForRows(page)
+    const rows = page.getByRole('row').filter({ has: page.locator('[data-txn-id]') })
+    const waiting = await rows.count()
+    expect(waiting).toBeGreaterThan(2)
+
+    const row = rows.filter({ hasText: /BMRCL/ }).first()
+    const id = await row.locator('[data-txn-id]').getAttribute('data-txn-id')
+    await row.focus()
+    await page.keyboard.press('Enter')
+    const panel = page.getByRole('dialog')
+    await panel.getByRole('button', { name: 'Rename' }).click()
+    await panel.getByRole('textbox', { name: 'Name' }).fill('Half a na')
+
+    app.stub.release()
+    await expect.poll(() => rows.count(), { message: 'rows with a category leave the list' }).toBeLessThan(waiting)
+    await expect(panel.getByRole('textbox', { name: 'Name' })).toHaveValue('Half a na')
+    await expect(panel.getByRole('textbox', { name: 'Name' })).toBeFocused()
+    // Its own row has its category by now, and waits under the panel for the focus.
+    const own = page.getByRole('row').filter({ has: page.locator(`[data-txn-id="${id}"]`) })
+    await expect(own).toContainText('Transport')
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
+    await expect(panel).toBeHidden()
+    await expect(own).toBeFocused()
   })
 
   // The keyboard alone: no click, no hover, no pointer of any kind. Tab moves along the page the way a

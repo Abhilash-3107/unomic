@@ -8,7 +8,7 @@ from test_month_state import guess, statement
 
 from finance_copilot.db.queries.insights import summarize_insights
 from finance_copilot.db.queries.months import close_month, month_state
-from finance_copilot.db.queries.transactions import list_transactions
+from finance_copilot.db.queries.transactions import get_transaction_row, list_transactions
 
 
 @pytest.fixture(autouse=True)
@@ -91,9 +91,12 @@ def test_listed_rows_say_which_are_guesses_and_a_closed_month_has_none(conn):
     unsure = guess(conn, "k10", "2026-10-03", 40)
     flags = {r["id"]: r["guess"] for r in list_transactions(conn, month="2026-10", include_annotation=True)}
     assert flags == {sure: False, unsure: True}
+    # Read on its own, a payment says the same: the list keeps its mark after an undo.
+    assert [get_transaction_row(conn, i)["guess"] for i in (sure, unsure)] == [False, True]
     close_month(conn, "2026-10")
     flags = {r["id"]: r["guess"] for r in list_transactions(conn, month="2026-10", include_annotation=True)}
     assert flags == {sure: False, unsure: False}
+    assert get_transaction_row(conn, unsure)["guess"] is False
     figures = summarize_insights(conn, "2026-10")
     assert figures["guesses"] == {"count": 0, "set_aside": 0, "money_out": 0.0}
     assert rows(figures)["Shopping"]["guess"] == 0.0 and rows(figures)["Shopping"]["net"] == 140.0
@@ -125,6 +128,28 @@ def test_the_guess_filter_counts_what_the_month_and_its_checklist_count(conn):
         assert summary["count"] == month_state(conn, "2026-10")["checklist"]["to_confirm"]["count"]
         assert client.get("/api/transactions/summary?month=2026-10&guess=false").json()["count"] == 4
         assert client.get("/api/transactions?guess=true&q=nothing").json() == []
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+def test_rows_are_read_by_their_ids_through_the_same_query(conn):
+    from fastapi.testclient import TestClient
+
+    from finance_copilot.api.deps import get_db
+    from finance_copilot.main import app
+
+    a = seed(conn, "k10", "2026-10-02", 100, "debit", category="Shopping")
+    b = guess(conn, "k10", "2026-10-03", 40)
+    seed(conn, "k10", "2026-10-04", 7, "debit")
+    app.dependency_overrides[get_db] = lambda: conn
+    try:
+        client = TestClient(app)
+        found = client.get(f"/api/transactions?ids={a},{b},gone&include=annotation").json()
+        assert [(r["id"], r["category"], r["guess"]) for r in found] == [(b, "Shopping", True), (a, "Shopping", False)]
+        # Every filter given has to hold, as with the others.
+        assert [r["id"] for r in client.get(f"/api/transactions?ids={a},{b}&guess=true").json()] == [b]
+        assert client.get("/api/transactions?ids=" + ",".join(str(n) for n in range(200))).status_code == 200
+        assert client.get("/api/transactions?ids=" + ",".join(str(n) for n in range(201))).status_code == 422
     finally:
         app.dependency_overrides.pop(get_db, None)
 

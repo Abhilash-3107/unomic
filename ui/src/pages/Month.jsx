@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { Lock } from 'lucide-react'
@@ -11,6 +11,7 @@ import ActionMenu from '../components/ActionMenu.jsx'
 import ConfirmDialog from '../components/ConfirmDialog.jsx'
 import Amount from '../components/Amount.jsx'
 import Note from '../components/Note.jsx'
+import CategorisingLine from '../components/CategorisingLine.jsx'
 import AddedNote from '../components/AddedNote.jsx'
 import { addReport, useAddQueue } from '../contexts/AddQueueContext.jsx'
 import { useAnnotationJob } from '../contexts/AnnotationJobContext.jsx'
@@ -25,6 +26,7 @@ import { count } from '../lib/plural.js'
 import { checkPath, closedDay, closeBlocker, learnedSentence, monthName, monthTitle, MONTH_PATTERN, uncategorisedParts } from '../lib/months.js'
 import { shownLeft, spendRows } from '../lib/spend.js'
 import { txnFilterPath } from '../lib/txnLink.js'
+import { useCategorising } from '../lib/useCategorising.js'
 import { useLoad } from '../lib/useLoad.js'
 import { useMediaQuery } from '../lib/useMediaQuery.js'
 import { useMonthData } from '../lib/useMonthData.js'
@@ -52,6 +54,39 @@ function focusTitle() {
   })
 }
 
+// Where the page stood when it was left, for the way back to it: that is to the same entry in
+// the browser's history. Every other way here starts at the top.
+let left = null
+function usePlaceOnReturn(ready) {
+  const { key } = useLocation()
+  const now = useRef(key)
+  now.current = key
+  const back = useRef(left?.key === key ? left.top : null)
+  useLayoutEffect(() => () => { left = { key: now.current, top: document.querySelector('main')?.scrollTop ?? 0 } }, [])
+  useLayoutEffect(() => {
+    const main = document.querySelector('main')
+    const top = back.current
+    if (!ready || top === null || !main) return undefined
+    back.current = null
+    main.scrollTop = top
+    if (main.scrollTop >= top - 1 || !window.ResizeObserver) return undefined
+    // What is under the figures is still to come, and the page too short to go all the way: it
+    // goes on as the page grows, until it is there or the person moves.
+    const moves = ['wheel', 'touchstart', 'pointerdown', 'keydown']
+    const growing = new ResizeObserver(() => {
+      main.scrollTop = top
+      if (main.scrollTop >= top - 1) stop()
+    })
+    function stop() {
+      growing.disconnect()
+      moves.forEach(kind => window.removeEventListener(kind, stop))
+    }
+    growing.observe(main.lastElementChild)
+    moves.forEach(kind => window.addEventListener(kind, stop, { passive: true }))
+    return stop
+  }, [ready])
+}
+
 const LINK = 'rounded-control text-ink underline underline-offset-4 hover:text-muted'
 
 export default function Month() {
@@ -69,16 +104,14 @@ export default function Month() {
   const { insights, state, shown, figures, reload } = useMonthData(requestMonth, ready)
   const data = insights.data
   const month = state.data?.month ?? shown
+  // The month's state is waited for too: its note is above the figures.
+  usePlaceOnReturn(Boolean(figures && (state.data || state.error)))
 
   // The month in the address is the month Transactions shows too.
   useEffect(() => { if (fromUrl && fromUrl !== periodMonth) setMonth(fromUrl) }, [fromUrl, periodMonth, setMonth])
 
   const summary = useLoad(
     useCallback(() => api.get(`/transactions/summary?month=${shown}`), [shown]),
-    { enabled: Boolean(shown) },
-  )
-  const latest = useLoad(
-    useCallback(() => api.get(`/transactions?month=${shown}&include=annotation&limit=3&sort=date&order=desc`), [shown]),
     { enabled: Boolean(shown) },
   )
 
@@ -105,7 +138,7 @@ export default function Month() {
   useOnUndone(({ ids }) => setSaid(s => (s?.tokens.some(t => ids.includes(t)) ? null : s)))
 
   // Files still being added, and categorising at work: the figures are read again as they
-  // move.
+  // move, categorising a tenth at a time.
   const queue = useAddQueue()
   const job = useAnnotationJob()?.job ?? null
   const sent = location.state?.added
@@ -115,7 +148,9 @@ export default function Month() {
     months: [...new Set([...(sent.months ?? []), ...live.months])].sort(),
     failed: [...new Set([...(sent.failed ?? []), ...live.failed])],
   } : sent
-  const moved = `${live ? `${live.transactions}:${live.pending}` : ''}|${job?.id ?? ''}`
+  const categorising = useCategorising()
+  const tenths = categorising?.total ? Math.floor((categorising.done / categorising.total) * 10) : ''
+  const moved = `${live ? `${live.transactions}:${live.pending}` : ''}|${job?.id ?? ''}|${tenths}`
   const seenMove = useRef(moved)
   const reloadRef = useRef(null)
   useEffect(() => {
@@ -131,7 +166,6 @@ export default function Month() {
   function reloadAll() {
     reload()
     summary.reload()
-    latest.reload()
     waiting.reload()
     monthStates.reload()
   }
@@ -198,10 +232,13 @@ export default function Month() {
   // what to do next.
   const lastMonth = data?.months?.at(-1)
   const following = lastMonth ? dayjs(`${lastMonth}-01`).add(1, 'month') : null
-  const due = month === lastMonth && following?.endOf('month').isBefore(dayjs(), 'day')
+  // What categorising can still change in this month. Until it is done the month asks for
+  // nothing else, and says that its figures are not final.
+  const unsettled = categorising !== null && !closed && (!checklist || uncategorised > 0)
+  const due = !unsettled && month === lastMonth && following?.endOf('month').isBefore(dayjs(), 'day')
     ? following.format('MMMM') : null
 
-  const blocker = !closed && checklist?.month_over.done ? closeBlocker(checklist, month) : null
+  const blocker = !closed && !unsettled && checklist?.month_over.done ? closeBlocker(checklist, month) : null
   const closedOn = state.data?.closed_at ? closedDay(state.data.closed_at) : null
   const learned = state.data?.summary?.learned
 
@@ -217,7 +254,7 @@ export default function Month() {
 
   // What is still open in this month, said in one note. Where the note says how many have
   // no category, the line under the title does not say it again.
-  const open = !closed && !checked && guesses + uncategorised > 0
+  const open = !closed && !checked && !unsettled && guesses + uncategorised > 0
   const setAside = figures?.guesses?.set_aside ?? 0
   const inAll = waiting.data ? (waiting.data.unsorted ?? 0) + (waiting.data.guesses ?? 0) : null
   const many = n => (n === 1 ? 'has' : 'have')
@@ -245,7 +282,7 @@ export default function Month() {
   const subtitle = summary.data && (
     <>
       {count(summary.data.count, 'transaction')}
-      {uncategorised === 0 ? (state.data ? ', all categorised' : '') : !open && (
+      {uncategorised === 0 ? (state.data ? ', all categorised' : '') : !open && !unsettled && (
         <>, <Link to={uncategorisedPath} className={LINK}>{noCategory}</Link></>
       )}
       {short && `, up to ${short}`}
@@ -278,6 +315,7 @@ export default function Month() {
         <InlineError what="your month" error={insights.error} onRetry={reload} />
       ) : (
         <div className="flex flex-col gap-3 nav:gap-4">
+          {unsettled && <CategorisingLine note="These figures are not final yet." />}
           {due && (
             <Note
               title={`${due} is over`}
@@ -326,15 +364,17 @@ export default function Month() {
               </div>
             </Card>
 
-            <Card as="section" aria-label="In and out" className="flex flex-col max-nav:py-3">
-              <dl className="grid gap-x-3 max-nav:grid-cols-2 max-nav:gap-y-1 nav:gap-y-2">
+            <Card as="section" aria-label="In and out" className="self-start max-nav:py-3">
+              {/* On a wide window the lines are as tall as the ones beside them, between the same
+                  rules, so the two cards read as a pair. */}
+              <dl className="grid gap-x-3 max-nav:grid-cols-2 max-nav:gap-y-1 nav:-mt-3.5">
                 {[
                   ['Came in', figures.verdict.money_in],
                   ['Spent', figures.verdict.money_out],
                   ['Saved', figures.verdict.invested],
                   ['Left', shownLeft(figures.verdict)],
                 ].map(([label, value]) => (
-                  <div key={label} className="flex flex-wrap justify-between gap-x-3 max-nav:flex-col max-nav:justify-start max-nav:text-sm">
+                  <div key={label} className="flex flex-wrap justify-between gap-x-3 max-nav:flex-col max-nav:justify-start max-nav:text-sm nav:min-h-13 nav:content-center nav:border-rule nav:py-3.5 nav:not-first:border-t">
                     <dt className="text-muted">{label}</dt>
                     <dd className="text-ink"><Amount value={value} decimals={0} /></dd>
                     {/* Under the figure it is about. */}
@@ -346,17 +386,11 @@ export default function Month() {
                   </div>
                 ))}
               </dl>
-              {/* The latest few, on a wide window: a phone has the whole list one press away. */}
+              {/* A phone has the whole list one press away in its menu. */}
               {!narrow && (
-                <>
-                  <h2 className="mb-2 mt-5 text-base font-medium text-ink">Latest</h2>
-                  {latest.error
-                    ? <InlineError what="the latest transactions" error={latest.error} onRetry={latest.reload} compact />
-                    : <Latest rows={latest.data ?? []} />}
-                  <div className="mt-auto pt-3">
-                    <Button as={Link} to={txnFilterPath({ month })}>See all transactions</Button>
-                  </div>
-                </>
+                <div className="pt-4">
+                  <Button as={Link} to={txnFilterPath({ month })}>See all transactions</Button>
+                </div>
               )}
             </Card>
           </div>
@@ -398,23 +432,5 @@ export default function Month() {
         onCancel={() => setConfirm(null)}
       />
     </Page>
-  )
-}
-
-function Latest({ rows }) {
-  return (
-    <ul>
-      {rows.map(row => (
-        <li key={row.id} className="flex items-center justify-between gap-3 border-t border-rule py-2">
-          <div className="min-w-0">
-            <p className="truncate text-ink" title={row.payee || row.raw_description}>{row.payee || row.raw_description}</p>
-            <p className={`truncate text-sm ${row.guess ? 'text-accent' : 'text-muted'}`}>
-              {row.category && row.category !== 'Uncategorized' ? `${row.category}${row.guess ? '?' : ''}` : 'No category'}
-            </p>
-          </div>
-          <Amount value={row.amount} debitCredit={row.debit_credit === 'credit' ? 'credit' : undefined} />
-        </li>
-      ))}
-    </ul>
   )
 }
