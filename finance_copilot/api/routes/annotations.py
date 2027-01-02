@@ -17,7 +17,7 @@ from finance_copilot.actions.write_labels import CHANGED_ELSEWHERE, Shown
 from finance_copilot.api.deps import get_db
 from finance_copilot.api.live_jobs import JobRunner, live_job_ids, tracks_live_job
 from finance_copilot.changes import apply_now
-from finance_copilot.config import settings
+from finance_copilot.config import settings, trying
 from finance_copilot.db.queries.accounts import with_account
 from finance_copilot.db.queries.annotations import (
     get_annotation,
@@ -32,6 +32,7 @@ from finance_copilot.db.queries.app_settings import (
     get_confidence_threshold,
     get_dev_mode,
     model_chosen,
+    model_now,
 )
 from finance_copilot.db.queries.common import parse_string_list
 from finance_copilot.db.queries.embeddings import find_similar
@@ -40,6 +41,7 @@ from finance_copilot.db.queries.jobs import CHOOSE_FIRST, in_flight_sql
 from finance_copilot.db.queries.months import MONTH_PATTERN, ids_touching_closed
 from finance_copilot.db.queries.payee import name_groups, payee_groups, payee_labels, with_payee
 from finance_copilot.db.queries.transactions import summarize_transactions
+from finance_copilot.model_config import for_job
 from finance_copilot.models.annotation import (
     Annotation,
     AnnotationCreate,
@@ -84,7 +86,8 @@ def auto_annotate_endpoint(
     the job flow (POST /auto-annotate/jobs), which adds the single-job guard,
     progress, and the stale-job reaper; this path has none of them."""
     _refuse_before_choice(conn)
-    return auto_annotate(conn, body.statement_id, body.transaction_ids)
+    with trying(for_job(model_now(conn))):  # as a job: a switch in the middle stops it
+        return auto_annotate(conn, body.statement_id, body.transaction_ids)
 
 
 # Background work has no user waiting on each write, so it waits longer for
@@ -255,6 +258,7 @@ def enqueue_annotation_job(
     *,
     transaction_ids: list[str] | None = None,
     queue: bool = False,
+    model: str | None = None,
 ) -> dict:
     """Record a sorting job and wake the job runner, which runs it in its turn.
 
@@ -264,7 +268,8 @@ def enqueue_annotation_job(
     duplicate LLM calls and could overwrite a manual label created mid-run.
     With queue=True (a statement that just landed) the new job is recorded
     anyway and waits in line, so the statement is sorted once the jobs ahead of
-    it finish.
+    it finish. `model` is for a statement put back with the model it had (a model_now);
+    everything else takes the one chosen now.
     """
     # Reap + guard + insert must be atomic against a concurrent request (a
     # double-click or a second tab). SQLite serializes writes but not a
@@ -288,6 +293,9 @@ def enqueue_annotation_job(
             "ORDER BY (status = 'running') DESC, created_at, id LIMIT 1"
         ).fetchone()
         if inflight is not None and not queue:
+            # Asked for by the person, so a statement still in line is for the model they have now.
+            conn.execute("UPDATE annotation_jobs SET model = ? WHERE statement_id = ? AND status = 'queued' "
+                         "AND kind = 'annotate'", (model_now(conn), statement_id))
             conn.commit()
             # Say it's a re-attach and to what: the in-flight job may be a
             # different kind (a re-embed) or another statement's run, and the
@@ -302,8 +310,9 @@ def enqueue_annotation_job(
 
         job_id = str(ulid.ULID())
         conn.execute(
-            "INSERT INTO annotation_jobs (id, statement_id, transaction_ids) VALUES (?, ?, ?)",
-            (job_id, statement_id, json.dumps(transaction_ids) if transaction_ids is not None else None),
+            "INSERT INTO annotation_jobs (id, statement_id, transaction_ids, model) VALUES (?, ?, ?, ?)",
+            (job_id, statement_id, json.dumps(transaction_ids) if transaction_ids is not None else None,
+             model or model_now(conn)),
         )
         conn.commit()
     except Exception:
@@ -346,7 +355,7 @@ def _run_next_queued_job() -> bool:
                 conn.commit()
                 return False
             row = conn.execute(
-                "SELECT id, statement_id, transaction_ids FROM annotation_jobs "
+                "SELECT id, statement_id, transaction_ids, model FROM annotation_jobs "
                 "WHERE status = 'queued' AND kind = 'annotate' ORDER BY created_at, id LIMIT 1"
             ).fetchone()
             if row is None:
@@ -361,13 +370,15 @@ def _run_next_queued_job() -> bool:
         except Exception:
             conn.rollback()
             raise
+        given = for_job(row["model"] or model_now(conn))
     finally:
         conn.close()
     if not claimed:
         return True  # another runner took it first: look again straight away
     transaction_ids = json.loads(row["transaction_ids"]) if row["transaction_ids"] else None
     # Looked up by name at call time so a test can stand in for the worker.
-    _run_annotation_job(row["id"], row["statement_id"], transaction_ids)
+    with trying(given):
+        _run_annotation_job(row["id"], row["statement_id"], transaction_ids)
     return True
 
 
@@ -383,6 +394,12 @@ def start_auto_annotate_job(
     """Start auto-annotation in the background; poll GET /annotations/jobs/{id} for progress."""
     _refuse_before_choice(conn)
     return enqueue_annotation_job(conn, body.statement_id, transaction_ids=body.transaction_ids)
+
+
+def _without_model(row: sqlite3.Row) -> dict:
+    """A job as it is shown. The model it was given is the runner's: its address can hold a
+    password."""
+    return {key: row[key] for key in row.keys() if key != "model"}
 
 
 @router.get("/jobs")
@@ -402,7 +419,7 @@ def list_active_annotation_jobs(active: int = 0, conn: sqlite3.Connection = Depe
     rows = conn.execute(f"SELECT * FROM annotation_jobs {where} ORDER BY {order}").fetchall()
     jobs = []
     for row in rows:
-        job = dict(row)
+        job = _without_model(row)
         if job.get("result"):
             job["result"] = json.loads(job["result"])
         # A statement in line has not been counted by its run yet: say what it holds, so the
@@ -425,7 +442,7 @@ def get_annotation_job(job_id: str, conn: sqlite3.Connection = Depends(get_db)):
     row = conn.execute("SELECT * FROM annotation_jobs WHERE id = ?", (job_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="This run is no longer there.")
-    job = dict(row)
+    job = _without_model(row)
     if job.get("result"):
         job["result"] = json.loads(job["result"])
     return job

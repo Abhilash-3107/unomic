@@ -19,6 +19,7 @@ from tenacity import (
 )
 
 from finance_copilot.config import settings
+from finance_copilot.model_config import job_model_gone, service_key
 from finance_copilot.models.transaction import TxnRow
 from finance_copilot.parsers.description import is_known_shape, parse_description
 from finance_copilot.pipeline.merchant_catalog import strip_payment_app
@@ -134,20 +135,27 @@ def _post_chat(
         # Checked after the wait is computed: don't sleep into a spent budget.
         return time.monotonic() + state.upcoming_sleep >= deadline
 
-    def _send() -> httpx.Response:
+    def _post() -> httpx.Response:
+        """The one way out, first try and resend alike: the person can have switched, or
+        taken the key away, since this request was made up."""
+        if gone := job_model_gone():
+            raise LLMUnavailableError(gone)
+        if key and service_key() != key:
+            raise LLMRequestRejected("the API key was changed while this was being sent")
         # Short connect (a stopped Ollama refuses at once), long read
         # (generation), and never past the call's deadline.
-        def timeout() -> httpx.Timeout:
-            read = max(0.1, min(settings.llm_timeout_s, deadline - time.monotonic()))
-            return httpx.Timeout(read, connect=min(_CONNECT_TIMEOUT_S, read))
+        read = max(0.1, min(settings.llm_timeout_s, deadline - time.monotonic()))
+        return httpx.post(url, json=payload, headers=headers,
+                          timeout=httpx.Timeout(read, connect=min(_CONNECT_TIMEOUT_S, read)))
 
-        response = httpx.post(url, json=payload, headers=headers, timeout=timeout())
+    def _send() -> httpx.Response:
+        response = _post()
         # A model that refuses one of our settings by name gets the request
         # again in the form it accepts. Each fix removes the refused setting,
         # so this resends at most once per known fix, and every resend waits
         # only for what is left of the call's deadline.
         while response.status_code == 400 and _learn_refused_setting(url, payload, response, log_prefix):
-            response = httpx.post(url, json=payload, headers=headers, timeout=timeout())
+            response = _post()
         response.raise_for_status()
         return response
 
@@ -223,7 +231,7 @@ def _is_claude() -> bool:
 
 def _service_headers() -> dict:
     """The headers that carry the key to the online service."""
-    key = settings.llm_api_key
+    key = service_key()
     if _is_claude():
         return {"anthropic-version": _CLAUDE_VERSION, **({"x-api-key": key} if key else {})}
     return {"Authorization": f"Bearer {key}"} if key else {}
@@ -341,7 +349,7 @@ def insecure_key_transport() -> bool:
     leaks it to the network. Localhost http is fine (loopback never hits the
     wire); https is fine anywhere; no key means nothing to leak.
     """
-    if settings.llm_provider != "openai" or not settings.llm_api_key:
+    if settings.llm_provider != "openai" or not service_key():
         return False
     parsed = urlparse(settings.llm_base_url)
     if parsed.scheme != "http":

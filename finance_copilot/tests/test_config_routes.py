@@ -295,3 +295,24 @@ class TestExportInternals:
         header = client.get("/api/transactions/export?format=csv").text.splitlines()[0].split(",")
         assert "source" in header and "confidence" in header
         assert client.get("/api/transactions/export?format=json").json()[0]["source"] == "llm"
+
+
+@pytest.mark.parametrize("field", ["llm_base_url", "ollama_url"])
+@pytest.mark.parametrize("method, path", [("PUT", "/api/config/llm"), ("POST", "/api/config/llm/test")])
+def test_an_address_with_a_password_is_refused(client_conn, field, method, path):
+    from finance_copilot.db.queries.app_settings import set_llm_config
+    from finance_copilot.model_config import NOT_AN_ADDRESS
+
+    client, conn = client_conn
+    bad = "https://me:secret@one.example/v1"
+    before = client.get("/api/config/llm").json()
+    with patch("httpx.get") as get, patch("httpx.post") as post:
+        answer = client.request(method, path, json={"llm_provider": "openai", field: bad})
+        assert (answer.status_code, answer.json()["detail"]) == (422, NOT_AN_ADDRESS)
+        get.assert_not_called()
+        post.assert_not_called()
+    assert client.get("/api/config/llm").json() == before
+    # One stored by an older version is sent back with every save of the form.
+    set_llm_config(conn, {field: bad})
+    conn.commit()
+    assert client.put("/api/config/llm", json={field: bad, "llm_model": "m"}).status_code == 200

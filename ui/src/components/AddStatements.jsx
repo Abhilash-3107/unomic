@@ -19,6 +19,7 @@ import NameField from './NameField.jsx'
 import Steps from './Steps.jsx'
 import { Button, Card, IconButton, Page, PageHeader } from './ui'
 import { cx } from './ui/cx.js'
+import { earlierModel } from '../lib/annotationSummary.js'
 import { statementSpan } from '../lib/dates.js'
 import { monthName } from '../lib/months.js'
 import { count } from '../lib/plural.js'
@@ -317,10 +318,15 @@ export default function AddStatements() {
   const settled = entries.length > 0 && !entries.some(e => ['ready', 'uploading', 'sorting'].includes(e.status))
   const sortedEntries = entries.filter(e => e.status === 'sorted')
   const needYou = sortedEntries.reduce((t, e) => t + (e.outcome?.needYou ?? 0), 0)
-  const noModel = needYou > 0 && sortedEntries.some(e => e.result.ai_active === false)
-  const modelError = sortedEntries.map(e => e.result.llm_error).find(Boolean) ?? null
+  // What a switch of model left is told apart from what the model in use could not do.
+  const switched = sortedEntries.filter(e => earlierModel(e.result))
+  const others = sortedEntries.filter(e => !switched.includes(e))
+  const earlier = switched.find(e => e.outcome?.needYou > 0)?.result ?? null
+  const leftByOthers = others.reduce((t, e) => t + (e.outcome?.needYou ?? 0), 0)
+  const noModel = leftByOthers > 0 && others.some(e => e.result.ai_active === false)
+  const modelError = others.map(e => e.result.llm_error).find(Boolean) ?? null
   // Something the person has to hear before moving on keeps them here.
-  const quiet = settled && refused.length === 0 && !noModel && !modelError && entries.every(e =>
+  const quiet = settled && refused.length === 0 && !noModel && !modelError && !earlier && entries.every(e =>
     e.status === 'sorted' && !e.statement.warnings?.length && e.statement.balance_check?.balanced !== false)
 
   // The month the statements belong to: the one holding most of what they brought.
@@ -452,6 +458,11 @@ export default function AddStatements() {
 
         {settled && !quiet && added.length > 0 && (
           <div role="status" className="space-y-3">
+            {earlier && (
+              <p className="text-muted">
+                {earlierModel(earlier)}{earlier.model_changed === 'other' && ' Use Categorise again on Statements for the rest.'}
+              </p>
+            )}
             {modelError && (
               <p className="text-warning">
                 Your AI model stopped answering, so what it had not reached was left for you. Check it in{' '}
@@ -461,7 +472,7 @@ export default function AddStatements() {
             {noModel && (
               <p className="text-muted">
                 No model is connected, so only your rules and remembered payees were used.{' '}
-                {needYou === 1 ? '1 transaction is' : `${needYou} transactions are`} left for you to categorise. You can connect one in{' '}
+                {leftByOthers === 1 ? '1 transaction is' : `${leftByOthers} transactions are`} left for you to categorise. You can connect one in{' '}
                 <Link to="/settings/categorising" className={LINK}>Settings › Categorising</Link>.
               </p>
             )}
@@ -517,7 +528,7 @@ export default function AddStatements() {
         </label>
 
         {/* Said before a file goes in; what is said at the end speaks for itself. */}
-        {!hosted && !noModel && !modelError && <ModelLine />}
+        {!hosted && !noModel && !modelError && !earlier && <ModelLine />}
 
         {empty && !hosted && !removable && (
           <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-1">

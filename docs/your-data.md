@@ -26,6 +26,7 @@ For each of those the provider is sent:
 - your list of categories
 - up to five similar transactions of yours, with the same details and the category and merchant each one has
 
+If you switch to another service, to a model on your computer or to none, nothing more is sent to the earlier service, not even for a statement that is still being categorised.
 Amounts are not hidden here.
 The placeholders described below are for Solon only.
 

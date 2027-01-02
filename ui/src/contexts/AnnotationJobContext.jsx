@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { JobBusyError, getActiveAnnotationJobs, runAnnotationJob } from '../lib/api.js'
+import { leftByRun } from '../lib/annotationSummary.js'
 import { observe } from '../lib/categorising.js'
 import { followJob, noAnswer, waitForAnswer } from '../lib/followJob.js'
 import { useOnUndone } from '../lib/undone.js'
@@ -23,8 +24,9 @@ const isOver = job => job.status === 'completed' || job.status === 'failed'
 //
 // `job` is the one job at work, of any kind. `run` is the categorising as the person sees it:
 // every statement at work or in line counted as one, with the time left (lib/useCategorising.js
-// reads it). `ended` says how the last run went, for the one message about it. `away` is a job
-// whose app stopped answering.
+// reads it). `ended` says how the last run went, for the one message about it: `earlier` is the
+// result of a statement whose model was left by a switch. `away` is a job whose app stopped
+// answering.
 export function AnnotationJobProvider({ children }) {
   const [job, setJob] = useState(null)
   const [run, setRun] = useState(null)
@@ -49,7 +51,7 @@ export function AnnotationJobProvider({ children }) {
     const ours = list.filter(j => j.kind === 'annotate' && j.id)
     if (!ours.length && !runNow.current) return
     const now = performance.now()
-    const r = runNow.current ??= { jobs: new Map(), since: now, pace: null, shown: false, behind: null, failed: false, stopped: false }
+    const r = runNow.current ??= { jobs: new Map(), since: now, pace: null, shown: false, behind: null, failed: false, stopped: false, earlier: null }
     for (const { id, status, processed = 0, total = 0 } of ours) {
       // A job that failed is done with what it reached; the rest will not come.
       r.jobs.set(id, { done: processed, total: status === 'failed' ? processed : total, waits: status === 'queued' })
@@ -83,7 +85,7 @@ export function AnnotationJobProvider({ children }) {
     const r = runNow.current
     runNow.current = null
     setRun(null)
-    if (r && !told) setEnded({ id: ++endings.current, shown: r.shown, failed: r.failed, stopped: r.stopped })
+    if (r && !told) setEnded({ id: ++endings.current, shown: r.shown, failed: r.failed, stopped: r.stopped, earlier: r.earlier })
   }, [])
 
   // Show the progress card for whatever job the server is working on, and
@@ -111,7 +113,11 @@ export function AnnotationJobProvider({ children }) {
       track(first)
       try {
         const result = await followJob(first.id, j => { track(j); note([j]) }, away)
-        if (first.kind === 'annotate' && result?.llm_error && runNow.current) runNow.current.stopped = true
+        const r = first.kind === 'annotate' ? runNow.current : null
+        // What a switch of model left is not the doing of the model in use.
+        if (r && result?.model_changed) {
+          if (leftByRun(result)) r.earlier ??= result
+        } else if (r && result?.llm_error) r.stopped = true
       } catch (e) {
         // One that is no longer there did not fail: it went with its statement.
         if (e.status === 404) runNow.current?.jobs.delete(first.id)
