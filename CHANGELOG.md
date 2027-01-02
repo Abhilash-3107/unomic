@@ -35,6 +35,7 @@ Your transactions, balances and categories stay as they are, and so does the AI 
 - A category on This month opens that month's transactions in it, and the three latest transactions are gone from the page.
 - Transactions reads itself again when something changes, so the Refresh button is gone.
 - Money Map shows the first rows of its long lists, and the rest on request.
+- On a wide window, "Ask Solon" is only in the menu, and opens beside the page you are on.
 - People and Groups start with your list, and Settings shows its forms only when you ask for them.
 
 ### AI models

@@ -1,6 +1,5 @@
 import { useEffect } from 'react'
 import { cx } from './cx.js'
-import AskButton from '../chat/AskButton.jsx'
 
 /**
  * Page: the container a screen's content sits in. Every screen has the same one
@@ -16,8 +15,7 @@ import AskButton from '../chat/AskButton.jsx'
  * It also names the browser tab "<title> - Unomic" while it is on screen,
  * so a screen reader hears the page change and the history reads sensibly.
  * `documentTitle` names the tab differently when the visible title is a greeting or
- * carries a figure. The tab name goes back when the header leaves. Ask Solon's
- * button follows the actions.
+ * carries a figure. The tab name goes back when the header leaves.
  */
 export const COLUMN = 'mx-auto w-full max-w-[72.5rem] px-4 nav:px-10'
 
@@ -43,11 +41,7 @@ export function PageHeader({ title, subtitle, actions, documentTitle, className 
         <h1 className="focus:outline-none flex min-h-11 items-center text-[1.625rem] font-medium leading-tight tracking-[-0.015em] text-ink max-nav:text-[1.3125rem]">{title}</h1>
         {subtitle && <p className="max-w-prose text-base text-muted">{subtitle}</p>}
       </div>
-      <div className={cx('flex max-w-full shrink-0 flex-wrap items-center gap-2', !actions && 'max-nav:hidden')}>
-        {actions}
-        {/* The bar along the bottom has it on a narrow window. */}
-        <div className="contents max-nav:hidden"><AskButton /></div>
-      </div>
+      {actions && <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">{actions}</div>}
     </div>
   )
 }

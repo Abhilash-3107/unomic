@@ -689,15 +689,13 @@ export function ChatProvider({ children }) {
     givesBack.current = !keepFocus
     setPanelOpen(false)
   }, [])
-  // The keyboard goes back to what opened the panel once the page is drawn without it: Ask
-  // Solon's own button is on the page only then, and is a new one.
+  // The keyboard goes back to what opened the panel once the page is drawn without it.
   useLayoutEffect(() => {
     if (panelOpen || !givesBack.current) return
     givesBack.current = false
     const from = opener.current
-    const back = from?.matches('[data-ask-button]') ? document.querySelector('[data-ask-button]')
-      : from?.isConnected && from !== document.body && from
-    ;(back || document.getElementById('main'))?.focus()
+    const back = from?.isConnected && from !== document.body ? from : document.getElementById('main')
+    back?.focus()
   }, [panelOpen])
 
   const value = useMemo(() => ({

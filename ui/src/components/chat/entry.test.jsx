@@ -53,8 +53,33 @@ describe('the menu', () => {
     await app(<Sidebar />)
     expect(links('Main')).toEqual(['This month', 'Transactions', 'Ask Solon', 'Statements', 'Money Map', 'People', 'Settings'])
     expect(screen.queryByTestId('recent')).toBeNull()
-    await userEvent.click(screen.getByRole('link', { name: 'Ask Solon' }))
+    fireEvent.click(screen.getByRole('link', { name: 'Ask Solon' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Open full' }))
     expect(within(screen.getByTestId('recent')).getByRole('link', { name: 'Food' })).toHaveAttribute('href', '/ask/a')
+  })
+
+  it('opens Solon beside the page, and closing it gives the keyboard back to the menu', async () => {
+    chatServer()
+    await app(<Sidebar />)
+    const link = screen.getByRole('link', { name: 'Ask Solon' })
+    await userEvent.click(link)
+    expect(screen.getByRole('complementary', { name: 'Ask Solon' })).toBeInTheDocument()
+    expect(screen.getByTestId('where')).toHaveTextContent('/month')
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('complementary', { name: 'Ask Solon' })).toBeNull()
+    expect(link).toHaveFocus()
+  })
+
+  it('leaves a press that asks for a new tab to the browser', async () => {
+    chatServer()
+    await app(<Sidebar />)
+    const link = screen.getByRole('link', { name: 'Ask Solon' })
+    expect(link).toHaveAttribute('href', '/ask')
+    let taken
+    window.addEventListener('click', event => { taken = event.defaultPrevented; event.preventDefault() }, { once: true })
+    fireEvent.click(link, { metaKey: true })
+    expect(taken).toBe(false)
+    expect(screen.queryByRole('complementary', { name: 'Ask Solon' })).toBeNull()
   })
 
   it.each(['no_model', 'not_checked', 'checking', 'not_passed'])('has it when the state is %s', async state => {

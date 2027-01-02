@@ -1,7 +1,7 @@
 // The screens a person moves between, for the menu, the bottom bar and More. Check is not
 // listed: it is reached from This month and from search.
 
-const ASK = { to: '/ask', label: 'Ask Solon' }
+export const ASK = { to: '/ask', label: 'Ask Solon' }
 const MONTH = { to: '/month', label: 'This month', also: ['/check', '/add'] }
 const TRANSACTIONS = { to: '/transactions', label: 'Transactions' }
 const MONEY_MAP = { to: '/money-map', label: 'Money Map' }

@@ -136,9 +136,9 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
       await page.getByRole('button', { name: 'Continue' }).click()
       await expect(page).toHaveURL(/#\/add$/)
     }
-    const ask = page.getByRole('button', { name: 'Ask Solon', exact: true })
+    const ask = page.getByRole('link', { name: 'Ask Solon', exact: true })
     await open(page, '/month/2026-10')
-    test.skip(!(await ask.isVisible()), 'a narrow screen has no panel beside the page')
+    test.skip(page.viewportSize().width < 800, 'a narrow screen has no panel beside the page')
 
     await ask.click()
     await expect(panel.getByText("No AI model is connected, so Solon can't answer yet.")).toBeVisible()

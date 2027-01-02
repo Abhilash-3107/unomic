@@ -26,9 +26,8 @@ test.describe('J5 no model connected', () => {
   test('Ask Solon opens, says that no model is connected, and leads to adding one', async ({ page, app }) => {
     await app.loadDemo()
     await open(page, '/month/2026-10')
-    const button = page.getByRole('button', { name: 'Ask Solon', exact: true })
-    const wide = await button.isVisible()
-    await (wide ? button : page.getByRole('link', { name: 'Ask Solon', exact: true })).click()
+    const wide = page.viewportSize().width >= 800
+    await page.getByRole('link', { name: 'Ask Solon', exact: true }).click()
     await expect(page.getByText("No AI model is connected, so Solon can't answer yet.")).toBeVisible()
     await expect(page.getByRole('textbox', { name: 'Your message' })).toHaveCount(0)
     const add = page.getByRole('link', { name: 'Add a model', exact: true })

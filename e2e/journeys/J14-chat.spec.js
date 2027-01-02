@@ -68,8 +68,7 @@ const DID_NOT_PASS = 'This model did not pass our check. Its answers may be wron
 const NO_MODEL = "No AI model is connected, so Solon can't answer yet."
 const settingsOf = (page) => page.getByRole('region', { name: 'Ask Solon' })
 
-const askButton = (page) => page.getByRole('button', { name: 'Ask Solon', exact: true })
-/** Ask Solon in the menu, where the window is wide enough to have one. */
+/** Ask Solon in the menu, or in the bar along the bottom of a narrow window. */
 const askLink = (page) => page.getByRole('link', { name: 'Ask Solon', exact: true })
 
 async function newChat(page) {
@@ -195,9 +194,10 @@ test.describe('J14 Ask Solon', () => {
     const asked = () => app.stub.chatRequests().length
     const hi = ({ question }) => ({ text: `Hello to ${question}` })
 
-    // From any page: its own button on a wide window, the bar along the bottom on a narrow one.
+    // From any page, and nowhere on it twice.
     await open(page, '/month/2026-10')
-    await (await askButton(page).isVisible() ? askButton(page) : askLink(page)).click()
+    await expect(page.getByRole('button', { name: 'Ask Solon' })).toHaveCount(0)
+    await askLink(page).click()
     await expect(box(page)).toBeVisible()
     await expect(page.getByText(NOT_CHECKED)).toBeVisible()
     await expect(box(page)).toHaveAccessibleDescription(NOT_CHECKED)
@@ -618,7 +618,7 @@ test.describe('J14 Ask Solon', () => {
     app.stub.chat.script = () => ({ text: TABLES })
     await page.goto('/#/transactions')
     await waitForRows(page)
-    await askButton(page).click()
+    await askLink(page).click()
     const panel = page.getByRole('complementary', { name: 'Ask Solon' })
     const edge = page.getByRole('separator', { name: 'Width of Ask Solon' })
     const width = async () => Math.round((await panel.boundingBox()).width)
@@ -643,7 +643,7 @@ test.describe('J14 Ask Solon', () => {
     await drag(130)
     await page.reload()
     await waitForRows(page)
-    await askButton(page).click()
+    await askLink(page).click()
     expect(await width()).toBe(450)
     await edge.dblclick()
     expect(await width()).toBe(380)
@@ -654,7 +654,7 @@ test.describe('J14 Ask Solon', () => {
     await ready(app)
     await page.goto('/#/transactions')
     await waitForRows(page)
-    await askButton(page).click()
+    await askLink(page).click()
     const panel = page.getByRole('complementary', { name: 'Ask Solon' })
     await page.getByRole('separator', { name: 'Width of Ask Solon' }).press('End')
     const found = []

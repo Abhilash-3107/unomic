@@ -592,7 +592,11 @@ test.describe('J7 narrow screens', () => {
     await open(page, '/month')
     for (const [name, url] of [['Transactions', 'transactions'], ['Ask Solon', 'ask'], ['Statements', 'statements'], ['Money Map', 'money-map'], ['People', 'people'], ['Settings', 'settings'], ['This month', 'month']]) {
       await goTo(page, name)
-      await expect(page).toHaveURL(new RegExp(`#/${url}`))
+      // On a wide window Solon opens beside the page one is on.
+      if (name === 'Ask Solon' && page.viewportSize().width >= 800) {
+        await expect(page.getByRole('complementary', { name })).toBeVisible()
+        await expect(page).toHaveURL(/#\/transactions/)
+      } else await expect(page).toHaveURL(new RegExp(`#/${url}`))
     }
     await open(page, '/check')
     await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'This month' })).toHaveAttribute('aria-current', 'true')
