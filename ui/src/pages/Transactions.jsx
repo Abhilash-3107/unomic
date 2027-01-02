@@ -854,16 +854,21 @@ export default function Transactions() {
   }, [])
   boxNow.current = box?.id ?? null
   // "Who is this?" about an answer just given: { found, txn, label, said, changes, annotationId },
-  // asked in the box of that row while it is open (`inBox`), else in a dialog.
+  // asked in the box of that row while it is open (`inBox`), else in a dialog. `opened` from the
+  // panel of a transaction, there is no answer before it to speak of.
   const { who, ask: askWho, skip: skipWho, answer: answerWho, drop: dropWho } = useWho({
     onSkip: w => {
+      if (w.opened) return
       closeBoxOf(w)
       sayAnswer(w.txn, w.said, w.changes)
       offerOthers(w)
     },
     onAnswer: answeredWho,
-    onFail: (w, e) => sayAnswer(w.txn, `${w.said}${w.said.endsWith('.') ? '' : '.'} ${couldnt('save who it is', e)}`, w.changes, { type: 'error' }),
-    onLeave: w => sayAnswer(w.txn, w.said, w.changes),
+    onFail: (w, e) => {
+      const failed = couldnt('save who it is', e)
+      sayAnswer(w.txn, w.opened ? failed : `${w.said}${w.said.endsWith('.') ? '' : '.'} ${failed}`, w.changes, { type: 'error' })
+    },
+    onLeave: w => { if (!w.opened) sayAnswer(w.txn, w.said, w.changes) },
   })
   const closeBoxOf = w => { if (w.inBox) setBox(open => (open?.id === w.txn.id ? null : open)) }
   const [propagate, setPropagate] = useState(null) // { annotationId, label, items }
@@ -942,6 +947,11 @@ export default function Transactions() {
     const label = { category: saved.category, subcategory: saved.subcategory || null }
     askOrSay(await findWho(txnId, label), { txn, label, said, changes, annotationId: saved.id })
   }
+
+  const openWho = (txn, annotation, found) => askWho({
+    txn, found, annotationId: annotation.id, transactionIds: [txn.id], changes: [], opened: true,
+    label: { category: annotation.category, subcategory: annotation.subcategory || null },
+  })
 
   function askOrSay(found, answer, options) {
     if (found && here.current) askWho({ ...answer, found, transactionIds: [answer.txn.id] })
@@ -1440,6 +1450,7 @@ export default function Transactions() {
           onNoted={updated => applyRename(updated, 'payment')}
           onUnpair={unpairPayment}
           onConfirm={confirmGuess}
+          onWho={openWho}
           loadError={detailError}
           onRetryLoad={() => openAnnotationPanel(activeTxn)}
         />

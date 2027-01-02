@@ -49,10 +49,17 @@ export const forgetAsked = () => writeStored(ASKED_KEY, null)
  * or an answer that is too long in coming, is null too.
  */
 export async function findWho(transactionId, label) {
-  if (!asksWho(label)) return null
-  const found = await inTime(api.get(`/people/suggest?${new URLSearchParams({ transaction_id: transactionId })}`))
-  if (!found?.payee || found.existing?.relationship) return null
-  return wasAsked(found.payee) ? null : { ...found, transactionId }
+  const found = asksWho(label) && await inTime(suggested(transactionId))
+  return unsaid(found) && !wasAsked(found.payee) ? { ...found, transactionId } : null
+}
+const suggested = transactionId => api.get(`/people/suggest?${new URLSearchParams({ transaction_id: transactionId })}`)
+const unsaid = found => Boolean(found?.payee && !found.existing?.relationship)
+
+/** The same for a transaction that is open and in `label` already, for a button that stays:
+ * also after it was left unanswered, and however long it takes. */
+export async function stillWho(transactionId, label) {
+  const found = asksWho(label) ? await suggested(transactionId).catch(() => null) : null
+  return unsaid(found) ? { ...found, transactionId } : null
 }
 
 /** Save the answer: who it is, and the category that fits them, as one change. Refused, with

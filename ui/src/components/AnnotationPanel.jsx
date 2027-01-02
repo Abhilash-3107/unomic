@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { asksWho } from '../lib/who.js'
+import { asksWho, stillWho } from '../lib/who.js'
 import { flushSync } from 'react-dom'
 import { ChevronDown, ChevronRight, Plus, Trash2, Pencil } from 'lucide-react'
 import dayjs from 'dayjs'
@@ -355,7 +355,7 @@ export default function AnnotationPanel(props) {
   return <PaymentPanel key={props.txn?.id} {...props} />
 }
 
-function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, onUnpair, onConfirm, loadError = null, onRetryLoad }) {
+function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, onUnpair, onConfirm, onWho, loadError = null, onRetryLoad }) {
   const toast = useToast()
   const say = useChangeMessage()
   const devMode = useDevMode()
@@ -424,6 +424,17 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
     if (!sameCategory(now, was)) setElsewhere(draft && !unpairing && !(picked && sameCategory(form, now)) ? now : null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [labelled])
+
+  // Someone they have not said who it is: asked here whenever they like, also once skipped.
+  const [stranger, setStranger] = useState(null)
+  const [decided, setDecided] = useState(0)
+  useOnUndone(() => setDecided(n => n + 1))
+  const { category: isIn, subcategory: isInSub } = (!txn?.waiting_on_pair && annotation) || {}
+  useEffect(() => {
+    let current = true
+    stillWho(txn?.id, { category: isIn, subcategory: isInSub }).then(found => { if (current) setStranger(found) })
+    return () => { current = false }
+  }, [txn?.id, isIn, isInSub, decided])
 
   const who = shortName(txn?.payee || txn?.raw_description || '')
   // Nothing to change: the text is what the row shows already, or there is no
@@ -665,6 +676,9 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
             onRenamed={(updated, scope) => { setRenaming(false); onRenamed?.(updated, scope) }}
             onCancel={() => setRenaming(false)}
           />
+        )}
+        {stranger && onWho && !locked && !loadError && !renaming && sameCategory(form, annotation) && (
+          <Button size="sm" className="mt-2" aria-haspopup="dialog" onClick={() => onWho(txn, annotation, stranger)}>Who is this?</Button>
         )}
       </div>
 

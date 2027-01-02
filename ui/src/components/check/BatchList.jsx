@@ -42,7 +42,7 @@ function Lines({ id, group }) {
   const newest = [...group.items].sort((a, b) => b.txn_date.localeCompare(a.txn_date))
   const older = newest.length - LINES
   return (
-    <ul id={id} aria-label={`Transactions of ${group.name}`} className="order-last col-span-full my-2 w-0 min-w-full space-y-1.5 border-l border-rule pl-3 text-sm text-muted">
+    <ul id={id} aria-label={`Transactions of ${group.name}`} className="order-last col-span-full mb-2 mt-2 w-0 min-w-full space-y-1.5 border-l border-rule pl-3 text-sm text-muted">
       {newest.slice(0, LINES).map(item => (
         <li key={item.transaction_id} className="flex max-w-md items-baseline gap-3">
           <span className="w-24 shrink-0">{dayjs(item.txn_date).format('ddd, D MMM')}</span>

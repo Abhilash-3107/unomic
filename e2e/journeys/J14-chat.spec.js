@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { test, expect } from '../fixtures.js'
 import { exam, readyChat } from '../lib/chat.js'
+import { guessed } from '../lib/guesses.js'
 import { TODAY } from '../lib/server.js'
 import { storedFacts } from '../lib/snapshot.js'
 import { answer, figureNear, firstRupees, open, waitForRows } from '../lib/ui.js'
@@ -47,20 +48,6 @@ conn.execute("INSERT INTO assistant_permissions (id, action, origin, subjects) V
              (json.dumps([["payee", key]]),))
 conn.commit()`
   execFileSync('python3', ['-c', script, path.join(app.dataDir, 'finance.db'), id])
-}
-
-/** Guesses that wait in Check, as the sorting model leaves them: { id: [category, subcategory, confidence] }. */
-function guessed(app, guesses) {
-  const script = `
-import json, sqlite3, sys
-conn = sqlite3.connect(sys.argv[1], timeout=20)
-for tid, (category, subcategory, confidence) in json.loads(sys.argv[2]).items():
-    ids = [conn.execute("SELECT id FROM categories WHERE name = ?", (n,)).fetchone() for n in (category, subcategory)]
-    conn.execute("UPDATE annotations SET category = ?, subcategory = ?, category_id = ?, subcategory_id = ?, "
-                 "confidence = ?, source = 'llm' WHERE transaction_id = ?",
-                 (category, subcategory, *(i and i[0] for i in ids), confidence, tid))
-conn.commit()`
-  execFileSync('python3', ['-c', script, path.join(app.dataDir, 'finance.db'), JSON.stringify(guesses)])
 }
 
 const NOT_CHECKED = "We haven't checked this model. Its answers may be wrong."

@@ -5,7 +5,7 @@ const { mockApi } = vi.hoisted(() => ({ mockApi: { get: vi.fn(), post: vi.fn(), 
 vi.mock('../lib/api.js', () => ({ api: mockApi }))
 
 import WhoIsThis from './WhoIsThis.jsx'
-import { findWho, forgetAsked, leftUnanswered, personToken, whoMessage } from '../lib/who.js'
+import { findWho, forgetAsked, leftUnanswered, personToken, stillWho, whoMessage } from '../lib/who.js'
 import { announceDecided, announceUndone } from '../lib/undone.js'
 import { LOOKUP_MS } from '../lib/inTime.js'
 
@@ -43,6 +43,17 @@ describe('what is asked', () => {
     forgetAsked()
     mockApi.get.mockResolvedValue(NEW)
     expect(await findWho('t1', PEER)).not.toBeNull()
+  })
+
+  it('is still to be had for an open transaction after it was skipped, until they are known', async () => {
+    mockApi.get.mockResolvedValue(NEW)
+    leftUnanswered(await findWho('t1', PEER))
+    expect(await stillWho('t1', PEER)).toEqual({ ...NEW, transactionId: 't1' })
+    expect(await stillWho('t1', { category: 'Food', subcategory: null })).toBeNull()
+    mockApi.get.mockResolvedValue({ ...NEW, existing: friend })
+    expect(await stillWho('t1', PEER)).toBeNull()
+    mockApi.get.mockRejectedValue(new Error('down'))
+    expect(await stillWho('t1', PEER)).toBeNull()
   })
 
   it('asks again once the answer it was left unanswered with is undone', async () => {

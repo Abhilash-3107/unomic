@@ -8,7 +8,7 @@ import { leftUnanswered, nameWho } from './who.js'
  *   const { who, ask, skip, answer, drop } = useWho({ onSkip, onAnswer, onFail, onLeave })
  *
  * - ask(w): open it. `w` is { found, transactionIds, ... }, the rest the page's own.
- * - skip(): left unanswered, and not asked again. While it saves, a request to close waits.
+ * - skip(): left unanswered, and not asked again, unless they opened it (`w.opened`). While it saves, a request to close waits.
  * - answer({ name, relationship, known_id }): saves it. Rejected, the question is still open and says why.
  * - drop(): what it was asked about left the page. Without `onLeave` when the page knows.
  *
@@ -39,7 +39,7 @@ export function useWho(handlers) {
   const skip = useCallback(() => {
     const w = open.current
     if (!w || saving.current === w) return
-    leftUnanswered(w.found)
+    if (!w.opened) leftUnanswered(w.found)
     set(null)
     on.current.onSkip(w)
   }, [set])

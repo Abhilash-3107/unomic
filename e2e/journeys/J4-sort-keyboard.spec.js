@@ -5,6 +5,7 @@
 // ones at once, each one answer that one Undo takes back.
 import { test, expect } from '../fixtures.js'
 import { fewWaiting, open, skipToPayment, waitForRows, withFilters, pressShellButton, openDetails } from '../lib/ui.js'
+import { guessed } from '../lib/guesses.js'
 import { sortedByServer, uploadFixture } from '../lib/statement.js'
 import { CLEAN_REASON } from '../stub-model.js'
 
@@ -1416,6 +1417,33 @@ test.describe('J4 Who is this?', () => {
     await page.getByRole('button', { name: 'Undo', exact: true }).first().click()
     await expect(page.locator(`[data-category-of="${first.id}"]`)).not.toContainText('Peer Transfer')
     await pick()
+  })
+
+  test('a transaction the AI put under Peer Transfer offers the question when opened, and the answer settles the payee', async ({ page, app }) => {
+    const [first, second] = await strangerIn(app)
+    guessed(app, Object.fromEntries([first, second].map((t) => [t.id, ['Transfers', 'Peer Transfer', 0.6]])))
+    await open(page, `/transactions?month=${first.txn_date.slice(0, 7)}`)
+    await page.getByRole('row').filter({ has: page.locator(`[data-category-of="${first.id}"]`) }).getByText(first.payee).first().click()
+    const panel = page.getByRole('dialog', { name: 'Edit this transaction' })
+    await expect(panel.getByRole('button', { name: "Yes, that's right" })).toBeVisible()
+    const offer = panel.getByRole('button', { name: 'Who is this?' })
+    await offer.click()
+    await page.keyboard.press('Escape')
+    await expect(question(page)).toHaveCount(0)
+    // A press in the same place right after is taken for a double click.
+    await page.waitForTimeout(600)
+    await offer.click()
+    await question(page).getByRole('textbox', { name: 'Or type it' }).fill('Sister')
+    await question(page).getByRole('button', { name: 'Save' }).click()
+    await expect(question(page)).toHaveCount(0)
+    await expect(offer).toHaveCount(0)
+    await expect(panel).toBeVisible()
+    expect((await app.api.get('/people')).find((p) => p.name === 'Rahul Mehta').relationship).toBe('sister')
+    // The other one was never opened.
+    for (const { id } of [first, second]) {
+      const now = await app.api.get(`/transactions/${id}`)
+      expect([now.subcategory, Boolean(now.guess)]).toEqual(['Family', false])
+    }
   })
 
   test('the question is skipped with one press and not asked again about the same payee', async ({ page, app }) => {
