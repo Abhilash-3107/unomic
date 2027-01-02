@@ -405,7 +405,7 @@ test.describe('J1 first run', () => {
     }
     // A payment open in its panel.
     await open(page, '/transactions')
-    await page.getByRole('row').nth(1).click()
+    await page.getByRole('row').nth(1).locator('[data-txn-id]').click()
     await openDetails(page)
     await expect(page.getByText('As printed on the statement')).toBeVisible()
     await check('a payment panel')

@@ -51,8 +51,9 @@ from finance_copilot.db.queries.people import (
     SELF_RELATIONSHIP,
     is_own_name,
     is_self_relationship,
+    match_entries,
+    match_tokens,
     matched_transaction_ids,
-    matching_people,
     own_name_in_line,
     person_token_matches,
     relationship_category,
@@ -217,7 +218,7 @@ def _known_person(
         except (json.JSONDecodeError, AttributeError):
             pass
 
-    desc = (txn.get("raw_description") or "").lower()
+    desc = txn.get("raw_description") or ""
     counterparty_key = txn["counterparty_key"]
     guess = None
     for name, token, relationship in known_people:
@@ -1617,7 +1618,7 @@ class StageContext:
 
 def load_stage_context(conn: sqlite3.Connection) -> StageContext:
     return StageContext(
-        known_people=[(p["name"], p["upi"].strip().lower(), p["relationship"]) for p in matching_people(conn)],
+        known_people=[(p["name"], token, p["relationship"]) for p, token in match_entries(conn)],
         user_rules=list_user_rules(conn, enabled_only=True),
         policies=list_policies(conn, enabled_only=True),
         category_list=get_category_names_flat(conn),
@@ -2043,7 +2044,7 @@ def apply_own_name(conn: sqlite3.Connection) -> list[str]:
 @dataclass(frozen=True)
 class PersonApplied:
     """What a person did to the transactions already there."""
-    updated: int
+    updated: list[str]
     left_out: int  # of those, how many no longer count as spending or income
     counted: int  # and how many count again
 
@@ -2062,14 +2063,16 @@ def apply_person(conn: sqlite3.Connection, before: dict | None, person: dict) ->
     Rule stages only, so a request tried out and then approved does the same twice. The
     caller holds the write transaction: a sorting job's own labels are either seen here, or
     come later and never replace what is written (insert_annotation)."""
-    token = (person["upi"] or "").strip().lower()
-    if not token:
-        return PersonApplied(0, 0, 0)  # as when a person is deleted, what they were given stays
+    tokens = match_tokens(person)
+    had = match_tokens(before)
+    # As when a person is deleted, what they were given stays once the match is cleared. A
+    # payee taken off them is another matter: it was not them.
+    if not tokens and not (before and before["payees"]):
+        return PersonApplied([], 0, 0)
     stage = load_stage_context(conn)
     threshold = get_confidence_threshold(conn)
-    matched = matched_transaction_ids(conn, token)
-    had = (before["upi"] or "").strip().lower() if before else ""
-    let_go = set(matched_transaction_ids(conn, had)) - set(matched) if had != token else set()
+    matched = matched_transaction_ids(conn, *tokens)
+    let_go = set(matched_transaction_ids(conn, *had)) - set(matched) if had != tokens else set()
     candidates = [*matched, *sorted(let_go)]
     # What waits for the choice of a model gets its person from the job that waits with it.
     frozen = ids_touching_closed(conn, candidates) | held_until_choice(conn, candidates)
@@ -2128,4 +2131,4 @@ def apply_person(conn: sqlite3.Connection, before: dict | None, person: dict) ->
             and result.confidence > OWN_NAME_CONFIDENCE
         left_out += is_out and not was_out
         counted += was_out and not is_out
-    return PersonApplied(len(decided), left_out, counted)
+    return PersonApplied([txn["id"] for txn, _, _ in decided], left_out, counted)

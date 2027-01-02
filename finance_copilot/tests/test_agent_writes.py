@@ -216,7 +216,7 @@ NO_UNDO = {"close_month", "delete_statement"}
 
 
 def test_every_ledger_write_has_a_case():
-    assert sorted(ARGUMENTS) == sorted(a.name for a in actions() if a.effect == "write" and not a.outside)
+    assert sorted(ARGUMENTS) == sorted(a.name for a in actions() if a.effect == "write" and not a.outside and not a.app_only)
 
 
 @pytest.mark.parametrize("name", sorted(ARGUMENTS))

@@ -144,12 +144,15 @@ describe('DataSettings delete all', () => {
   })
 
   it('has the box unticked, and sends that', async () => {
+    localStorage.setItem('fc_who_asked', '12ab')
     render(<DataSettings />)
     openDelete()
     expect(screen.getByRole('checkbox', { name: BOX })).not.toBeChecked()
     confirmDelete()
     await waitFor(() => expect(mockApi.post).toHaveBeenCalledWith('/data/delete-all', { delete_saved_copies: false }))
     await waitFor(() => expect(reloadWithToast).toHaveBeenCalledWith('All data and settings deleted. Your categories are kept.', 'info'))
+    // Who a payee is may be asked again.
+    expect(localStorage.getItem('fc_who_asked')).toBeNull()
   })
 
   it('sends the tick', async () => {

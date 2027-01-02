@@ -1149,7 +1149,7 @@ test.describe('J4 the keyboard outside Check', () => {
   test('the search opens over an open payment, takes the typed text, and Escape closes it first and the payment second', async ({ page }) => {
     await open(page, '/transactions')
     await waitForRows(page)
-    await page.getByRole('row').nth(1).click()
+    await page.getByRole('row').nth(1).locator('[data-txn-id]').click()
     const panel = page.getByRole('dialog', { name: /(Categorise|Edit) this transaction/ })
     await expect(panel).toBeVisible()
     await openDetails(page)
@@ -1262,7 +1262,7 @@ test.describe('J4 the keyboard outside Check', () => {
 
   test('Escape in a field of the open payment leaves the field first, and closes the panel second', async ({ page }) => {
     await open(page, '/transactions')
-    await page.getByRole('row').nth(1).click()
+    await page.getByRole('row').nth(1).locator('[data-txn-id]').click()
     await openDetails(page)
     await expect(page.getByText('As printed on the statement')).toBeVisible()
     const tags = page.getByPlaceholder(/type and press Enter/)
@@ -1273,5 +1273,131 @@ test.describe('J4 the keyboard outside Check', () => {
     await expect(tags).toHaveValue('weekend')
     await page.keyboard.press('Escape')
     await expect(page.getByText('As printed on the statement')).toHaveCount(0)
+  })
+})
+
+// Someone the app has met several times and whom People does not know.
+async function strangerIn(app) {
+  await app.loadDemo()
+  const person = (await app.api.get('/people')).find((p) => p.name === 'Rahul Mehta')
+  await app.api.delete(`/people/${person.id}`)
+  const theirs = (await app.api.get('/transactions?limit=500&include=annotation')).filter((t) => t.raw_description.includes('RAHUL.MEHTA'))
+  expect(theirs.length, 'transactions of the payee').toBeGreaterThan(1)
+  return theirs
+}
+const ledger = async (app) => (await app.api.get('/transactions?limit=500&include=annotation'))
+  .map((t) => [t.id, t.category, t.subcategory, t.source].join()).sort()
+
+test.describe('J4 Who is this?', () => {
+  const choices = (page) => page.getByRole('dialog', { name: /^Category for / })
+  const question = (page) => page.getByRole('dialog', { name: 'Who is this?' })
+
+  test('a category is changed in its row in Transactions in two clicks, one more says who it is, and one Undo takes back all of it', async ({ page, app }) => {
+    const [first] = await strangerIn(app)
+    const before = await ledger(app)
+    await open(page, `/transactions?month=${first.txn_date.slice(0, 7)}`)
+    const category = page.locator(`[data-category-of="${first.id}"]`)
+    const pointerClicks = await watchPointerClicks(page)
+    await category.click()
+    await choices(page).getByRole('option', { name: 'Transfers > Family', exact: true }).last().click()
+    await expect(question(page)).toBeVisible()
+    await expect(question(page).getByLabel('Name')).toHaveValue('Rahul Mehta')
+    // Nothing lies over the answers, and the row is still there.
+    await expect(page.getByText(/^Categorised /)).toHaveCount(0)
+    await expect(category).toBeVisible()
+    // Family says what they are already: one answer is left.
+    await expect(question(page).getByRole('button', { name: 'Friend' })).toHaveCount(0)
+    await question(page).getByRole('button', { name: 'Add as family' }).click()
+    expect(await pointerClicks(), 'clicks for the category and the person').toBe(3)
+    await expect(page.getByText(/is in People as family\. \d+ transactions? (is|are) now Family\./)).toBeVisible()
+    expect(page.url()).toContain('/transactions')
+    for (const t of (await app.api.get('/transactions?limit=500&include=annotation')).filter((t) => t.counterparty_key === first.counterparty_key)) {
+      expect([t.category, t.subcategory]).toEqual(['Transfers', 'Family'])
+    }
+    await page.getByRole('button', { name: 'Undo', exact: true }).first().click()
+    await expect.poll(async () => (await app.api.get('/people')).some((p) => p.name === 'Rahul Mehta')).toBe(false)
+    await expect.poll(() => ledger(app)).toEqual(before)
+  })
+
+  test('one answer ties that payee and no shop whose name begins the same', async ({ page, app }) => {
+    const [first] = await strangerIn(app)
+    const before = await ledger(app)
+    await open(page, `/transactions?month=${first.txn_date.slice(0, 7)}`)
+    await page.locator(`[data-category-of="${first.id}"]`).click()
+    await choices(page).getByRole('option', { name: 'Transfers > Peer Transfer', exact: true }).last().click()
+    await question(page).getByLabel('Name').fill('Rahul')
+    await question(page).getByRole('button', { name: 'Landlord' }).click()
+    await expect(page.getByText(/^Rahul is in People as your landlord\. \d+ transactions? (is|are) now Peer Transfer\./)).toBeVisible()
+    const theirs = new Set((await app.api.get('/transactions?limit=500')).filter((t) => t.counterparty_key === first.counterparty_key).map((t) => t.id))
+    const others = (rows) => rows.filter((row) => !theirs.has(row.split(',')[0]))
+    expect(others(await ledger(app))).toEqual(others(before))
+    const person = (await app.api.get('/people')).find((p) => p.name === 'Rahul')
+    expect([person.upi, person.stats.matched]).toEqual([null, theirs.size])
+  })
+
+  test('someone else in People is changed only once the question has said so, and a payee can be taken off again', async ({ page, app, tolerate }) => {
+    await tolerate(/\/api\/people\/who/, 409)
+    const [first] = await strangerIn(app)
+    await app.api.post('/people', { name: 'Asha', upi: 'asha zzz', relationship: 'sister' })
+    await open(page, `/transactions?month=${first.txn_date.slice(0, 7)}`)
+    await page.locator(`[data-category-of="${first.id}"]`).click()
+    await choices(page).getByRole('option', { name: 'Transfers > Peer Transfer', exact: true }).last().click()
+    await question(page).getByLabel('Name').fill('Asha')
+    await page.waitForTimeout(600) // drawn, and past the moment in which a press is not taken
+    const friend = question(page).getByRole('button', { name: 'Friend' })
+    const where = await friend.boundingBox()
+    const unmoved = async () => {
+      const now = await friend.boundingBox()
+      for (const side of ['x', 'y']) expect(Math.abs(now[side] - where[side]), `the pressed button's ${side}`).toBeLessThan(1)
+    }
+    await page.route('**/api/people/who', (route) => route.fulfill({ status: 409, json: { detail: 'Something else is still being saved. Try again.' } }), { times: 1 })
+    await friend.click()
+    await expect(question(page).getByText("Couldn't save that. Something else is still being saved. Try again.")).toBeVisible()
+    await unmoved()
+    await friend.click()
+    await expect(question(page).getByText('Already in People as your sister. Your answer goes to them.')).toBeVisible()
+    await unmoved()
+    const asha = async () => (await app.api.get('/people')).find((p) => p.name === 'Asha')
+    expect(await asha()).toMatchObject({ relationship: 'sister', payees: [] })
+    await page.waitForTimeout(600) // a quick second press is no answer
+    await question(page).getByRole('button', { name: 'Sister' }).click()
+    await expect(page.getByText(/^Asha is in People as your sister\./)).toBeVisible()
+    const [payee] = (await asha()).payees
+
+    await open(page, '/people')
+    await page.getByRole('button', { name: 'Open Asha' }).click()
+    await page.getByRole('button', { name: 'Matching and relationship' }).click()
+    await page.getByRole('button', { name: `Remove ${payee} from Asha` }).click()
+    await expect(page.getByRole('button', { name: `Remove ${payee} from Asha` })).toHaveCount(0)
+    expect((await asha()).stats.matched).toBe(0)
+    await page.getByRole('button', { name: 'Undo', exact: true }).last().click()
+    await expect(page.getByRole('button', { name: `Remove ${payee} from Asha` })).toBeVisible()
+  })
+
+  test('the question is skipped with one press and not asked again about the same payee', async ({ page, app }) => {
+    const [first, second] = await strangerIn(app)
+    for (const [t, asked] of [[first, true], [second, false]]) {
+      await open(page, `/transactions?month=${t.txn_date.slice(0, 7)}`)
+      await page.locator(`[data-category-of="${t.id}"]`).click()
+      await choices(page).getByRole('option', { name: 'Transfers > Family', exact: true }).last().click()
+      if (asked) await question(page).getByRole('button', { name: 'Skip' }).click()
+      await expect(page.getByText(/^Categorised .* as Transfers > Family/).first()).toBeVisible()
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+    }
+    expect((await app.api.get('/people')).some((p) => p.name === 'Rahul Mehta')).toBe(false)
+  })
+
+  test('a double click on a category does not answer the question too, and the rest of the row opens the panel', async ({ page, app }) => {
+    const [first] = await strangerIn(app)
+    await open(page, `/transactions?month=${first.txn_date.slice(0, 7)}`)
+    await page.locator(`[data-category-of="${first.id}"]`).click()
+    await choices(page).getByRole('option', { name: 'Transfers > Family', exact: true }).last().dblclick({ delay: 20 })
+    await expect(question(page)).toBeVisible()
+    await page.waitForTimeout(600)
+    await expect(question(page)).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(question(page)).toHaveCount(0)
+    await page.getByRole('row').filter({ has: page.locator(`[data-category-of="${first.id}"]`) }).getByText('Rahul Mehta').click()
+    await expect(page.getByRole('button', { name: 'Update' })).toBeVisible()
   })
 })

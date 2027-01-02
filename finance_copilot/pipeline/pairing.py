@@ -45,7 +45,12 @@ from finance_copilot.db.queries.accounts import account_labels, label_for_statem
 from finance_copilot.db.queries.app_settings import get_you, model_chosen
 from finance_copilot.db.queries.common import own_name_guess_sql
 from finance_copilot.db.queries.months import closed_months
-from finance_copilot.db.queries.people import SELF_RELATIONSHIP, _txn_vpa, self_person_matches
+from finance_copilot.db.queries.people import (
+    SELF_RELATIONSHIP,
+    match_entries,
+    self_person_matches,
+    txn_vpa,
+)
 from finance_copilot.db.queries.transfers import (
     SELF_CATEGORY,
     candidate_pairs,
@@ -189,16 +194,14 @@ class _Signs:
         self._refs = {r["id"]: r["account_ref"] for r in conn.execute("SELECT id, account_ref FROM accounts")}
         self._bank_name = get_you(conn)["bank_name"]
         self._self_tokens = [
-            (r["upi"] or "").strip().lower()
-            for r in conn.execute("SELECT upi, relationship FROM people")
-            if (r["relationship"] or "").strip().lower() == SELF_RELATIONSHIP and (r["upi"] or "").strip()
+            token for person, token in match_entries(conn)
+            if (person["relationship"] or "").strip().lower() == SELF_RELATIONSHIP
         ]
 
     def _is_self_person(self, p: Payment) -> bool:
-        desc = p.description.lower()
-        vpa = _txn_vpa(p.upi_meta)
+        vpa = txn_vpa(p.upi_meta)
         return any(
-            self_person_matches(token, vpa, p.counterparty_key, desc, self._bank_name) == "sure"
+            self_person_matches(token, vpa, p.counterparty_key, p.description, self._bank_name) == "sure"
             for token in self._self_tokens)
 
     def _side(self, p: Payment, other: Payment) -> bool:

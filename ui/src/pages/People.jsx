@@ -17,6 +17,7 @@ import { useMediaQuery } from '../lib/useMediaQuery.js'
 import { useLoad } from '../lib/useLoad.js'
 import { couldnt } from '../lib/errors.js'
 import { SEARCH_FROM } from '../lib/listSearch.js'
+import { personToken } from '../lib/who.js'
 import { shortName } from '../lib/text.js'
 
 // Curated relationship choices. Family ones (dad/mom/…) make this person's
@@ -113,8 +114,16 @@ function MatchField({ person, onSave, revertRef }) {
 
 // One person: the balance and the groups it is made of, the all-time totals, and below them,
 // closed until asked for, how they are matched and what they are to you.
-function PersonDetail({ person, onPayments, onMatch, onRelationship, onDelete, onLeave, revertRef }) {
+function PersonDetail({ person, onPayments, onRemovePayee, onMatch, onRelationship, onDelete, onLeave, revertRef }) {
   const [settings, setSettings] = useState(false)
+  const settingsButton = useRef(null)
+  const [removing, setRemoving] = useState(null)
+  async function removePayee(payee) {
+    setRemoving(payee)
+    // Its button goes with it, and the keyboard would be nowhere.
+    if (await onRemovePayee(person, payee)) settingsButton.current?.focus()
+    setRemoving(null)
+  }
   const stats = person.stats ?? {}
   const parts = person.balance_by_group ?? []
   const matched = stats.matched ?? 0
@@ -148,11 +157,34 @@ function PersonDetail({ person, onPayments, onMatch, onRelationship, onDelete, o
             <Button onClick={() => onPayments(person)}>View {count(matched, 'transaction')}</Button>
           )}
           <div className="border-t border-rule pt-3">
-            <Button variant="ghost" className="-ml-3" aria-expanded={settings} onClick={() => setSettings(o => !o)}>
+            <Button ref={settingsButton} variant="ghost" className="-ml-3" aria-expanded={settings} onClick={() => setSettings(o => !o)}>
               Matching and relationship
             </Button>
             {settings && (
               <div className="mt-2 space-y-3">
+                {person.payees?.length > 0 && (
+                  <div>
+                    <h3 className="text-sm font-medium text-ink">Known by</h3>
+                    <ul>
+                      {person.payees.map(payee => (
+                        <li key={payee} className="flex items-center justify-between gap-3">
+                          <span className="min-w-0 text-sm text-muted [overflow-wrap:anywhere]">{payee}</span>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="-mr-3"
+                            aria-label={`Remove ${payee} from ${person.name}`}
+                            loading={removing === payee}
+                            disabled={removing !== null && removing !== payee}
+                            onClick={() => removePayee(payee)}
+                          >
+                            Remove
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 <MatchField person={person} onSave={val => onMatch(person, val)} revertRef={revertRef} />
                 <Field label="Relationship">
                   <Select
@@ -215,7 +247,7 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
   // A search goes with its box, so a list that grows again is not found still filtered.
   useEffect(() => { if (!searchable) setSearch('') }, [searchable])
   const shown = wanted
-    ? people.filter(p => [p.name, p.upi].some(v => v?.toLowerCase().includes(wanted)))
+    ? people.filter(p => [p.name, p.upi, ...(p.payees ?? [])].some(v => v?.toLowerCase().includes(wanted)))
     : people
   const person = shown.find(p => p.id === chosenId) ?? (wide ? shown[0] : null) ?? null
   const owed = people.filter(p => !isSettled(p.balance) && p.balance > 0).reduce((sum, p) => sum + p.balance, 0)
@@ -292,6 +324,19 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
     }
   }
 
+  // True once it is off them. Their totals change with it, so they are read again.
+  async function removePayee(p, payee) {
+    try {
+      const updated = await api.patch(`/people/${p.id}`, { remove_payee: payee })
+      say(`Removed ${shortName(payee)} from ${shortName(p.name)}`, updated.change_id)
+      reload()
+      return true
+    } catch (e) {
+      toast(couldnt('remove', e), 'error')
+      return false
+    }
+  }
+
   async function commitMatch(p, upi) {
     try {
       const updated = await api.patch(`/people/${p.id}`, { upi })
@@ -317,11 +362,11 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
   // Click-through: filter the transaction list to this person's matched rows.
   // Carries the display name in navigation state so the chip reads as a name.
   function viewTransactions(p) {
-    if (!p.upi) {
+    if (!personToken(p)) {
       toast('Add a statement match first so we can find their transactions', 'info')
       return
     }
-    navigate(txnFilterPath({ person: p.upi }), { state: { personName: p.name } })
+    navigate(txnFilterPath({ person: personToken(p) }), { state: { personName: p.name } })
   }
 
   const detail = person && (
@@ -330,6 +375,7 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
       revertRef={revertMatch}
       person={person}
       onPayments={p => { setChosenId(null); viewTransactions(p) }}
+      onRemovePayee={removePayee}
       onMatch={commitMatch}
       onRelationship={commitRelationship}
       onDelete={setDeleteTarget}

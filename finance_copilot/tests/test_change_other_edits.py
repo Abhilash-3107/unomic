@@ -173,6 +173,11 @@ CASES = {
         lambda c, conn: _call(c, "PATCH", "/api/groups/g1/members/t1", people=[
             conn.execute("SELECT id FROM people WHERE name = 'Kiran'").fetchone()[0]]),
         refused="used now"),
+    "name_payee": Case(
+        lambda c, conn: _call(c, "POST", "/api/people/who", transaction_ids=["t4"], name="Ravi", relationship="friend"),
+        lambda c, conn: _call(c, "PATCH", "/api/groups/g1/members/t1", people=[
+            conn.execute("SELECT id FROM people WHERE name = 'Ravi'").fetchone()[0]]),
+        left={"used since"}),
     "update_person": Case(
         lambda c, conn: _call(c, "PATCH", "/api/people/pe1", name="Meera S", relationship=None),
         lambda c, conn: _call(c, "PATCH", "/api/people/pe1", name="Meera R"),

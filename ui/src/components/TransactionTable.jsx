@@ -36,11 +36,31 @@ function DevSource({ txn, ann }) {
   return src !== 'pending' && <SourceLine source={src} confidence={quiet ? null : ann.confidence} />
 }
 
-function CategoryCell({ txn, ann }) {
+// The category, and where it can be changed, the button that opens the small box for it. Its
+// area reaches past the words, and on a touch screen down into the space under the line, never up over the name.
+function Category({ txn, ann, choose }) {
+  const pill = <CategoryPill txn={txn} ann={ann} />
+  if (!choose || choose.fixed(txn)) return pill
+  return (
+    <button
+      type="button"
+      data-category-of={txn.id}
+      aria-haspopup="dialog"
+      aria-expanded={choose.openId === txn.id}
+      onClick={event => choose.onChoose(txn, event.currentTarget)}
+      className="relative -mx-2 -mb-0.5 -mt-0.5 inline-flex min-w-0 max-w-[calc(100%+1rem)] rounded-control px-2 py-0.5 text-left hover:bg-hover aria-expanded:bg-hover pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-bottom-2 pointer-coarse:after:top-0"
+    >
+      {pill}
+      <span className="sr-only">, change category</span>
+    </button>
+  )
+}
+
+function CategoryCell({ txn, ann, choose }) {
   const devMode = useDevMode()
   return (
     <span className="flex flex-col items-start gap-0.5">
-      <CategoryPill txn={txn} ann={ann} />
+      <Category txn={txn} ann={ann} choose={choose} />
       {devMode && <DevSource txn={txn} ann={ann} />}
     </span>
   )
@@ -51,11 +71,12 @@ function CategoryCell({ txn, ann }) {
 // menu, so the category moves under the payee and the amount stays in view. Under 640px
 // each row also folds into a card (the kit's stacked mode). The account is named beside
 // the note when several are shown; the balance, the way it was paid and the subcategory
-// are on the transaction's own panel.
+// are on the transaction's own panel. `choose` makes each category a button of its own:
+// { onChoose(txn, button), openId, fixed(txn): this one cannot be changed from the row }.
 export default function TransactionTable({
   transactions, annotationMap = {}, activeId, onSelect,
   selectable = false, selected, onToggle, onToggleAll, selectAllRef, sort, order, onSort,
-  showAccount = false,
+  showAccount = false, choose,
 }) {
   const compact = useMediaQuery('(max-width: 1023px)')
   const stacked = useMediaQuery('(max-width: 639px)')
@@ -79,15 +100,28 @@ export default function TransactionTable({
     const ann = annotationMap[txn.id]
     // The words that hold a guess back are too long to share a line.
     const inLine = compact && !txn.waiting_on_pair
+    const date = stacked ? dateOf(txn) : undefined
+    const account = showAccount ? txn.account_label : undefined
+    // Beside the line and not in it, which cuts off what stands out of it.
+    const apart = inLine && choose && !choose.fixed(txn)
     return (
       <div className="min-w-0 flex-1 text-left">
-        <PaymentDetail
-          txn={txn}
-          date={stacked ? dateOf(txn) : undefined}
-          lead={inLine ? <CategoryPill txn={txn} ann={ann} /> : undefined}
-          account={showAccount ? txn.account_label : undefined}
-        />
-        {compact && !inLine && <div className="mt-1"><CategoryCell txn={txn} ann={ann} /></div>}
+        {apart ? (
+          <div className="flex min-w-0 items-center gap-1.5 text-sm text-muted">
+            {date && <><span className="shrink-0">{date}</span><span aria-hidden="true">·</span></>}
+            <Category txn={txn} ann={ann} choose={choose} />
+            {(txn.transfer || txn.note || account) && <span aria-hidden="true">·</span>}
+            <PaymentDetail txn={txn} account={account} className="flex-1" />
+          </div>
+        ) : (
+          <PaymentDetail
+            txn={txn}
+            date={date}
+            lead={inLine ? <CategoryPill txn={txn} ann={ann} /> : undefined}
+            account={account}
+          />
+        )}
+        {compact && !inLine && <div className="mt-1"><CategoryCell txn={txn} ann={ann} choose={choose} /></div>}
         {inLine && devMode && <DevSource txn={txn} ann={ann} />}
       </div>
     )
@@ -153,7 +187,7 @@ export default function TransactionTable({
     !compact && {
       key: 'category',
       header: 'Category',
-      cell: txn => <div className="w-56 @max-[48rem]:w-40"><CategoryCell txn={txn} ann={annotationMap[txn.id]} /></div>,
+      cell: txn => <div className="w-56 @max-[48rem]:w-40"><CategoryCell txn={txn} ann={annotationMap[txn.id]} choose={choose} /></div>,
     },
     {
       key: 'amount',

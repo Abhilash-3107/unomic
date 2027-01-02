@@ -71,12 +71,12 @@ _LABEL_COLUMNS = ("category", "subcategory", "category_id", "subcategory_id")
 # --- after the commit --------------------------------------------------------------------
 
 
-class _Taught(BaseModel):
+class Taught(BaseModel):
     reevaluated: list[dict] = Field(default_factory=list)
     reevaluation_failed: bool = False
 
 
-def _teach(conn: sqlite3.Connection, out: _Taught, change, decide: Callable[[], list[dict]]) -> None:
+def teach(conn: sqlite3.Connection, out: Taught, change, decide: Callable[[], list[dict]]) -> None:
     """Run `decide` (embed, then decide others again into this change) now or later. Its
     failure must not read as a failed edit, so the answer says it did not run."""
 
@@ -106,7 +106,7 @@ def _taught_one(transaction_id: str, change):
     return decide
 
 
-def _taught_many(transaction_ids: list[str], change):
+def taught_many(transaction_ids: list[str], change):
     def decide(conn):
         embed_transactions(conn, transaction_ids)
         if change.quiet:
@@ -117,7 +117,7 @@ def _taught_many(transaction_ids: list[str], change):
     return decide
 
 
-def _after_undo(conn: sqlite3.Connection, undone) -> None:
+def after_undo(conn: sqlite3.Connection, undone) -> None:
     """The labels made since that rested on what was undone are decided again, wherever
     the undo was asked for."""
     try:
@@ -316,7 +316,7 @@ class SetCategory:
         source: LabelSource = "manual"  # of a new label; not for agents
         shown: list[Shown] = Field(default_factory=list)  # for "answer", from a screen
 
-    class Output(_Taught):
+    class Output(Taught):
         updated: list[str] = Field(default_factory=list)
         unchanged: list[str] = Field(default_factory=list)  # named, already so, and not written
         skipped: list[str] = Field(default_factory=list)
@@ -358,7 +358,7 @@ class SetCategory:
                   if name in inp.model_fields_set}
         return SetCategory.Input(transaction_ids=ids, values=values)
 
-    after_undo = staticmethod(_after_undo)
+    after_undo = staticmethod(after_undo)
 
     @staticmethod
     def leave_out(inp: SetCategory.Input, ids: set[str]) -> SetCategory.Input:
@@ -373,7 +373,7 @@ class SetCategory:
             raise ActionError("invalid_input", "Name a category.")
         if inp.how == "answer":
             _refuse_answered_since(conn, inp.shown)
-            return SetCategory._answer(conn, inp.transaction_ids, values, change)
+            return SetCategory.answer(conn, inp.transaction_ids, values, change)
         tid = inp.transaction_ids[0]
         who, name = _who(conn, [tid]), _name(conn, tid)
         if inp.how == "new":
@@ -398,7 +398,7 @@ class SetCategory:
         return SetCategory.Output(updated=[tid])
 
     @staticmethod
-    def _answer(conn, transaction_ids, values, change) -> SetCategory.Output:
+    def answer(conn, transaction_ids, values, change) -> SetCategory.Output:
         """One answer for a group applies to all of it or none: a transaction in a closed
         month refuses the whole request. One that is gone is skipped."""
         category_id, subcategory_id = _checked_ids(conn, values["category"], values.get("subcategory"))
@@ -489,9 +489,9 @@ class SetCategory:
             if inp.how == "new":
                 embed_transaction(conn, inp.transaction_ids[0])
             return
-        decide = _taught_many if inp.how == "answer" else _taught_one
+        decide = taught_many if inp.how == "answer" else _taught_one
         target = out.updated if inp.how == "answer" else out.updated[0]
-        _teach(conn, out, change, decide(target, change))
+        teach(conn, out, change, decide(target, change))
 
 
 @action(name="set_tags", effect="write", summary="Set the tags on one transaction",
@@ -511,7 +511,7 @@ class SetTags:
     def from_agent(conn, inp) -> SetTags.Input:
         return SetTags.Input(**inp.model_dump())
 
-    class Output(_Taught):
+    class Output(Taught):
         transaction_id: str
 
     @staticmethod
@@ -524,7 +524,7 @@ class SetTags:
     def follow_up(conn, inp, out, change) -> None:
         """The transaction is embedded again (when matching is on) with its label, and the
         machine labels it could change are decided again, never by the sorting model."""
-        _teach(conn, out, change, _taught_one(inp.transaction_id, change))
+        teach(conn, out, change, _taught_one(inp.transaction_id, change))
 
 
 # --- confirm_guess -----------------------------------------------------------------------
@@ -570,7 +570,7 @@ class ConfirmGuess:
         # Otherwise exactly one, whoever labelled it, as long as the category still is.
         guesses_only: bool = True
 
-    class Output(_Taught):
+    class Output(Taught):
         updated: list[str]
 
     class AgentInput(ActionInput):
@@ -604,7 +604,7 @@ class ConfirmGuess:
                 "Only guesses waiting to be checked can be confirmed. search_payments with state guessed lists them.")
         return ConfirmGuess.Input(items=items)
 
-    after_undo = staticmethod(_after_undo)
+    after_undo = staticmethod(after_undo)
 
     @staticmethod
     def leave_out(inp: ConfirmGuess.Input, ids: set[str]) -> ConfirmGuess.Input:
@@ -643,7 +643,7 @@ class ConfirmGuess:
         labels they could change are decided again, never by the sorting model. When an
         assistant's one change covers several payees, nothing is decided again."""
         if not inp.guesses_only:
-            _teach(conn, out, change, _taught_one(out.updated[0], change))
+            teach(conn, out, change, _taught_one(out.updated[0], change))
             return
 
         def decide(own):
@@ -657,7 +657,7 @@ class ConfirmGuess:
                 own, out.updated, [c for c in candidates if c not in out.updated and c not in change.left_out],
                 change.extend)
 
-        _teach(conn, out, change, decide)
+        teach(conn, out, change, decide)
 
 
 # --- apply_to_similar --------------------------------------------------------------------
@@ -669,8 +669,9 @@ class ApplyToSimilar:
     class Input(ActionInput):
         annotation_id: str
         transaction_ids: list[str]
+        own: bool = False  # the person's earlier answers too, each ticked by them; not for agents
 
-    class Output(_Taught):
+    class Output(Taught):
         applied: int
         skipped: int
 
@@ -686,7 +687,7 @@ class ApplyToSimilar:
             raise ActionError("not_found", "That transaction has no category to copy.")
         return ApplyToSimilar.Input(annotation_id=donor["id"], transaction_ids=inp.transaction_ids)
 
-    after_undo = staticmethod(_after_undo)
+    after_undo = staticmethod(after_undo)
 
     @staticmethod
     def leave_out(inp: ApplyToSimilar.Input, ids: set[str]) -> ApplyToSimilar.Input:
@@ -695,7 +696,8 @@ class ApplyToSimilar:
     @staticmethod
     def apply(conn, inp, change) -> ApplyToSimilar.Output:
         """Each target is a human decision (the person selected it). Only machine labels
-        outside closed months are overwritten."""
+        outside closed months are overwritten, and with `own` the person's own."""
+        replaced = MACHINE_SOURCES | VERIFIED_SOURCES if inp.own else MACHINE_SOURCES
         donor = conn.execute("SELECT * FROM annotations WHERE id = ?", (inp.annotation_id,)).fetchone()
         if donor is None:
             raise ActionError("not_found", CHANGED_ELSEWHERE)
@@ -715,7 +717,7 @@ class ApplyToSimilar:
         skipped, moved = 0, False
         for tid in inp.transaction_ids:
             target = get_annotation_by_transaction(conn, tid)
-            if target is None or target["source"] not in MACHINE_SOURCES or tid in frozen or tid in targets:
+            if target is None or target["source"] not in replaced or tid in frozen or tid in targets:
                 skipped += 1
                 continue
             targets[tid] = target
@@ -732,7 +734,7 @@ class ApplyToSimilar:
 
     @staticmethod
     def follow_up(conn, inp, out, change) -> None:
-        _teach(conn, out, change, _taught_many(list(inp.transaction_ids), change))
+        teach(conn, out, change, taught_many(list(inp.transaction_ids), change))
 
 
 # --- set aside ---------------------------------------------------------------------------

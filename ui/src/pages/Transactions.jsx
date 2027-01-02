@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, Fragment } from 'react'
-import { useSearchParams, useLocation } from 'react-router-dom'
+import { useSearchParams, useLocation, useNavigate } from 'react-router-dom'
 import { X } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { useToast } from '../contexts/ToastContext.jsx'
@@ -9,10 +9,13 @@ import PeriodPicker from '../components/PeriodPicker.jsx'
 import AccountFilter from '../components/AccountFilter.jsx'
 import TransactionTable from '../components/TransactionTable.jsx'
 import AnnotationPanel from '../components/AnnotationPanel.jsx'
+import CategoryBox from '../components/CategoryBox.jsx'
+import PropagateDialog from '../components/PropagateDialog.jsx'
+import WhoIsThis from '../components/WhoIsThis.jsx'
 import Amount from '../components/Amount.jsx'
 import { usePrivacy } from '../contexts/PrivacyContext.jsx'
 import {
-  Button, Checkbox, Drawer, EmptyState, Field, InlineError, Input, Page, PageHeader, SearchInput, Select, Skeleton,
+  Button, Checkbox, Dialog, Drawer, EmptyState, Field, InlineError, Input, Page, PageHeader, SearchInput, Select, Skeleton,
 } from '../components/ui'
 import { useMediaQuery } from '../lib/useMediaQuery.js'
 import { sourceFilterOptions } from '../lib/sources.js'
@@ -21,12 +24,18 @@ import { couldnt } from '../lib/errors.js'
 import { count } from '../lib/plural.js'
 import { useMonthStates } from '../contexts/MonthStatesContext.jsx'
 import { useLoad } from '../lib/useLoad.js'
+import { announceDecided, useOnUndone } from '../lib/undone.js'
 import { useAutoRefresh } from '../lib/useAutoRefresh.js'
 import { inOrder, mergeRows } from '../lib/mergeRows.js'
 import { useChangeMessage } from '../lib/undo.js'
-import { closedMessage, monthName, monthOf, monthTitle } from '../lib/months.js'
+import { checkPath, closedMessage, monthName, monthOf, monthTitle } from '../lib/months.js'
 import { shortName } from '../lib/text.js'
 import { categoryName } from '../lib/categoryName.js'
+import { labelOf } from '../lib/categoryOptions.js'
+import { isRealCategory } from '../lib/checkGroups.js'
+import { differing, giveToOthers, othersMessage } from '../lib/samePayee.js'
+import { findWho, isFamily, labelAfter, whoMessage } from '../lib/who.js'
+import { useWho } from '../lib/useWho.js'
 
 const PAGE_SIZE = 500
 // The most the server gives at once.
@@ -111,6 +120,12 @@ function unpairMessage({ to_sort: waiting = [], account_labels: labels = {} }) {
 
 const NO_SOURCES = new Set()
 
+// The app's own guess at a transaction that still waits for an answer, first in its box.
+function guessOf(txn, ann) {
+  if (!(txn.guess || txn.waiting_on_pair) || !isRealCategory(ann?.category)) return []
+  return [{ category: ann.category, subcategory: ann.subcategory || null, reason: txn.waiting_reason ?? 'Our best guess' }]
+}
+
 const fieldsOf = full => Object.fromEntries([...NAME_FIELDS, ...LABEL_FIELDS].map(f => [f, full[f]]))
 
 // Where the rows in sight stand in the window, so that a list read again can be put back
@@ -135,6 +150,8 @@ function putBack({ scroller, rows }) {
     return
   }
 }
+
+const PERSON_ID = /^[0-9A-Z]{26}$/
 
 export default function Transactions() {
   const toast = useToast()
@@ -343,7 +360,7 @@ export default function Transactions() {
     // A row that leaves pulls up those below it, so the ones above the pointer wait for it.
     const inSight = pointed.current ? placeOfRows().rows.map(([txnId]) => txnId) : []
     const above = inSight.slice(0, inSight.indexOf(pointed.current) + 1)
-    return new Set([...selectedNow.current, activeIdRef.current, rowOf(document.activeElement), ...above].filter(Boolean))
+    return new Set([...selectedNow.current, activeIdRef.current, boxNow.current, rowOf(document.activeElement), ...above].filter(Boolean))
   }
   // Whether rows are on the screen only because they are in use.
   const keeping = useRef(false)
@@ -579,8 +596,15 @@ export default function Transactions() {
     // cold link the chip reads what the server calls the payee once rows load.
     setPayeeFilter(payeeKeys.length ? { keys: payeeKeys, name: location.state?.payeeName ?? null } : null)
     // A person label may ride along in navigation state so the chip reads as a
-    // name; on a cold link we only have the token, which is a fine chip label.
-    setPersonFilter(person ? { token: person, name: location.state?.personName ?? person } : null)
+    // name; on a cold link an id is looked up, and the words of an older link read as themselves.
+    const personName = location.state?.personName ?? (PERSON_ID.test(person ?? '') ? null : person)
+    setPersonFilter(person ? { token: person, name: personName } : null)
+    if (person && !personName) {
+      api.get('/people').then(people => {
+        const name = people.find(p => p.id === person)?.name
+        setPersonFilter(now => (now?.token === person ? { ...now, name } : now))
+      }).catch(() => {})
+    }
     setSearch(q ?? '')
     setDebouncedSearch(q ?? '') // skip the debounce so the load isn't briefly unfiltered
     if (m && m !== periodMonth) setMonth(m)
@@ -818,6 +842,139 @@ export default function Transactions() {
     refreshName(txnId) // and a new merchant can change what the row is called
   }
 
+  // The small box at a row's category: { id, anchor: its button }.
+  const navigate = useNavigate()
+  const [box, setBox] = useState(null)
+  const boxed = box && transactions.find(t => t.id === box.id)
+  const boxNow = useRef(null)
+  const here = useRef(true)
+  useEffect(() => {
+    here.current = true
+    return () => { here.current = false }
+  }, [])
+  boxNow.current = box?.id ?? null
+  // "Who is this?" about an answer just given: { found, txn, label, said, changes, annotationId },
+  // asked in the box of that row while it is open (`inBox`), else in a dialog.
+  const { who, ask: askWho, skip: skipWho, answer: answerWho, drop: dropWho } = useWho({
+    onSkip: w => {
+      closeBoxOf(w)
+      sayAnswer(w.txn, w.said, w.changes)
+      offerOthers(w)
+    },
+    onAnswer: answeredWho,
+    onFail: (w, e) => sayAnswer(w.txn, `${w.said}${w.said.endsWith('.') ? '' : '.'} ${couldnt('save who it is', e)}`, w.changes, { type: 'error' }),
+    onLeave: w => sayAnswer(w.txn, w.said, w.changes),
+  })
+  const closeBoxOf = w => { if (w.inBox) setBox(open => (open?.id === w.txn.id ? null : open)) }
+  const [propagate, setPropagate] = useState(null) // { annotationId, label, items }
+  const [applying, setApplying] = useState(false)
+  // What was undone, so that no message offers more about it.
+  const undone = useRef(new Set())
+  useOnUndone(({ ids }) => { for (const id of ids) undone.current.add(id) })
+
+  const sayAnswer = (txn, message, changes, options) => say(message, changes, { key: `category ${txn.id}`, ...options })
+
+  // A row drawn in another way after its answer has another button; a row that left has none.
+  useLayoutEffect(() => {
+    if (!box || box.anchor.isConnected) return
+    const anchor = document.querySelector(`[data-category-of="${CSS.escape(box.id)}"]`)
+    setBox(anchor && { ...box, anchor })
+    // The category stands as it was saved.
+    if (!anchor) dropWho()
+  }, [box, transactions, annotationMap, dropWho])
+
+  // One closed month or pair keeps its category here; its panel says why, and takes a pair apart.
+  const choose = {
+    openId: box?.id,
+    fixed: txn => Boolean(txn.transfer) || isClosed(monthOf(txn.txn_date)),
+    onChoose: (txn, anchor) => setBox(open => (open?.id === txn.id ? null : { id: txn.id, anchor })),
+  }
+
+  // The payee's others that the app put in another category: offered, never changed unasked.
+  async function offerOthers({ txn, annotationId, label, said, changes, own = false }) {
+    if (!annotationId) return
+    const items = await differing(annotationId, { samePayee: true, own })
+    if (!items.length || changes.some(id => undone.current.has(id))) return
+    sayAnswer(txn, `${said}${said.endsWith('.') ? '' : '.'} ${othersMessage(items.length)}`, changes, {
+      also: { label: 'Change them too', onClick: () => setPropagate({ annotationId, items, label: labelOf(label) }) },
+    })
+  }
+
+  // The category picked in the box. Refused with the reason, for the box to say.
+  async function answerFromBox(txn, { category, subcategory }) {
+    const label = { category, subcategory }
+    const ann = annotationMap[txn.id]
+    const asking = findWho(txn.id, label)
+    let res
+    try {
+      res = await api.post('/annotations/bulk-label', {
+        transaction_ids: [txn.id],
+        label,
+        // Refused when the person has answered it elsewhere since.
+        seen: [{ transaction_id: txn.id, category: ann?.category ?? null, subcategory: ann?.subcategory || null, source: ann?.source ?? null }],
+      })
+    } catch (e) {
+      if (e.status === 409) await refreshPayments([txn.id])
+      throw e
+    }
+    const again = res.reevaluated ?? []
+    const also = again.filter(r => r.resolved).length
+    const said = `Categorised ${shortName(txn.payee || txn.raw_description)} as ${labelOf(label)}`
+      + (also ? `. ${count(also, 'similar transaction')} ${also === 1 ? 'was' : 'were'} categorised too.` : '')
+    const changes = [res.change_id].filter(Boolean)
+    const [full] = await refreshPayments([...new Set([txn.id, ...again.map(r => r.transaction_id)])])
+    const answer = { txn, label, said, changes, annotationId: full?.annotation_id }
+    const found = await asking
+    // Before that question nothing is said: the message would lie over its answers.
+    if (found && boxNow.current === txn.id) {
+      askWho({ ...answer, found, transactionIds: [txn.id], inBox: true })
+      return
+    }
+    sayAnswer(txn, said, changes)
+    if (boxNow.current === txn.id) setBox(null)
+    offerOthers(answer)
+  }
+
+  async function savedFromPanel(txnId, saved, { said, changes, asks }) {
+    const txn = transactions.find(t => t.id === txnId) ?? activeTxn
+    applySavedAnnotation(txnId, saved)
+    if (!asks) return
+    const label = { category: saved.category, subcategory: saved.subcategory || null }
+    askOrSay(await findWho(txnId, label), { txn, label, said, changes, annotationId: saved.id })
+  }
+
+  function askOrSay(found, answer, options) {
+    if (found && here.current) askWho({ ...answer, found, transactionIds: [answer.txn.id] })
+    else sayAnswer(answer.txn, answer.said, answer.changes, options)
+  }
+
+  // One Undo takes back the category and who it is, the last made first.
+  async function answeredWho(w, res) {
+    closeBoxOf(w)
+    const said = whoMessage(res)
+    const changes = [...w.changes, res.change_id].filter(Boolean)
+    sayAnswer(w.txn, said, changes)
+    const label = labelAfter(res)
+    // Any of their other transactions may say something else now.
+    await refreshPayments([w.txn.id])
+    announceDecided()
+    if (label && !res.stayed.length) offerOthers({ ...w, label, said, changes, own: true })
+  }
+
+  async function applyPropagation(ids) {
+    setApplying(true)
+    try {
+      const res = await giveToOthers(propagate, ids)
+      say(`Fixed ${count(res.applied, 'similar transaction')}`, res.change_id)
+      announceDecided(ids)
+    } catch (e) {
+      toast(couldnt('apply', e), 'error')
+    } finally {
+      setApplying(false)
+      setPropagate(null)
+    }
+  }
+
   // Re-read payments whose labels changed together (a pair, an unpair, an undo of
   // either) and patch the loaded rows and the open panel where they stand, so the
   // page keeps its place and its selection.
@@ -838,6 +995,7 @@ export default function Transactions() {
     if (open) showRecord(open)
     loadFacets()
     figuresLatest.current()
+    return found
   }
 
   // After any undo. A few rows that are all on screen are patched where they stand; anything
@@ -854,13 +1012,19 @@ export default function Transactions() {
   // `noted` is a note the panel saved on the same press: one Undo takes back both.
   async function confirmGuess(txn, annotation, noted) {
     try {
+      const label = { category: annotation.category, subcategory: annotation.subcategory || null }
+      const asking = findWho(txn.id, label)
       const res = await api.post(`/annotations/${annotation.id}/confirm`, { category: annotation.category })
       // The answer can settle others that waited on it: they are read again with it.
       const ids = [txn.id, ...(res.reevaluated ?? []).map(r => r.transaction_id)]
       closePanel()
       await refreshPayments(ids)
       const also = noted ? ` and ${noted.done} your note` : ''
-      say(`Confirmed ${shortName(txn.payee || txn.raw_description)} as ${annotation.category}${also}`, [noted?.changeId, res.change_id], { done: 'Back to a best guess' })
+      askOrSay(await asking, {
+        txn, label, annotationId: annotation.id,
+        said: `Confirmed ${shortName(txn.payee || txn.raw_description)} as ${annotation.category}${also}`,
+        changes: [noted?.changeId, res.change_id].filter(Boolean),
+      }, { done: 'Back to a best guess' })
       return true
     } catch (e) {
       // 409: the category changed under the panel. Show what it is now.
@@ -1056,7 +1220,7 @@ export default function Transactions() {
       label: `Payee: ${payeeFilter.name ?? transactions.find(t => t.payee_all)?.payee_all ?? payeeFilter.keys[0]}`,
       clear: () => setPayeeFilter(null),
     },
-    personFilter && { key: 'person', label: `Person: ${personFilter.name}`, clear: () => setPersonFilter(null) },
+    personFilter && { key: 'person', label: personFilter.name ? `Person: ${personFilter.name}` : 'One person', clear: () => setPersonFilter(null) },
   ].filter(Boolean)
 
   // A removed chip takes its button with it: focus goes to the chip now in its place, or to
@@ -1221,6 +1385,7 @@ export default function Transactions() {
               sort={sort}
               order={order}
               onSort={toggleSort}
+              choose={choose}
             />
           </div>
           {moreError && (
@@ -1236,13 +1401,41 @@ export default function Transactions() {
         </>
       )}
 
+      {boxed && (
+        <CategoryBox
+          key={boxed.id}
+          anchor={box.anchor}
+          beside={box.anchor.closest('tr')}
+          title={who?.inBox ? 'Who is this?' : `Category for ${boxed.payee || boxed.raw_description}`}
+          suggestions={guessOf(boxed, annotationMap[boxed.id])}
+          value={boxed.waiting_on_pair ? null : annotationMap[boxed.id]}
+          onPick={label => answerFromBox(boxed, label)}
+          onClose={who?.inBox ? skipWho : () => setBox(null)}
+          question={who?.inBox && <WhoIsThis shield found={who.found} family={isFamily(who.label)} onAnswer={answerWho} onSkip={skipWho} />}
+        >
+          {boxed.waiting_on_pair && !boxed.waiting_reason && (
+            <Button variant="ghost" size="sm" className="-ml-3" onClick={() => navigate(checkPath(null, monthOf(boxed.txn_date)))}>
+              Look for its pair in Check
+            </Button>
+          )}
+        </CategoryBox>
+      )}
+      {who && !who.inBox && (
+        <Dialog open size="sm" title="Who is this?" onClose={skipWho} closable={false}>
+          <WhoIsThis found={who.found} family={isFamily(who.label)} onAnswer={answerWho} onSkip={skipWho} />
+        </Dialog>
+      )}
+      {propagate && (
+        <PropagateDialog propagate={propagate} onApply={applyPropagation} onDismiss={() => setPropagate(null)} applying={applying} />
+      )}
+
       {/* Annotation panel */}
       {activeTxn && (
         <AnnotationPanel
           txn={activeTxn}
           annotation={activeAnnotation}
           onClose={closePanel}
-          onSaved={applySavedAnnotation}
+          onSaved={savedFromPanel}
           onRenamed={applyRename}
           onNoted={updated => applyRename(updated, 'payment')}
           onUnpair={unpairPayment}

@@ -16,6 +16,7 @@ import { ALL_TIME } from '../contexts/PeriodContext.jsx'
 import { OPEN_PALETTE_EVENT, PALETTE_KEY } from '../lib/shortcuts.js'
 import { Kbd } from './ui'
 import oldNames from '../lib/oldNames.json'
+import { personToken } from '../lib/who.js'
 import { SETTINGS_VIEWS } from '../lib/legacyRoutes.jsx'
 
 // Static destinations, searchable by label and by the names they had before (lib/oldNames.json:
@@ -165,9 +166,9 @@ function Palette({ onClose }) {
       key: `person:${p.id}`,
       icon: Users,
       label: p.name,
-      meta: p.upi ? 'person' : 'person · no match set',
-      run: () => p.upi
-        ? navigate(txnFilterPath({ person: p.upi, month: ALL_TIME }), { state: { personName: p.name } })
+      meta: personToken(p) ? 'person' : 'person · no match set',
+      run: () => personToken(p)
+        ? navigate(txnFilterPath({ person: personToken(p), month: ALL_TIME }), { state: { personName: p.name } })
         : navigate('/people'),
     }))
 

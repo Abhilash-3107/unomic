@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent, within, waitFor, act } from '@testing-library/react'
+import { cleanup, render, screen, fireEvent, within, waitFor, act } from '@testing-library/react'
 import { MemoryRouter } from '../test/router.jsx'
 
-const { mockApi } = vi.hoisted(() => ({ mockApi: { get: vi.fn(), post: vi.fn() } }))
+const { mockApi } = vi.hoisted(() => ({ mockApi: { get: vi.fn(), post: vi.fn(), patch: vi.fn() } }))
 vi.mock('../lib/api.js', () => ({ api: mockApi, ApiError: class extends Error {} }))
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }))
 vi.mock('../contexts/ToastContext.jsx', () => ({ useToast: () => toast }))
@@ -11,6 +11,7 @@ vi.mock('../contexts/AnnotationJobContext.jsx', () => ({ useAnnotationJob: () =>
 vi.mock('../contexts/PrivacyContext.jsx', () => ({ usePrivacy: () => ({ hidden: false }) }))
 vi.mock('../contexts/LedgerContext.jsx', () => ({ useLedger: () => ({ multiple: false }) }))
 
+import { announceDecided } from '../lib/undone.js'
 import ReviewQueue from './ReviewQueue.jsx'
 
 let nextId = 0
@@ -556,6 +557,198 @@ describe('Check with more than five waiting', () => {
     fireEvent.keyDown(window, { key: 'Enter' })
     fireEvent.keyDown(window, { key: 's' })
     expect(mockApi.post).not.toHaveBeenCalled()
+  })
+})
+
+describe('Who is this?', () => {
+  const PEER = { category: 'Transfers', subcategory: 'Peer Transfer' }
+  const FAMILY = { category: 'Transfers', subcategory: 'Family' }
+  let posts
+  let answered
+  beforeEach(() => {
+    toast.clear = vi.fn()
+    localStorage.clear()
+    posts = []
+    answered = body => Promise.resolve({
+      person: { id: 'p1', name: body.name, relationship: body.relationship }, label: body.relationship === 'family' ? FAMILY : PEER,
+      moved: [...body.transaction_ids, 'x1', 'x2'], stayed: [], consequence: null, change_id: 'person',
+    })
+    const get = mockApi.get.getMockImplementation()
+    mockApi.get.mockImplementation(path => {
+      if (path === '/categories') {
+        return Promise.resolve([
+          { id: 1, name: 'Transfers', parent_id: null }, { id: 2, name: 'Peer Transfer', parent_id: 1 }, { id: 3, name: 'Family', parent_id: 1 },
+        ])
+      }
+      if (path.startsWith('/people/suggest')) return Promise.resolve({ payee: '=moreau', name: 'Moreau', existing: null, namesake: null })
+      return get(path)
+    })
+    mockApi.post.mockImplementation((path, body) => {
+      posts.push([path, body])
+      if (path === '/annotations/bulk-label') {
+        queue = queue.filter(it => !body.transaction_ids.includes(it.transaction_id))
+        return Promise.resolve({ updated: 1, reevaluated: [], change_id: `label ${body.label.subcategory}` })
+      }
+      if (path === '/people/who') return answered(body)
+      if (path === '/annotations/confirm-guesses') {
+        queue = queue.filter(it => !body.items.some(i => i.transaction_id === it.transaction_id))
+        return Promise.resolve({ updated: body.items.length, reevaluated: [], change_id: 'yes' })
+      }
+      return Promise.resolve({ restored: 1 })
+    })
+  })
+  const openBox = async name => {
+    fireEvent.click(within(row(name)).getByRole('button', { name: 'Change' }))
+    return screen.findByRole('dialog', { name: /^Category for/ })
+  }
+  const pick = async name => {
+    const box = await openBox(name)
+    const option = await within(box).findByRole('option', { name: 'Transfers > Peer Transfer' })
+    await act(async () => { fireEvent.click(option) })
+  }
+  const press = name => act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: 'Who is this?' })).getByRole('button', { name })) })
+
+  it('is asked in the same box, once the category is saved, with the row still there', async () => {
+    await renderCheck()
+    await pick('MOREAU')
+    expect(posts.map(p => p[0])).toEqual(['/annotations/bulk-label'])
+    expect(screen.getByRole('dialog', { name: 'Who is this?' })).toBeInTheDocument()
+    expect(screen.queryByRole('option')).not.toBeInTheDocument()
+    expect(row('MOREAU')).toBeInTheDocument()
+    // The message would lie over the answers, so it waits for the question.
+    expect(toast).not.toHaveBeenCalled()
+    expect(toast.clear).toHaveBeenCalledWith()
+    await press('Skip')
+    expect(toast.mock.calls.at(-1)[0]).toMatch(/^Categorised as Transfers > Peer Transfer/)
+    expect(toast.mock.calls.at(-1)[2].action.label).toBe('Undo')
+  })
+
+  it('answers with one press, and one Z takes back the category and the person, last made first', async () => {
+    await renderCheck()
+    await pick('MOREAU')
+    await press('Family')
+    expect(posts.map(p => p[0])).toEqual(['/annotations/bulk-label', '/people/who'])
+    expect(posts[1][1]).toEqual({ transaction_ids: ['t5'], name: 'Moreau', relationship: 'family', known_id: null })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('listitem', { name: 'MOREAU' })).not.toBeInTheDocument()
+    expect(toast.mock.calls.at(-1)[0]).toBe('Moreau is in People as family. 3 transactions are now Family.')
+    await waitFor(() => expect(row('MYSTERY')).toHaveFocus())
+    await act(async () => { fireEvent.keyDown(window, { key: 'z' }) })
+    expect(posts.slice(2).map(p => p[0])).toEqual(['/changes/person/undo', '/changes/label Peer Transfer/undo'])
+  })
+
+  it('goes with one press of Skip, or beside it, and is not asked again', async () => {
+    queue = [...sixAndMore(), card('MOREAU', { group_key: 'MOREAU|credit', debit_credit: 'credit', payee: 'MOREAU 2' })]
+    await renderCheck()
+    await pick('MOREAU')
+    await act(async () => { fireEvent.click(document.querySelector('[data-who-shield]')) })
+    expect(screen.queryByRole('listitem', { name: 'MOREAU' })).not.toBeInTheDocument()
+    await waitFor(() => expect(row('MYSTERY')).toHaveFocus())
+    await pick('MOREAU 2')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(posts.map(p => p[0])).toEqual(['/annotations/bulk-label', '/annotations/bulk-label'])
+  })
+
+  it('goes with its row when the list is read again, and the answer is said', async () => {
+    await renderCheck()
+    await pick('MOREAU')
+    await act(async () => { announceDecided(['t9']) })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('listitem', { name: 'MOREAU' })).not.toBeInTheDocument()
+    expect(toast.mock.calls.map(c => c[0])).toEqual(['Categorised as Transfers > Peer Transfer'])
+  })
+
+  it('is asked in a dialog after the card, once the last card is answered too, before the finish', async () => {
+    queue = [card('MOREAU', { payee_kind: 'person', suggestions: [{ ...PEER, reason: 'You chose this once' }] })]
+    await renderCheck()
+    await act(async () => { fireEvent.keyDown(window, { key: '1' }) })
+    await act(async () => { fireEvent.keyDown(window, { key: 'Enter' }) })
+    expect(screen.getByRole('dialog', { name: 'Who is this?' })).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: /Payment to/ })).not.toBeInTheDocument()
+    await press('Friend')
+    expect(posts.map(p => p[0])).toEqual(['/annotations/bulk-label', '/people/who'])
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(toast.mock.calls.at(-1)[2].action.changes).toEqual(['label Peer Transfer', 'person'])
+  })
+
+  const guess = (category = 'Transfers', subcategory = 'Peer Transfer') => queue.map(it => (it.group_key?.startsWith('MOREAU') ? { ...it, category, subcategory } : it))
+
+  it('is asked after a single Yes too, with what was saved in the row, and never after Confirm many', async () => {
+    queue = sixAndMore()
+    queue = guess()
+    await renderCheck()
+    const item = row('MOREAU')
+    await act(async () => { fireEvent.click(within(item).getByRole('button', { name: 'Yes' })) })
+    expect(screen.getByRole('dialog', { name: 'Who is this?' })).toBeInTheDocument()
+    expect(row('MOREAU')).toHaveTextContent('Peer Transfer')
+    expect(row('MOREAU')).not.toHaveTextContent('?')
+    expect(within(row('MOREAU')).queryByRole('button', { name: 'Yes' })).not.toBeInTheDocument()
+    await press('Friend')
+    expect(posts.map(p => p[0])).toEqual(['/annotations/confirm-guesses', '/people/who'])
+    expect(toast.mock.calls.at(-1)[2].action.changes).toEqual(['yes', 'person'])
+    await waitFor(() => expect(row('MYSTERY')).toHaveFocus())
+    posts.length = 0
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Confirm \d/ })) })
+    expect(posts).toHaveLength(1)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('counts the answered row no more while its question is open', async () => {
+    queue = [...sixAndMore().map(it => (it.payee === 'BAKERY' ? { ...it, ...PEER } : it))]
+    await renderCheck()
+    const shown = () => [screen.getByRole('heading', { level: 1 }), screen.getByRole('button', { name: /^Confirm \d/ })]
+      .map(el => Number(el.textContent.match(/\d+/)[0]))
+    expect(shown()).toEqual([6, 3])
+    await act(async () => { fireEvent.click(within(row('BAKERY')).getByRole('button', { name: 'Yes' })) })
+    expect(screen.getByRole('dialog', { name: 'Who is this?' })).toBeInTheDocument()
+    expect(row('BAKERY')).toBeInTheDocument()
+    expect(shown()).toEqual([4, 1])
+  })
+
+  it('has one answer after Family', async () => {
+    await renderCheck()
+    const option = await within(await openBox('MOREAU')).findByRole('option', { name: 'Transfers > Family' })
+    await act(async () => { fireEvent.click(option) })
+    expect(within(screen.getByRole('dialog')).getAllByRole('button').map(b => b.textContent)).toEqual(['Add as family', 'Skip'])
+  })
+
+  it('stays while it saves, whatever asks it to close, and says why when it was not saved', async () => {
+    let refuse
+    answered = () => new Promise((_, reject) => { refuse = reject })
+    await renderCheck()
+    await pick('MOREAU')
+    await press('Friend')
+    const box = screen.getByRole('dialog', { name: 'Who is this?' })
+    fireEvent.keyDown(box, { key: 'Escape' })
+    fireEvent.click(document.querySelector('[data-who-shield]'))
+    expect(screen.getByRole('dialog', { name: 'Who is this?' })).toBeInTheDocument()
+    await act(async () => { refuse(new Error('down')) })
+    expect(within(screen.getByRole('dialog')).getByLabelText('Name')).toHaveAccessibleDescription(/Couldn't save that/)
+    expect(localStorage.getItem('fc_who_asked')).toBeNull()
+  })
+
+  it('gives the message with its Undo when the page is left with the question open', async () => {
+    await renderCheck()
+    await pick('MOREAU')
+    await act(async () => { cleanup() })
+    expect(toast.mock.calls.at(-1)[0]).toMatch(/^Categorised as Transfers > Peer Transfer/)
+    expect(toast.mock.calls.at(-1)[2].action.label).toBe('Undo')
+  })
+
+  it("offers the payee's others after an answer, the person's own earlier ones with them", async () => {
+    const get = mockApi.get.getMockImplementation()
+    const other = { transaction_id: 'x9', payee: 'MOREAU', txn_date: '2026-09-04', amount: 90, debit_credit: 'debit', category: 'Shopping', differs: true, own: true }
+    mockApi.get.mockImplementation(path => (path.includes('/similar') ? Promise.resolve(path.includes('own=true') ? [other] : []) : get(path)))
+    await renderCheck()
+    await pick('MOREAU')
+    await press('Friend')
+    await waitFor(() => expect(toast.mock.calls.at(-1)[0]).toMatch(/^Moreau is in People as a friend\. 3 transactions are now Peer Transfer\. 1 other .*in another category\.$/))
+    const { also, action } = toast.mock.calls.at(-1)[2]
+    expect(action.changes).toEqual(['label Peer Transfer', 'person'])
+    await act(async () => { also.onClick() })
+    expect(screen.getByText(/currently Shopping, your own answer/)).toBeInTheDocument()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Apply to 1 transaction' })) })
+    expect(posts.at(-1)[1]).toEqual({ transaction_ids: ['x9'], own: true })
   })
 })
 

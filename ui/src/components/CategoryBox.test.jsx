@@ -210,6 +210,13 @@ describe('CategoryBox', () => {
       expect(toast.mock.calls).toEqual([['Category for KIOSK was not saved. That month is closed.', 'error', { duration: 0 }]])
     })
 
+    it('has no Close on a phone while it asks a question, which has its own way out', async () => {
+      window.matchMedia = query => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} })
+      await open(undefined, { question: <button type="button">Skip</button> })
+      expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Skip' })).toBeInTheDocument()
+    })
+
     it('says a failure as a message when the whole page has gone', async () => {
       const first = later()
       const { user, box } = await open(() => first.promise)

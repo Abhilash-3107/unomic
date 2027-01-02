@@ -14,7 +14,7 @@ from finance_copilot.config import settings
 from finance_copilot.db.connection import get_connection, get_migrated_db
 from finance_copilot.db.queries import people
 from finance_copilot.db.queries.app_settings import set_you
-from finance_copilot.db.queries.people import matched_transaction_ids, person_token_matches
+from finance_copilot.db.queries.people import person_token_matches
 from finance_copilot.models.annotation import AnnotationCreate, ReasoningTrace
 from finance_copilot.pipeline import annotate
 from finance_copilot.pipeline.annotate import auto_annotate
@@ -759,110 +759,3 @@ def test_the_numbers_of_a_person_ask_about_each_payee_once(app, monkeypatch):
     monkeypatch.setattr(people, "person_token_matches", lambda *a: asked.append(a) or real(*a))
     [stats] = people.people_transaction_stats(conn).values()
     assert stats["matched"] == 16 and len(asked) == 3
-
-
-# --- who a transaction is with ---------------------------------------------------------
-
-
-def _suggest(client, tid) -> dict:
-    response = client.get("/api/people/suggest", params={"transaction_id": tid})
-    assert response.status_code == 200, response.text
-    return response.json()
-
-
-def test_a_name_and_a_match_are_suggested_from_the_payee(app):
-    client, conn = app
-    _pay(conn, "a", "MS TARINI  KULK")
-    _pay(conn, "b", "TARINI KULKARNI", vpa="tarini@okaxis")
-    _pay(conn, "c", "OMKAR KULKARNI")
-    conn.execute("UPDATE transactions SET counterparty_key = 'MS TARINI KULK' WHERE id = 'a'")
-    conn.commit()
-    assert _suggest(client, "a") == {"name": "Tarini Kulk", "match": "tarini kulk", "existing": None, "matches": 2}
-
-
-def test_a_one_word_payee_is_matched_by_its_address_when_there_is_one(app):
-    client, conn = app
-    _pay(conn, "a", "TARINI", vpa="tarini.k@okaxis")
-    _pay(conn, "b", "TARINI DESHPANDE")
-    _pay(conn, "c", "OMKAR")
-    conn.commit()
-    assert _suggest(client, "a") == {
-        "name": "Tarini", "match": "tarini.k@okaxis", "existing": None, "matches": 1}
-    assert _suggest(client, "c")["match"] == "omkar"
-
-
-def test_a_payee_that_is_an_address_gives_a_name_only_when_it_holds_one(app):
-    client, conn = app
-    _pay(conn, "a", "tarini.kulkarni7@okaxis", vpa="tarini.kulkarni7@okaxis")
-    _pay(conn, "b", "9000000001@ybl", vpa="9000000001@ybl")
-    conn.commit()
-    assert _suggest(client, "a") == {
-        "name": "Tarini Kulkarni", "match": "tarini.kulkarni7@okaxis", "existing": None, "matches": 1}
-    assert _suggest(client, "b") == {"name": "", "match": "9000000001@ybl", "existing": None, "matches": 1}
-
-
-def test_the_name_the_user_gave_the_payee_is_the_one_suggested(app):
-    client, conn = app
-    _pay(conn, "a", "TARINI KULKARNI")
-    conn.execute("INSERT INTO payee_names (counterparty_key, name) VALUES ('TARINI KULKARNI', 'Taru')")
-    conn.commit()
-    found = _suggest(client, "a")
-    assert (found["name"], found["match"]) == ("Taru", "tarini kulkarni")
-
-
-def test_a_bank_transfer_line_still_suggests_someone(app):
-    client, conn = app
-    _pay(conn, "a", None, raw="NEFT-N123450001234-TARINI KULKARNI")
-    conn.commit()
-    found = _suggest(client, "a")
-    assert found["name"] == "Tarini Kulkarni"
-    assert matched_transaction_ids(conn, found["match"]) == ["a"] and found["matches"] == 1
-
-
-@pytest.mark.parametrize("line, name, match", [
-    ("NEFT-N123450001234-TARINI KULKARNI-RENT", "Tarini Kulkarni", "tarini kulkarni"),
-    ("IMPS/123450001234/TARINI KULKARNI/Flat Rent", "Tarini Kulkarni", "tarini kulkarni"),
-    ("IMPS-TARINI-RENT SHARE", "Tarini", "tarini"),
-    ("NEFT-HDFC-TARINI KULKARNI-RENT", "Tarini Kulkarni", "tarini kulkarni"),
-    ("NEFT DR-HDFC BANK-TO MS TARINI KULKARNI", "Tarini Kulkarni", "tarini kulkarni"),
-])
-def test_the_suggested_match_holds_no_note_and_no_bank(app, line, name, match):
-    client, conn = app
-    _pay(conn, "a", None, raw=line)
-    conn.commit()
-    found = _suggest(client, "a")
-    assert (found["name"], found["match"], found["matches"]) == (name, match, 1)
-
-
-def test_a_line_that_names_nobody_suggests_nothing(app):
-    client, conn = app
-    _pay(conn, "a", None, raw="ATM WDL 123456")
-    conn.commit()
-    assert _suggest(client, "a") == {"name": "", "match": "", "existing": None, "matches": 0}
-
-
-def test_the_person_who_already_matches_is_named(app):
-    client, conn = app
-    _pay(conn, "a", "TARINI KULKARNI")
-    conn.commit()
-    _post(client, name="Someone", upi="tarini")
-    made = _post(client, name="Tarini", upi="tarini kulk", relationship="sister")
-    assert _suggest(client, "a")["existing"] == {
-        "id": made["id"], "name": "Tarini", "upi": "tarini kulk", "relationship": "sister"}
-
-
-def test_an_unknown_transaction_is_not_found(app):
-    client, _ = app
-    assert client.get("/api/people/suggest", params={"transaction_id": "nope"}).status_code == 404
-
-
-def test_what_is_suggested_can_be_saved_and_finds_the_transaction(app):
-    client, conn = app
-    for n, payee in enumerate(("TARINI KULKARNI", "MR OMKAR S K", "DR. TARINI KULK", "TA")):
-        _pay(conn, f"p{n}", payee)
-    conn.commit()
-    for n in range(3):
-        found = _suggest(client, f"p{n}")
-        assert f"p{n}" in matched_transaction_ids(conn, found["match"])
-        _post(client, name=f"{found['name']} {n}", upi=found["match"])
-    assert _suggest(client, "p3")["match"] == ""  # too short to be one

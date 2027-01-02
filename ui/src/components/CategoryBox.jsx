@@ -256,9 +256,11 @@ function Popover({ anchor, beside, title, onClose, onLeave, children }) {
  *   too: the save goes on, and the page says how it ended if it went well.
  * - onAdd(words): offered where no category matches what was typed.
  * - children: a slot under the choices, always in sight.
+ * - question: after a pick, something to ask in place of the choices. `title` is then its title,
+ *   and it has its own way out: the sheet shows no Close.
  */
 export default function CategoryBox({
-  anchor, beside = null, title, suggestions = [], value = null, onPick, onClose, onAdd, children,
+  anchor, beside = null, title, suggestions = [], value = null, onPick, onClose, onAdd, question, children,
 }) {
   const phone = useMediaQuery('(max-width: 639px)')
   // The on-screen keyboard would cover the list: there the search waits to be tapped.
@@ -303,7 +305,7 @@ export default function CategoryBox({
   }
   const held = children && <fieldset disabled={saving} className="w-full min-w-0">{children}</fieldset>
 
-  const choices = (
+  const choices = question ?? (
     <Choices
       suggestions={suggestions}
       value={value}
@@ -320,7 +322,7 @@ export default function CategoryBox({
   )
   if (phone) {
     return (
-      <Drawer open side="bottom" title={title} onClose={onClose} footer={held} className="h-[85dvh]">
+      <Drawer open side="bottom" title={title} onClose={onClose} closable={!question} footer={!question && held} className={question ? undefined : 'h-[85dvh]'}>
         {choices}
       </Drawer>
     )
@@ -328,7 +330,7 @@ export default function CategoryBox({
   return (
     <Popover anchor={anchor} beside={beside} title={title} onClose={onClose} onLeave={() => { left.current = true; onClose() }}>
       {choices}
-      {held && <div className="-mx-4 shrink-0 border-t border-rule px-4 pt-2">{held}</div>}
+      {!question && held && <div className="-mx-4 shrink-0 border-t border-rule px-4 pt-2">{held}</div>}
     </Popover>
   )
 }

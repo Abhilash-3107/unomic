@@ -529,9 +529,9 @@ def _filter_conditions(
         # counterparty_key), not a stored FK, so resolve to ids the same way the
         # People page and the pipeline do, then filter on them. An empty match
         # forces an empty result rather than matching everything.
-        from finance_copilot.db.queries.people import matched_transaction_ids
+        from finance_copilot.db.queries.people import ids_with_person
 
-        ids = matched_transaction_ids(conn, person_token)
+        ids = ids_with_person(conn, person_token)
         if ids:
             conditions.append("t.id IN (SELECT value FROM json_each(?))")
             params.append(json.dumps(list(ids)))

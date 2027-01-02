@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { asksWho } from '../lib/who.js'
 import { flushSync } from 'react-dom'
 import { ChevronDown, ChevronRight, Plus, Trash2, Pencil } from 'lucide-react'
 import dayjs from 'dayjs'
@@ -517,8 +518,14 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
       }
       // One Undo takes back both.
       const also = noted ? ` and ${noted.done} your note` : ''
-      say(only ? `Tags saved${noted ? ` and note ${noted.done}` : ''} for ${who}` : `Categorised ${who} as ${labelOf(label)}${also}`, [noted?.changeId, saved.change_id])
-      onSaved?.(txn.id, saved)
+      const said = only
+        ? `Tags saved${noted ? ` and note ${noted.done}` : ''} for ${who}`
+        : `Categorised ${who} as ${labelOf(label)}${also}`
+      const changes = [noted?.changeId, saved.change_id].filter(Boolean)
+      // Just put under transfers to people: the page asks who it is, and says this after that.
+      const asks = Boolean(onSaved) && !only && asksWho(label) && (guess || !annotation?.id || !sameCategory(form, annotation))
+      if (!asks) say(said, changes, { key: `category ${txn.id}` })
+      onSaved?.(txn.id, saved, { said, changes, asks })
       onClose?.()
     } catch (e) {
       if (noted) sayNoted(noted)

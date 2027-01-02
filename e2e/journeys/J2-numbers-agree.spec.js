@@ -463,7 +463,7 @@ test.describe('J2 renaming', () => {
   async function startRename(page, rowName) {
     await open(page, '/transactions')
     await waitForRows(page)
-    await page.getByRole('row', { name: rowName }).first().click()
+    await page.getByRole('row', { name: rowName }).first().locator('[data-txn-id]').click()
     await page.getByRole('button', { name: 'Rename' }).click()
   }
 
@@ -479,7 +479,7 @@ test.describe('J2 renaming', () => {
     await expect(row).not.toContainText(/·\s*UPI/)
     await expect(row).not.toContainText('AMIT.LANDLORD@OKSBI')
 
-    await row.click()
+    await row.locator('[data-txn-id]').click()
     await openDetails(page)
     await expect(page.getByText('As printed on the statement')).toBeVisible()
     await expect(page.getByText(/UPI\/AMIT\.LANDLORD@OKSBI\//)).toBeVisible()
@@ -609,7 +609,7 @@ test.describe('J2 renaming', () => {
     await expect(page.getByRole('row')).toHaveCount(2)
 
     // Clear it: the UPI note is back on the row, and the search no longer finds it.
-    await page.getByRole('row', { name: /Zebra crossing party/ }).click()
+    await page.getByRole('row', { name: /Zebra crossing party/ }).locator('[data-txn-id]').click()
     await openDetails(page)
     await page.getByRole('button', { name: 'Edit note' }).click()
     await page.getByRole('button', { name: 'Clear note' }).click()

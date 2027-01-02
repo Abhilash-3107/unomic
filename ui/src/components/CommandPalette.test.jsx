@@ -263,7 +263,7 @@ describe('CommandPalette results', () => {
     await search('neha')
     fireEvent.click(screen.getByRole('option', { name: /Neha Gupta\s*person/ }))
     const params = new URLSearchParams(screen.getByTestId('where').textContent.split('?')[1])
-    expect(params.get('person')).toBe('neha.gupta@paytm')
+    expect(params.get('person')).toBe('p1')
     expect(params.get('month')).toBe('all')
     expect(params.has('q')).toBe(false)
   })

@@ -84,7 +84,7 @@ SURFACE = {
     "unsnooze": "",
     "update_group": "group_id labels name note",
     "update_group_member": "group_id labels people role transaction_id txn_type",
-    "update_person": "name person_id relationship upi",
+    "update_person": "name person_id relationship remove_payee upi",
     "update_policy": "category enabled max_amount policy_id subcategory",
     "update_rule": "category enabled merchant pattern rule_id subcategory",
     "update_settings": "confidence_percent developer_mode",
