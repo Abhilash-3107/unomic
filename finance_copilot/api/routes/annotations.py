@@ -56,6 +56,7 @@ from finance_copilot.pipeline.annotate import (
 from finance_copilot.pipeline.embed import (
     build_embed_text,
     get_embedding_single,
+    prepare_matching,
 )
 from finance_copilot.pipeline.pairing import pair_transfers
 from finance_copilot.pipeline.review_queue import group_review_queue, take_whole_groups
@@ -87,6 +88,7 @@ def auto_annotate_endpoint(
     progress, and the stale-job reaper; this path has none of them."""
     _refuse_before_choice(conn)
     with trying(for_job(model_now(conn))):  # as a job: a switch in the middle stops it
+        prepare_matching(conn)
         return auto_annotate(conn, body.statement_id, body.transaction_ids)
 
 
@@ -231,7 +233,10 @@ def _run_annotation_job(
             last_commit = now
             written = last
 
+        matching_failed = prepare_matching(conn)
         result = auto_annotate(conn, statement_id, transaction_ids, progress_cb=progress)
+        # A statement added with Ollama's matcher goes on with that while its vectors are there.
+        result.matching_failed = matching_failed and settings.embedding_provider != "ollama"
         conn.execute(
             """UPDATE annotation_jobs
                SET status='completed', processed=?, total=?, result=?, updated_at=datetime('now')
@@ -856,7 +861,7 @@ def review_queue_counts(month: str | None = _QUEUE_MONTH, conn: sqlite3.Connecti
 def review_queue_rescore(conn: sqlite3.Connection = Depends(get_db)):
     """Re-decide every queued item with the deterministic stages (no LLM), so
     items that current rules, learned rules, or donors can now settle leave the
-    queue. Also runs after a re-embed job."""
+    queue."""
     changed = rescore_review_queue(conn)
     return {"resolved": sum(c["resolved"] for c in changed), "changed": len(changed)}
 

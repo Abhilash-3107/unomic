@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
@@ -499,7 +499,7 @@ class TestBeforeAnyChoice:
 
 
 class TestMatching:
-    """Matching compares with stored vectors, which are all of the model chosen now."""
+    """Matching compares with stored vectors. A run brings them to the model chosen now first."""
 
     OLLAMA = {**HERE, "embedding_provider": "ollama"}
 
@@ -512,7 +512,8 @@ class TestMatching:
             pytest.skip("sqlite-vec is not loaded")
 
     def test_stays_off_for_one_added_with_it_off(self, client, models):
-        choose(client, {**HERE, "embedding_provider": "none"})
+        choose(client, HERE)
+        choose(client, {"embedding_provider": "none"})
         add()
         choose(client, self.OLLAMA)
         run_all()
@@ -526,9 +527,8 @@ class TestMatching:
         run_all()
         assert models.embedded == ["127.0.0.1:9"] * 4
 
-    @pytest.mark.parametrize("rebuilt", [False, True])
-    def test_uses_the_matcher_whose_vectors_are_stored(self, client, models, rebuilt, monkeypatch):
-        from finance_copilot.db.queries.embeddings import ensure_vec_dimension
+    @pytest.mark.parametrize("downloads", [False, True])
+    def test_uses_the_matcher_whose_vectors_are_stored(self, client, models, downloads, monkeypatch):
         from finance_copilot.pipeline import embed
 
         built_in = []
@@ -550,12 +550,12 @@ class TestMatching:
         models.embedded.clear()
         job = add()
         choose(client, {"embedding_provider": "local"})
-        if rebuilt:
-            with get_connection() as conn:
-                ensure_vec_dimension(conn)
+        if not downloads:
+            monkeypatch.setattr("fastembed.TextEmbedding", MagicMock(side_effect=OSError("offline")))
         run_all()
-        assert (len(models.embedded), len(built_in)) == ((0, 4) if rebuilt else (4, 0))
-        assert result(client, job)["llm_failed"] == 0
+        # The older one is made ready for the built-in one too, before the four.
+        assert (len(models.embedded), len(built_in)) == ((0, 5) if downloads else (4, 0))
+        assert (result(client, job)["llm_failed"], result(client, job)["matching_failed"]) == (0, False)
 
     def test_sends_nothing_to_another_computer_once_that_is_no_longer_chosen(self, client, models):
         choose(client, {**self.OLLAMA, "ollama_url": "http://ollama.example:11434"})

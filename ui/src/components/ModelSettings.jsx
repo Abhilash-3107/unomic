@@ -23,8 +23,12 @@ const MATCH_PROVIDERS = [
   { id: 'none', label: 'Off', hint: 'Similar transactions are not matched. Your rules still work.' },
 ]
 
-// A sentence on what is sorting payments right now, from the saved settings
-// and what the server can reach. Plain words first; the controls come after it.
+// Whether there is matching to miss, and it cannot run. Without a model there is none.
+const cannotMatch = (saved, health) => saved?.llm_provider !== 'none' && health?.embeddings === 'unavailable'
+
+// A sentence on what is sorting payments right now, from the saved settings and what the
+// server can reach, and one more when similar ones cannot be matched. Plain words first; the
+// controls come after it.
 function AiStatus({ saved, health, reach }) {
   let ok = false
   let text = null
@@ -61,7 +65,12 @@ function AiStatus({ saved, health, reach }) {
         aria-hidden="true"
         className={cx('mt-1.5 size-2 shrink-0 rounded-full', ok ? 'bg-positive' : 'bg-warning')}
       />
-      <span>{text}</span>
+      <span>
+        {text}
+        {cannotMatch(saved, health) && (
+          <span className="mt-1 block text-muted">Similar transactions are not being matched. {health.embeddings_message}</span>
+        )}
+      </span>
     </p>
   )
 }
@@ -69,8 +78,9 @@ function AiStatus({ saved, health, reach }) {
 // How many categorised transactions are ready to match against, and the one way to get
 // the rest ready. Only categorised ones count: they are the ones that serve as
 // examples. Update now is there only when something is missing, and says why
-// when it can't run (matching off or unreachable, or a job holding the line).
-function MatchingCoverage({ health, reloadKey }) {
+// when it can't run (matching off or unreachable, or a job holding the line), unless the
+// sentence at the top has `said` that already.
+function MatchingCoverage({ reloadKey, said }) {
   const toast = useToast()
   const jobActive = !!useAnnotationJob()?.job
   const [coverage, setCoverage] = useState(null)
@@ -103,14 +113,13 @@ function MatchingCoverage({ health, reloadKey }) {
 
   const missing = coverage.ready < coverage.total
   const blocked = coverage.unavailable
-    || (health?.embeddings === 'unavailable' ? "Ollama isn't reachable right now." : null)
     || (jobActive ? 'Unomic is busy categorising. Try again when it finishes.' : null)
   return (
     <div>
       <p className="num text-sm text-ink">
         {coverage.ready} of {count(coverage.total, 'transaction')} ready to match
       </p>
-      {missing && (
+      {missing && !(coverage.unavailable && said) && (
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
           <Button
             size="sm"
@@ -289,19 +298,6 @@ function ModelForm() {
               </p>
             </div>
 
-            {health && !health.ai_message && health.embeddings === 'unavailable' && (
-              <p className="rounded-control border border-border bg-surface px-3 py-2 text-sm text-muted">
-                {health.embedding_provider === 'local'
-                  ? <>Matching similar transactions is paused: the built-in matcher isn't available on
-                      this Python version. Switch to Ollama below, or run{' '}
-                      <code className="font-mono text-ink">uvx --python 3.14 finance-copilot</code>.</>
-                  : builtinAvailable
-                    ? <>Matching similar transactions is paused because Ollama isn't reachable. Switch
-                        to Built-in below to run it inside the app instead.</>
-                    : <>Matching similar transactions is paused because Ollama isn't reachable.</>}
-              </p>
-            )}
-
             <div>
               <h3 className="mb-1 text-sm font-medium text-ink">How transactions are matched</h3>
               <p className="mb-2 text-sm text-muted">
@@ -331,7 +327,7 @@ function ModelForm() {
 
             <div>
               <h3 className="mb-1 text-sm font-medium text-ink">Ready to match</h3>
-              <MatchingCoverage health={health} reloadKey={saved?.embedding_provider} />
+              <MatchingCoverage reloadKey={saved?.embedding_provider} said={cannotMatch(saved, health)} />
             </div>
           </div>
         )}

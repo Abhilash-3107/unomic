@@ -512,7 +512,7 @@ class RunGuard:
       row and counts as a reply: it says the provider is up, and the per-call
       budget already caps what it costs. That is the same as before the
       breaker existed, never slower.
-    - Embeddings: at once when the provider is configured off or refuses the
+    - Embeddings: at once when matching is off, lacks its model or refuses the
       connection, else after _MAX_CONSECUTIVE_EMBED_FAILURES failures in a row.
       Rows then skip retrieval and go to the plain LLM.
 
@@ -525,6 +525,7 @@ class RunGuard:
         self.llm_error: str | None = None
         self.embed_error: str | None = None
         self.embeddings_off = False
+        self.embed_off_why = ""
         self.stages_off: dict[str, str] = {}  # stage -> why it went off
         self._streaks: dict[str, _Streak] = {}
         self._embed_failures = 0
@@ -547,11 +548,14 @@ class RunGuard:
     def embed(self, text: str) -> list[float]:
         """Embedding for text. Raises on failure, and once switched off without calling."""
         if self.embeddings_off:
-            raise EmbeddingsUnavailable(f"off for this run: {self.embed_error or 'not configured'}")
+            raise EmbeddingsUnavailable(f"off for this run: {self.embed_error or self.embed_off_why}")
         try:
             vec = get_embedding_single(text)
-        except EmbeddingsUnavailable:
-            self.embeddings_off = True  # configured off: not an error
+        except EmbeddingsUnavailable as e:
+            # Off, or its model is not there: the app says so once (matching_problem), and
+            # a run without it is not an error.
+            self.embeddings_off = True
+            self.embed_off_why = str(e)
             raise
         except Exception as e:
             self._embed_failures += 1
@@ -1141,7 +1145,7 @@ def _try_rag_annotation(
     # guard.embed would raise anyway once off; skipping here just keeps the
     # log to one "embeddings unavailable" line per run instead of one per row.
     if query_vec is None and guard is not None and guard.embeddings_off:
-        skips.append(f"rag: embeddings off for the rest of this run ({guard.embed_error or 'not configured'})")
+        skips.append(f"rag: embeddings off for the rest of this run ({guard.embed_error or guard.embed_off_why})")
         return None, None
     if query_vec is None:
         settle_job_matching(conn)

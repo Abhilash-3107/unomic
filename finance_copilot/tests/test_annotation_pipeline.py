@@ -1776,10 +1776,14 @@ class TestEmbeddingsEndpoint:
         _insert_statement(self.conn)
         app.dependency_overrides[api_get_db] = lambda: self.conn
         self.client = TestClient(app)
+        self.matching = patch(
+            "finance_copilot.api.routes.embeddings.matching_unavailable_reason", return_value=None)
+        self.matching.start()
 
     def teardown_method(self):
         from finance_copilot.api.deps import get_db as api_get_db
         from finance_copilot.main import app
+        self.matching.stop()
         app.dependency_overrides.pop(api_get_db, None)
         self.conn.close()
 

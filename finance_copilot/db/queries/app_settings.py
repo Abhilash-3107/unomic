@@ -7,9 +7,12 @@ DEV_MODE) only seeds the initial default the first time a key is read.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 
 from finance_copilot.config import Settings, settings
+
+logger = logging.getLogger(__name__)
 
 _DEV_MODE_KEY = "dev_mode"
 _CONFIDENCE_THRESHOLD_KEY = "confidence_threshold"
@@ -195,46 +198,31 @@ def _from_env(key: str) -> str:
     return getattr(given, key) if key in given.model_fields_set else ""
 
 
-def _ollama_models(timeout: float = 1.5) -> list[str] | None:
-    """What Ollama has, None when it does not answer."""
-    import httpx
-
-    try:
-        answer = httpx.get(f"{settings.ollama_url}/api/tags", timeout=timeout)
-        answer.raise_for_status()
-        return [str(m.get("name", "")) for m in answer.json().get("models", [])]
-    except Exception:
-        return None
-
-
 def _built_in_matching() -> str:
     """Matching nobody has to set up: the built-in one. Where it cannot be installed, Ollama's,
-    if its model for it is really there."""
-    from finance_copilot.pipeline.embed import local_embeddings_installed
+    if its model for it is really there. With neither it stays the built-in one, which is off
+    and says why (matching_unavailable_reason)."""
+    from finance_copilot.pipeline.embed import (
+        has_matching_model,
+        local_embeddings_installed,
+        ollama_models,
+    )
 
-    if local_embeddings_installed():
-        return "local"
-    return "ollama" if _has_matching_model(_ollama_models()) else "none"
-
-
-def _has_matching_model(models: list[str] | None) -> bool:
-    name = settings.ollama_embedding_model
-    return any(m == name or m.startswith(f"{name}:") for m in models or [])
+    return "ollama" if not local_embeddings_installed() and has_matching_model(ollama_models()) else "local"
 
 
 def matching_after(conn: sqlite3.Connection, values: dict) -> dict:
     """What saving `values` does to matching, {} when nothing. No AI means no model at all,
-    so matching goes off with it. A model chosen while it is off turns it on. Matching that
-    is on is left as it is, and so is one that `values` change themselves."""
+    so matching goes off with it. A model chosen while it is off turns the built-in one on.
+    Matching that is on is left as it is, and so is one that `values` change themselves,
+    except by a save that chooses no AI."""
     now = get_llm_config(conn)
     provider, given = values.get("llm_provider"), values.get("embedding_provider")
-    if provider is None or given not in (None, now["embedding_provider"]):
-        return {}
-    if model_chosen(conn) and provider == now["llm_provider"]:
+    if provider is None or (model_chosen(conn) and provider == now["llm_provider"]):
         return {}
     if provider == "none":
         return {"embedding_provider": "none"}
-    if now["embedding_provider"] != "none":
+    if given not in (None, now["embedding_provider"]) or now["embedding_provider"] != "none":
         return {}
     return {"embedding_provider": _from_env("embedding_provider") or _built_in_matching()}
 
@@ -261,10 +249,39 @@ def ensure_model_defaults(conn: sqlite3.Connection) -> None:
         return
     if from_env:
         return  # the environment stays in charge; store nothing
-    models = _ollama_models()
+    from finance_copilot.pipeline.embed import has_matching_model, ollama_models
+
+    models = ollama_models()
     _set(conn, "llm_provider", "none" if models is None else "ollama")
     if not matching_set:
-        _set(conn, "embedding_provider", "ollama" if _has_matching_model(models) else _built_in_matching())
+        _set(conn, "embedding_provider", "ollama" if has_matching_model(models) else _built_in_matching())
+
+
+def mend_matching(conn: sqlite3.Connection) -> None:
+    """Move matching from Ollama to the built-in matcher where it never worked. At the start
+    of the app, with the stored settings live. Caller commits.
+
+    Nothing was ever matched with it, and Ollama answers without the model. Or it does not
+    answer, nobody chose it and it is not what categorises either: any other may only be
+    stopped. What the environment names stays, and so does someone with no AI model."""
+    from finance_copilot.db.queries.embeddings import has_embeddings
+    from finance_copilot.pipeline.embed import (
+        has_matching_model,
+        local_embeddings_installed,
+        ollama_models,
+    )
+
+    if settings.embedding_provider != "ollama" or settings.llm_provider == "none" \
+            or _from_env("embedding_provider") or not local_embeddings_installed() or has_embeddings(conn):
+        return
+    models = ollama_models()
+    may_be_stopped = models is None and (
+        settings.llm_provider == "ollama" or _get(conn, "embedding_provider") is not None)
+    if may_be_stopped or has_matching_model(models):
+        return
+    _set(conn, "embedding_provider", "local")
+    settings.embedding_provider = "local"
+    logger.info("matching now uses the built-in matcher, as Ollama could not do it")
 
 
 # The order for taking model settings away: the key before the address it belongs to.

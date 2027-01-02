@@ -141,6 +141,10 @@ class TestEnsureVecDimension:
 
 
 class TestReembedJob:
+    @pytest.fixture(autouse=True)
+    def built_in(self, monkeypatch):
+        monkeypatch.setattr(settings, "embedding_provider", "local")
+
     @pytest.fixture
     def client_conn(self, tmp_path):
         from fastapi.testclient import TestClient
