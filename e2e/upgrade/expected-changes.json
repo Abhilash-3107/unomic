@@ -1261,6 +1261,16 @@
       "reason": "Migration 055 adds the last check of each model Solon was connected to."
     },
     {
+      "id": "stored-migration-056",
+      "scope": "stored",
+      "path": "schema.appliedMigrations[056_job_model]",
+      "kinds": [
+        "added"
+      ],
+      "to": "056_job_model",
+      "reason": "Migration 056 lets a sorting job remember the model chosen when its statement was added."
+    },
+    {
       "id": "stored-chat-tables-empty",
       "scope": "stored",
       "path": [
@@ -1284,6 +1294,16 @@
       ],
       "to": "chat_messages.trace_json",
       "reason": "The column of a message that holds what an answer used, filled only in developer mode. It comes with migration 054."
+    },
+    {
+      "id": "stored-column-annotation-jobs-model",
+      "scope": "stored",
+      "path": "schema.addedColumns[annotation_jobs_model]",
+      "kinds": [
+        "added"
+      ],
+      "to": "annotation_jobs.model",
+      "reason": "The column that holds that model while the job waits or runs, never with a key. It comes with migration 056."
     },
     {
       "id": "stored-model-chosen",

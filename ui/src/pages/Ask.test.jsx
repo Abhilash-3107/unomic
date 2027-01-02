@@ -3,10 +3,10 @@ import { render, screen, within, waitFor, fireEvent, act } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { Link, Route, Routes, useLocation } from 'react-router-dom'
 import { MemoryRouter } from '../test/router.jsx'
-import { chatServer, DID_NOT_PASS, NO_MODEL, NOT_CHECKED, READY } from '../test/chatServer.js'
+import { chatServer, DID_NOT_PASS, DOWNLOADING, NO_MODEL, NOT_CHECKED, READY } from '../test/chatServer.js'
 import { PrivacyProvider } from '../contexts/PrivacyContext.jsx'
 import { ToastProvider } from '../contexts/ToastContext.jsx'
-import { ChatProvider } from '../contexts/ChatContext.jsx'
+import { ChatProvider, CHECK_POLL_MS } from '../contexts/ChatContext.jsx'
 import { useOpenAsk } from '../lib/useOpenAsk.js'
 import ChatPanel from '../components/chat/ChatPanel.jsx'
 import RecentChats from '../components/chat/RecentChats.jsx'
@@ -31,6 +31,9 @@ function Search() {
   return <button type="button" onClick={event => openAsk(event.currentTarget.dataset.words)}>Search</button>
 }
 
+const ai = vi.hoisted(() => ({ chosen: true }))
+vi.mock('../contexts/ModelChosenContext.jsx', () => ({ useModelChosen: () => ai }))
+
 function app(path = '/ask') {
   return render(
     <PrivacyProvider>
@@ -45,6 +48,7 @@ function app(path = '/ask') {
               <Route path="/ask/:id?" element={<Ask />} />
               <Route path="/month" element={<main id="main" tabIndex={-1}><PageHeader title="December" /></main>} />
               <Route path="/settings/categorising" element={<p>Model settings</p>} />
+              <Route path="/welcome/ai" element={<p>Which AI</p>} />
             </Routes>
             <ChatPanel />
             <Search />
@@ -1345,6 +1349,34 @@ describe('while Solon cannot answer', () => {
     expect(add).toHaveFocus()
     await userEvent.keyboard('{Enter}')
     expect(where()).toBe('/settings/categorising')
+  })
+
+  it('leads straight to the choice while nothing is chosen', async () => {
+    ai.chosen = false
+    try {
+      chatServer({ status: NO_MODEL })
+      app()
+      await userEvent.click(await screen.findByRole('link', { name: 'Add a model' }))
+      expect(where()).toBe('/welcome/ai')
+    } finally {
+      ai.chosen = true
+    }
+  })
+
+  it('says the model is downloading, with nothing to press, and takes questions by itself once it has come', async () => {
+    const server = chatServer({ status: NO_MODEL })
+    app()
+    const add = await screen.findByRole('link', { name: 'Add a model' })
+    await waitFor(() => expect(add).toHaveFocus())
+    server.status = { ...DOWNLOADING }
+    await refocus()
+    const words = screen.getByText('Your AI model is still downloading. Solon can answer once it is done.')
+    expect(words).toHaveFocus()
+    expect(within(words.closest('[data-cannot-answer]')).queryByRole('link')).toBeNull()
+    expect(within(words.closest('[data-cannot-answer]')).queryByRole('button')).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'What would you like to know?' })).toBeNull()
+    server.status = { ...READY }
+    expect(await screen.findByRole('textbox', { name: 'Your message' }, { timeout: CHECK_POLL_MS + 2000 })).toHaveFocus()
   })
 
   it('keeps conversations readable, and asks nothing of a model that is not there', async () => {

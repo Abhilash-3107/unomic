@@ -1289,9 +1289,9 @@ function ledgerWithABin() {
   before.copies.beforeDelete = structuredClone(whole)
   const after = structuredClone(before)
   delete after.copies.beforeDelete
-  after.facts.schema.appliedMigrations.push('048_change_sets', '049_drop_review_undo', '050_proposals', '051_no_teach', '054_chat', '055_chat_checks')
+  after.facts.schema.appliedMigrations.push('048_change_sets', '049_drop_review_undo', '050_proposals', '051_no_teach', '054_chat', '055_chat_checks', '056_job_model')
   Object.assign(after.facts.schema.tableRows, { change_sets: 1, change_log: 0, review_undo: null, assistant_permissions: 0, chat_conversations: 0, chat_messages: 0, chat_checks: 0 })
-  after.facts.schema.addedColumns.push('annotations.no_teach', 'change_sets.conversation_id', 'change_sets.decided_by', 'change_sets.consequence', 'change_sets.result_json', 'change_sets.error', 'chat_messages.trace_json')
+  after.facts.schema.addedColumns.push('annotations.no_teach', 'change_sets.conversation_id', 'change_sets.decided_by', 'change_sets.consequence', 'change_sets.result_json', 'change_sets.error', 'chat_messages.trace_json', 'annotation_jobs.model')
   for (const label of after.facts.annotationRows) label.no_teach = 0
   // Payees answered fewer than three times are remembered now, and Check counts by month.
   after.facts.learnedRules.push(structuredClone(ONCE))

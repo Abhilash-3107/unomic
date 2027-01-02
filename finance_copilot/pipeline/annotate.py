@@ -67,6 +67,7 @@ from finance_copilot.db.queries.review_policies import (
 from finance_copilot.db.queries.transactions import list_transactions
 from finance_copilot.db.queries.user_rules import annotation_for as user_rule_annotation
 from finance_copilot.db.queries.user_rules import list_user_rules, match_user_rule
+from finance_copilot.model_config import choice_since, job_model_gone, settle_job_matching
 from finance_copilot.models.annotation import (
     Annotation,
     AnnotationCreate,
@@ -569,6 +570,8 @@ class RunGuard:
 
     def skip_reason(self, stage: str = PLAIN_LLM_STAGE) -> str | None:
         """Why a call at this stage won't be made (and record the skip), or None."""
+        if self.llm_error is None and (gone := job_model_gone()):
+            self._trip(gone)
         if self.llm_error is not None:
             self._skipped_after_trip += 1
             return self.llm_error
@@ -935,6 +938,7 @@ def auto_annotate(
         already_annotated=already_annotated_count,
         ai_active=settings.llm_provider != "none",
         llm_error=guard.reported_llm_error,
+        model_changed=choice_since(guard.llm_error),
         embed_error=guard.embed_error,
         rag_prompted_error=guard.reported_stage_error("rag_prompted"),
     )
@@ -1141,6 +1145,7 @@ def _try_rag_annotation(
         skips.append(f"rag: embeddings off for the rest of this run ({guard.embed_error or 'not configured'})")
         return None, None
     if query_vec is None:
+        settle_job_matching(conn)
         try:
             query_vec = guard.embed(embed_text) if guard is not None else get_embedding_single(embed_text)
         except Exception as e:

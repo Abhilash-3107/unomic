@@ -56,8 +56,8 @@ def default_data_dir() -> Path:
     return Path(platformdirs.user_data_dir("FinanceCopilot", appauthor=False))
 
 
-# Model settings a person is trying before they are stored, seen only by the request that
-# tries them: a job running meanwhile goes on with the stored ones (`trying`).
+# Model settings read in place of the stored ones in one context only (`trying`): those a
+# person tries before they are stored, and those a job was given (model_config.py).
 _tried: ContextVar[dict | None] = ContextVar("tried_settings", default=None)
 
 
@@ -69,6 +69,11 @@ def trying(values: dict) -> Iterator[None]:
         yield
     finally:
         _tried.reset(token)
+
+
+def tried() -> dict | None:
+    """What is read in place of the settings here, None when nothing is."""
+    return _tried.get()
 
 
 class Settings(BaseSettings):
@@ -267,6 +272,11 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+def live(name: str):
+    """The setting everyone else sees, whatever is read in its place here."""
+    return BaseSettings.__getattribute__(settings, name)
 
 
 # Vector dimension per embedding model. A vec0 virtual table is fixed-dim, so a

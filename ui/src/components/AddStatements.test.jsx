@@ -686,6 +686,46 @@ describe('AddStatements', () => {
       expect(screen.getByRole('link', { name: /Settings › Categorising/ }).getAttribute('href')).toBe('#/settings/categorising')
     })
 
+    it.each([
+      [{ ai_active: true, llm_error: 'x', model_changed: 'other' }, /You changed your AI choice before this finished/, true],
+      [{ ai_active: true, llm_error: 'x', model_changed: 'none' }, /You changed your AI choice before this finished/, false],
+      [{ ai_active: false, model_changed: 'other' }, /No AI model was in use for this/, true],
+    ])('does not blame the AI in use now for what an earlier choice left', async (found, said, again) => {
+      ledger.statements = ledgerRows(['s1', 8, 7])
+      pollJob.mockResolvedValue({ ...SORTED, ...found })
+      const { container } = renderUpload()
+      fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf()] } })
+      const told = (await screen.findByText(said)).textContent
+      expect(told.includes('Use Categorise again on Statements')).toBe(again)
+      expect(screen.queryByText(/stopped answering|No model is connected/)).not.toBeInTheDocument()
+    })
+
+    it('still tells that the model in use failed on another statement', async () => {
+      ledger.statements = ledgerRows(['s1', 8, 7], ['s2', 8, 6])
+      mockApi.upload.mockResolvedValueOnce(uploaded('s1')).mockResolvedValueOnce(uploaded('s2'))
+      pollJob
+        .mockResolvedValueOnce({ ...SORTED, ai_active: true, llm_error: 'x', model_changed: 'other' })
+        .mockResolvedValueOnce({ ...SORTED, ai_active: true, llm_error: 'HTTP 500' })
+      const { container } = renderUpload()
+      fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf(), pdf()] } })
+      expect(await screen.findByText(/You changed your AI choice before this finished/)).toBeInTheDocument()
+      expect(screen.getByText(/Your AI model stopped answering/)).toBeInTheDocument()
+    })
+
+    it('tells of the statement whose model was left beside one that went well', async () => {
+      ledger.statements = ledgerRows(['s1', 8, 3], ['s2', 8, 8])
+      mockApi.upload.mockResolvedValueOnce(uploaded('s1')).mockResolvedValueOnce(uploaded('s2'))
+      pollJob
+        .mockResolvedValueOnce({ ...SORTED, ai_active: true, llm_error: 'x', model_changed: 'other' })
+        .mockResolvedValueOnce({ ...SORTED, ai_active: true })
+      const { container } = renderUpload()
+      fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf(), pdf()] } })
+      const told = await screen.findByText(/You changed your AI choice before this finished/)
+      expect(told).toHaveTextContent('Use Categorise again on Statements for the rest.')
+      expect(screen.getAllByText(/You changed your AI choice/)).toHaveLength(1)
+      expect(screen.queryByText(/stopped answering|No model is connected/)).not.toBeInTheDocument()
+    })
+
     it('counts only what was categorised when categorising stops, and ends the reason once', async () => {
       pollJob.mockImplementation((_id, onProgress) => {
         onProgress({ status: 'running', processed: 1, total: 8 })

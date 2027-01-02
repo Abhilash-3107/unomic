@@ -12,6 +12,7 @@ import { useToast } from '../contexts/ToastContext.jsx'
 import { api } from '../lib/api.js'
 import { couldnt } from '../lib/errors.js'
 import { plainDirection } from '../lib/bidi.js'
+import { useAddModelPath } from '../lib/useAddModelPath.js'
 import { modelName } from '../lib/modelName.js'
 import { count } from '../lib/plural.js'
 
@@ -70,6 +71,7 @@ function Model({ status }) {
   const [busy, setBusy] = useState(false)
   const { state, progress, check, hosted } = status
   const checking = state === 'checking'
+  const addModel = useAddModelPath()
   useEffect(() => {
     const button = (checking ? stopButton : checkButton).current
     if (follow.current !== (checking ? 'stop' : 'check') || !button) return
@@ -90,11 +92,11 @@ function Model({ status }) {
     }
   }
 
-  if (state === 'no_model') {
+  if (state === 'no_model' || state === 'downloading') {
     return (
       <p className="max-w-xl text-base text-ink">
-        {status.reason}{' '}
-        <Link to="/settings/categorising" className={LINK}>Add a model</Link>
+        {status.reason}
+        {state === 'no_model' && <>{' '}<Link to={addModel} className={LINK}>Add a model</Link></>}
       </p>
     )
   }
