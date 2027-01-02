@@ -196,7 +196,7 @@ function Check({ month, picked }) {
   const pairMonth = params.get('pair')
   const inMonth = month ? `?month=${month}` : ''
   const monthPath = month ? `/month/${month}` : '/month'
-  const { job, startAnnotation } = useAnnotationJob()
+  const { job, run, startAnnotation } = useAnnotationJob()
   const categorising = useCategorising() !== null
   // What is still waiting, first card first. Answered and skipped cards leave it.
   const [queue, setQueue] = useState([])
@@ -897,7 +897,8 @@ function Check({ month, picked }) {
       }
       const group = applyToGroup ? groupFromHere() : [current]
       const res = await answer(group, label)
-      announce(sortedMessage(group, label.category, label.subcategory, settle(group, res.reevaluated)), res)
+      const said = sortedMessage(group, label.category, label.subcategory, settle(group, res.reevaluated))
+      announce(said, res)
       // One correction can fix many: offer the same label for similar
       // machine-annotated transactions (best-effort; never blocks the save).
       // A payment with no annotation has no neighbours to compare with; its
@@ -905,7 +906,13 @@ function Check({ month, picked }) {
       if (!current.annotation_id) return
       const items = await differing(`/annotations/${current.annotation_id}/similar`)
       if (items.length > 0) {
-        setPropagate({ answerChange: res.change_id ?? null, annotationId: current.annotation_id, label: labelOf(label), items })
+        // The message would cover the question's buttons on a phone: it makes way, and comes
+        // back, with its Undo, when the question is turned down.
+        toast.clear?.('check')
+        setPropagate({
+          answerChange: res.change_id ?? null, annotationId: current.annotation_id, label: labelOf(label), items,
+          turnedDown: () => announce(said, res),
+        })
       }
     } catch (e) {
       if (e.status === 409) {
@@ -1395,8 +1402,9 @@ function Check({ month, picked }) {
             />
           </div>
         )}
-        {/* On the list the rows themselves say which have none; there it is only for the run. */}
-        {unannotatedLeft > 0 && !categorising && (!listView || canSort) && (
+        {/* On the list the rows themselves say which have none; there it is only for the run.
+            A run already at work, shown yet or not, makes it untrue; one started here keeps its button until then. */}
+        {unannotatedLeft > 0 && !categorising && (!run || sorting) && (!listView || canSort) && (
           <Card className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
             <p className="min-w-48 flex-1 text-ink">
               {`Categorising has not run on ${unannotatedLeft} ${unannotatedLeft === 1 ? 'transaction' : 'transactions'} yet. Choose ${unannotatedLeft === 1 ? 'a category' : 'their categories'}${canSort ? `, or categorise ${unannotatedLeft === 1 ? 'it' : 'them'} now.` : '.'}`}
