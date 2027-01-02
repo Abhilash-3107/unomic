@@ -489,7 +489,10 @@ describe('Who is this?', () => {
     expect(screen.getByRole('dialog', { name: 'Who is this?' })).toBeInTheDocument()
     expect(screen.queryByRole('option')).not.toBeInTheDocument()
     expect(row('MOREAU')).toBeInTheDocument()
-    expect(toast.mock.calls.at(-1)[0]).toBe('Categorised as Transfers > Peer Transfer')
+    // The message would lie over the answers, so it waits for the question.
+    expect(toast).not.toHaveBeenCalled()
+    await press('Skip')
+    expect(toast.mock.calls.at(-1)[0]).toMatch(/^Categorised as Transfers > Peer Transfer/)
     expect(toast.mock.calls.at(-1)[2].action.label).toBe('Undo')
   })
 

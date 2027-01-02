@@ -107,7 +107,7 @@ export default function TransactionTable({
     return (
       <div className="min-w-0 flex-1 text-left">
         {apart ? (
-          <div className="flex min-w-0 items-baseline gap-1.5 text-sm text-muted">
+          <div className="flex min-w-0 items-center gap-1.5 text-sm text-muted">
             {date && <><span className="shrink-0">{date}</span><span aria-hidden="true">·</span></>}
             <Category txn={txn} ann={ann} choose={choose} />
             {(txn.transfer || txn.note || account) && <span aria-hidden="true">·</span>}

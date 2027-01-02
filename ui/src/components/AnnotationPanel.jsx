@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { asksWho } from '../lib/who.js'
 import { flushSync } from 'react-dom'
 import { ChevronDown, ChevronRight, Plus, Trash2, Pencil } from 'lucide-react'
 import dayjs from 'dayjs'
@@ -499,9 +500,10 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
       const also = noted ? ` and ${noted.done} your note` : ''
       const said = `Categorised ${who} as ${labelOf(payload)}${also}`
       const changes = [noted?.changeId, saved.change_id].filter(Boolean)
-      say(said, changes, { key: `category ${txn.id}` })
-      const picked = guess || labelOf(payload) !== labelOf(annotation ?? {})
-      onSaved?.(txn.id, saved, { said, changes, picked })
+      // Just put under transfers to people: the page asks who it is, and says this after that.
+      const asks = Boolean(onSaved) && asksWho(payload) && (guess || labelOf(payload) !== labelOf(annotation ?? {}))
+      if (!asks) say(said, changes, { key: `category ${txn.id}` })
+      onSaved?.(txn.id, saved, { said, changes, asks })
       onClose?.()
     } catch (e) {
       if (noted) sayNoted(noted)

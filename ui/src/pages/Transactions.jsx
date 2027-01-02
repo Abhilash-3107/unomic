@@ -677,12 +677,22 @@ export default function Transactions() {
   const undone = useRef(new Set())
   useOnUndone(({ ids }) => { for (const id of ids) undone.current.add(id) })
 
+  const sayAnswer = (txn, message, changes, options) => say(message, changes, { key: `category ${txn.id}`, ...options })
+
+  // Its row went while it was asked: the category stands as it was saved.
+  const whoGone = useRef(null)
+  whoGone.current = () => {
+    if (!who?.inBox) return
+    sayAnswer(who.txn, who.said, who.changes)
+    setWho(null)
+  }
+
   // A row drawn in another way after its answer has another button; a row that left has none.
   useLayoutEffect(() => {
     if (!box || box.anchor.isConnected) return
     const anchor = document.querySelector(`[data-category-of="${CSS.escape(box.id)}"]`)
     setBox(anchor && { ...box, anchor })
-    if (!anchor) setWho(w => (w?.inBox ? null : w))
+    if (!anchor) whoGone.current()
   }, [box, transactions, annotationMap])
 
   // One closed month or pair keeps its category here; its panel says why, and takes a pair apart.
@@ -691,8 +701,6 @@ export default function Transactions() {
     fixed: txn => Boolean(txn.transfer) || isClosed(monthOf(txn.txn_date)),
     onChoose: (txn, anchor) => setBox(open => (open?.id === txn.id ? null : { id: txn.id, anchor })),
   }
-
-  const sayAnswer = (txn, message, changes, options) => say(message, changes, { key: `category ${txn.id}`, ...options })
 
   // The payee's others that the app put in another category: offered, never changed unasked.
   async function offerOthers({ txn, annotationId, label, said, changes }) {
@@ -726,25 +734,27 @@ export default function Transactions() {
     const said = `Categorised ${shortName(txn.payee || txn.raw_description)} as ${labelOf(label)}`
       + (also ? `. ${count(also, 'similar transaction')} ${also === 1 ? 'was' : 'were'} categorised too.` : '')
     const changes = [res.change_id].filter(Boolean)
-    sayAnswer(txn, said, changes)
     const [full] = await refreshPayments([...new Set([txn.id, ...again.map(r => r.transaction_id)])])
     const answer = { txn, label, said, changes, annotationId: full?.annotation_id }
     const found = await asking
+    // Before that question nothing is said: the message would lie over its answers.
     if (found && boxNow.current === txn.id) {
       setWho({ ...answer, found, inBox: true })
       return
     }
+    sayAnswer(txn, said, changes)
     if (boxNow.current === txn.id) setBox(null)
     offerOthers(answer)
   }
 
-  async function savedFromPanel(txnId, saved, { said, changes, picked }) {
+  async function savedFromPanel(txnId, saved, { said, changes, asks }) {
     const txn = transactions.find(t => t.id === txnId) ?? activeTxn
     applySavedAnnotation(txnId, saved)
-    if (!picked) return
+    if (!asks) return
     const label = { category: saved.category, subcategory: saved.subcategory || null }
     const found = await findWho(txnId, label)
     if (found) setWho({ found, txn, label, said, changes, annotationId: saved.id })
+    else sayAnswer(txn, said, changes)
   }
 
   function closeWho() {
@@ -755,6 +765,7 @@ export default function Transactions() {
   function skipWho() {
     leftUnanswered(who.found)
     closeWho()
+    sayAnswer(who.txn, who.said, who.changes)
     offerOthers(who)
   }
 

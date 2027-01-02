@@ -848,8 +848,9 @@ function Check({ month, picked }) {
       const asking = asksWho(label) && findWho(current.transaction_id, label)
       const res = await answer(group, label)
       const said = sortedMessage(group, label.category, label.subcategory, settle(group, res.reevaluated))
-      announce(said, res)
+      // Said once the question is out of the way: the message would lie over its answers.
       const found = asking && await asking
+      if (!found) announce(said, res)
       if (found) {
         setWho({ found, group, label, res, said })
         return
@@ -898,7 +899,6 @@ function Check({ month, picked }) {
       const said = sortedMessage(group.items, category, subcategory, settled(group.items, res.reevaluated).left)
       const found = await asking
       if (found && stillOpen()) {
-        announce(said, res)
         setWho({ found, group: group.items, label, res, said, row })
         return
       }
@@ -950,6 +950,7 @@ function Check({ month, picked }) {
       leaveRow(row)
       settle(group, res.reevaluated)
     }
+    announce(said, res)
     offerOthers(group, label, res, said)
   }
 
@@ -1021,6 +1022,7 @@ function Check({ month, picked }) {
     if (who?.row?.group.key === group.key) {
       setWho(null)
       listFocusRef.current = { row: at }
+      announce(who.said, who.res)
       return
     }
     const waits = queue.some(it => it.transaction_id === group.items[0].transaction_id)

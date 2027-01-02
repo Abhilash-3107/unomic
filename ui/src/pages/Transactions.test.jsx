@@ -24,9 +24,10 @@ vi.mock('../contexts/ToastContext.jsx', () => ({
 // The real picker caches the taxonomy for the whole module, so a test cannot choose what it holds.
 vi.mock('../components/CategoryPicker.jsx', () => ({
   default: ({ category, onChange }) => (
-    <select aria-label="Category" value={category} onChange={e => onChange({ category: e.target.value, subcategory: '' })}>
+    <select aria-label="Category" value={category} onChange={e => { const [main, sub = ''] = e.target.value.split(' > '); onChange({ category: main, subcategory: sub }) }}>
       <option value="">Select a category</option>
       <option value="Self Transfers">Self Transfers</option>
+      <option value="Transfers > Family">Family</option>
       <option value="Food & Dining">Food & Dining</option>
     </select>
   ),
@@ -1373,6 +1374,7 @@ describe('the category of a row', () => {
     // Drawn in another place once it no longer waits for a pair, so its button is another one.
     await pick(await open('t4'), 'Transfers > Peer Transfer')
     const box = screen.getByRole('dialog', { name: 'Who is this?' })
+    expect(toastSpy).not.toHaveBeenCalled() // it would lie over the answers
     await act(async () => { fireEvent.click(within(box).getByRole('button', { name: 'family' })) })
     expect(posted()).toEqual(['/annotations/bulk-label', '/people', '/annotations/bulk-label'])
     const [message, , options] = toastSpy.mock.calls.at(-1)
@@ -1381,6 +1383,22 @@ describe('the category of a row', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     await act(async () => { options.action.onClick() })
     expect(posted().slice(3)).toEqual(['/changes/label Family/undo', '/changes/person/undo', '/changes/label Peer Transfer/undo'])
+  })
+
+  it('asks after a save in the panel too, and says what was saved once it is skipped', async () => {
+    const post = mockApi.post.getMockImplementation()
+    mockApi.post.mockImplementation((path, body) => (path === '/annotations'
+      ? Promise.resolve({ ...body, id: 'new', change_id: 'panel' }) : post(path, body)))
+    rows[0] = { ...rows[0], annotation_id: null, category: null, source: null, guess: false }
+    renderPage(['/transactions?txn=t1'])
+    const save = await screen.findByRole('button', { name: 'Save' })
+    fireEvent.change(save.closest('dialog, [role="dialog"]').querySelector('select'), { target: { value: 'Transfers > Family' } })
+    await act(async () => { fireEvent.click(save) })
+    const box = await screen.findByRole('dialog', { name: 'Who is this?' })
+    expect(toastSpy).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.click(within(box).getByRole('button', { name: 'Skip' })) })
+    expect(toastSpy.mock.calls[0][0]).toBe('Categorised Payee t1 as Transfers > Family')
+    expect(toastSpy.mock.calls[0][2].action.changes).toEqual(['panel'])
   })
 
   it('leaves a guess opened by a link with its one press answer', async () => {
