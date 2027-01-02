@@ -192,6 +192,46 @@ test.describe('J2 numbers agree', () => {
     }
   })
 
+  // October has refunds and paybacks, November has guesses and transactions without a category.
+  for (const month of ['2026-10', '2026-11']) {
+    test(`each row of Spent opens what it is made of in ${monthName(month)}, and Back is the month again`, async ({ page, app }) => {
+      // A filter left on one account does not narrow what was spent in all of them.
+      const [account] = await app.api.get('/accounts')
+      await page.addInitScript((id) => { if (!sessionStorage.seen) { sessionStorage.seen = 1; localStorage.setItem('fc_account_id', id) } }, account.id)
+      await open(page, `/month/${month}`)
+      const rows = page.getByRole('region', { name: 'Spent' }).locator('[data-row="category"]')
+      await expect(rows.first()).toBeVisible()
+      const listed = []
+      for (const item of await rows.all()) listed.push(await readRow(item))
+      expect(listed.length).toBeGreaterThanOrEqual(4)
+      let refunded = 0
+      for (const { label, amount } of listed) {
+        await rows.filter({ hasText: label }).getByRole('link').click()
+        await expect(page).toHaveURL(/#\/transactions/)
+        await waitForRows(page)
+        await expect(page.getByRole('combobox', { name: 'Period' })).toHaveValue(month)
+        const line = page.getByText(/^\d+ transactions? · ₹/).first()
+        // What came off for refunds is said there, a moment after the totals.
+        const figure = async () => {
+          const text = await line.innerText()
+          const back = /less (₹[\d,]+)/i.exec(text)
+          return firstRupees(text.split('·')[1]) - (back ? firstRupees(back[1]) : 0)
+        }
+        await expect.poll(figure, { message: `${label} on This month and its list` }).toBe(amount)
+        if (/less ₹/i.test(await line.innerText())) refunded += 1
+        // The line counts and adds up the rows under it.
+        const cells = await page.getByRole('row').locator('td[data-label="Amount"]').allInnerTexts()
+        const out = sum(cells.filter((c) => !c.trim().startsWith('+')).map((c) => firstRupees(c)))
+        expect({ rows: cells.length, out: Math.round(out) })
+          .toEqual({ rows: Number.parseInt(await line.innerText(), 10), out: firstRupees((await line.innerText()).split('·')[1]) })
+        await page.goBack()
+        await expect(page).toHaveURL(new RegExp(`#/month/${month}$`))
+        await expect(rows.first()).toBeVisible()
+      }
+      if (month === '2026-10') expect(refunded, 'rows that say what was refunded').toBeGreaterThan(0)
+    })
+  }
+
   test('Spent on This month and the API say the same', async ({ page, app }) => {
     await open(page, '/month')
     const out = await figureNear(page, 'Spent')

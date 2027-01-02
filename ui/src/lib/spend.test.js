@@ -20,11 +20,14 @@ describe('spendRows', () => {
     expect(sum(rows)).toBe(1600)
   })
 
-  it('gives the rounding to the largest row, never to a row of its own', () => {
+  it('gives the rounding to Everything else, which is no one list, and without it to the largest row', () => {
     const rows = spendRows(figures([['A', 10.4], ['B', 10.4], ['C', 10.4]], [], 31.2), 5, '2026-10')
     expect(rows.map(r => r.total)).toEqual([11, 10, 10])
     const many = spendRows(figures([['A', 10.4], ['B', 10.4], ['C', 10.4]], [], 31.2), 2, '2026-10')
-    expect(many.map(r => [r.label, r.total])).toEqual([['A', 11], ['B', 10], ['Everything else', 10]])
+    expect(many.map(r => [r.label, r.total])).toEqual([['A', 10], ['B', 10], ['Everything else', 11]])
+    // Never so much that Everything else has nothing left to show.
+    const tiny = spendRows(figures([['A', 10.5], ['B', 10.5], ['C', 0.6]], [], 21.6), 2, '2026-10')
+    expect(tiny.map(r => r.total)).toEqual([10, 11, 1])
   })
 
   it('names refunds and paybacks on a line of their own, which is not spending', () => {
@@ -44,17 +47,18 @@ describe('spendRows', () => {
     expect(rows.map(r => r.guess)).toEqual([40, 0, 20])
   })
 
-  it('opens Money Map on a category, a transfer row too, and every category of the month for the rest', () => {
+  it('opens the transactions each row is made of, in its month, and every category of the month for the rest', () => {
     const rows = spendRows(figures(
-      [['Food & Dining', 30], ['Uncategorized', 20], ['B', 1]], [['transfers', 'Transfers and cash', 25]], 76,
-    ), 3, '2026-10')
-    expect(rows.map(r => r.to)).toEqual([
-      '/money-map?category=Food+%26+Dining',
-      '/money-map?category=transfers',
-      '/transactions?category=Uncategorized&month=2026-10',
-      '/money-map/2026-10?open=categories',
+      [['Food & Dining', 30], ['Uncategorized', 20], ['B', 1]], [['transfers', 'Transfers and cash', 25], ['other', 'Other money out', 22]], 98,
+    ), 4, '2026-10')
+    expect(rows.map(r => [r.label, r.to])).toEqual([
+      ['Food & Dining', '/transactions?category=Food+%26+Dining&month=2026-10'],
+      ['Transfers and cash', '/transactions?category=Transfers&month=2026-10'],
+      // The one kind left: money that went out and was called income.
+      ['Other money out', '/transactions?category=Income&month=2026-10'],
+      ['No category', '/transactions?category=Uncategorized&month=2026-10'],
+      ['Everything else', '/money-map/2026-10?open=categories'],
     ])
-    expect(rows[2].label).toBe('No category')
   })
 })
 

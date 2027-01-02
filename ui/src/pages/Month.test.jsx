@@ -68,7 +68,6 @@ const CLOSED = state('closed', {
 })
 
 let txnCount
-let latest
 let monthState
 let insights
 let reviewCounts
@@ -78,7 +77,7 @@ function route(path) {
   if (path === '/statements') return Promise.resolve([{ id: 's1', account_label: 'Kotak savings', statement_month: '2026-10' }])
   if (path === '/accounts') return Promise.resolve([])
   if (path.startsWith('/transactions/summary')) return Promise.resolve({ count: txnCount })
-  if (path.startsWith('/transactions?')) return Promise.resolve(latest)
+  if (path.startsWith('/transactions?')) return Promise.resolve([])
   if (path === '/transactions/months') return Promise.resolve({ months: ['2026-09', '2026-10'] })
   if (path === '/months') return Promise.resolve({ current: '2026-12', months: [{ month: '2026-09', state: 'closed' }, { month: '2026-10', state: monthState.state }] })
   if (path.endsWith('/changes')) {
@@ -122,11 +121,6 @@ beforeEach(() => {
   changes = { available: true, since: null, commitments: [], paid_twice: [], fees: { total: 0, items: [] } }
   monthState = state('open')
   txnCount = 16
-  latest = [
-    { id: 't1', txn_date: '2026-10-23', amount: 84.5, debit_credit: 'debit', payee: 'Corner Bakery', category: 'Food & Dining', guess: true },
-    { id: 't2', txn_date: '2026-10-22', amount: 5000, debit_credit: 'credit', payee: 'Studio Nine', category: 'Income', guess: false },
-    { id: 't3', txn_date: '2026-10-21', amount: 12, debit_credit: 'debit', payee: null, raw_description: 'UPI/XYZ', category: null, guess: false },
-  ]
   vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-10T12:00:00') })
   mockApi.get.mockImplementation(route)
 })
@@ -177,12 +171,12 @@ describe('This month', () => {
     expect(await screen.findByText('1 transaction, all categorised')).toBeInTheDocument()
   })
 
-  it('shows Spent with rows that add up to it, each a way into Money Map', async () => {
+  it('shows Spent with rows that add up to it, each a way to its transactions of the month', async () => {
     renderMonth()
     const spent = await screen.findByRole('region', { name: 'Spent' })
     expect(within(spent).getByText('₹40,000')).toBeInTheDocument()
-    expect(within(spent).getByRole('link', { name: /Food & Dining/ })).toHaveAttribute('href', '/money-map?category=Food+%26+Dining')
-    expect(within(spent).getByRole('link', { name: /Transfers and cash/ })).toHaveAttribute('href', '/money-map?category=transfers')
+    expect(within(spent).getByRole('link', { name: /Food & Dining/ })).toHaveAttribute('href', '/transactions?category=Food+%26+Dining&month=2026-10')
+    expect(within(spent).getByRole('link', { name: /Transfers and cash/ })).toHaveAttribute('href', '/transactions?category=Transfers&month=2026-10')
     expect(within(spent).getByRole('link', { name: /No category/ })).toHaveAttribute('href', '/transactions?category=Uncategorized&month=2026-10')
     expect(within(spent).getByText('₹15,000')).toBeInTheDocument()
     expect(within(spent).queryByText(/best guess/)).toBeNull()
@@ -195,20 +189,16 @@ describe('This month', () => {
     expect(spent).toHaveTextContent('The faded part, ₹3,000, is our best guess.')
   })
 
-  it('shows Came in, Spent, Saved and Left, and the latest three transactions', async () => {
+  it('shows Came in, Spent, Saved and Left, and the way to all transactions', async () => {
     renderMonth()
     const figures = await screen.findByRole('region', { name: 'In and out' })
     for (const [label, value] of [['Came in', '₹1,00,000'], ['Spent', '₹40,000'], ['Saved', '₹10,000'], ['Left', '₹50,000']]) {
       expect(within(figures).getByText(label).parentElement).toHaveTextContent(value)
     }
-    expect(await within(figures).findByText('Corner Bakery')).toBeInTheDocument()
-    expect(within(figures).getByText('Food & Dining?')).toBeInTheDocument()
-    expect(within(figures).getByText('Income')).toBeInTheDocument()
-    expect(within(figures).getByText('+₹5,000.00')).toBeInTheDocument()
-    expect(within(figures).getByText('UPI/XYZ')).toBeInTheDocument()
-    expect(within(figures).getByText('No category')).toBeInTheDocument()
     expect(within(figures).getByRole('link', { name: 'See all transactions' })).toHaveAttribute('href', '/transactions?month=2026-10')
-    expect(mockApi.get).toHaveBeenCalledWith('/transactions?month=2026-10&include=annotation&limit=3&sort=date&order=desc')
+    // It reads no transactions of its own.
+    expect(within(figures).queryByText('Latest')).toBeNull()
+    expect(mockApi.get.mock.calls.filter(([path]) => path.startsWith('/transactions?'))).toEqual([])
   })
 
   it('invites checking the guesses, with one filled button', async () => {

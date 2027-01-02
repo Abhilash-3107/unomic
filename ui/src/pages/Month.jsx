@@ -79,10 +79,6 @@ export default function Month() {
     useCallback(() => api.get(`/transactions/summary?month=${shown}`), [shown]),
     { enabled: Boolean(shown) },
   )
-  const latest = useLoad(
-    useCallback(() => api.get(`/transactions?month=${shown}&include=annotation&limit=3&sort=date&order=desc`), [shown]),
-    { enabled: Boolean(shown) },
-  )
 
   // Everything waiting in Check, every month: said when it differs from this month's.
   const waiting = useLoad(useCallback(() => api.get('/annotations/review-queue/counts'), []))
@@ -135,7 +131,6 @@ export default function Month() {
   function reloadAll() {
     reload()
     summary.reload()
-    latest.reload()
     waiting.reload()
     monthStates.reload()
   }
@@ -335,14 +330,16 @@ export default function Month() {
             </Card>
 
             <Card as="section" aria-label="In and out" className="flex flex-col max-nav:py-3">
-              <dl className="grid gap-x-3 max-nav:grid-cols-2 max-nav:gap-y-1 nav:gap-y-2">
+              {/* On a wide window the lines are as tall as the ones beside them, between the same
+                  rules, so the two cards read as a pair. */}
+              <dl className="grid gap-x-3 max-nav:grid-cols-2 max-nav:gap-y-1 nav:-mt-3.5">
                 {[
                   ['Came in', figures.verdict.money_in],
                   ['Spent', figures.verdict.money_out],
                   ['Saved', figures.verdict.invested],
                   ['Left', shownLeft(figures.verdict)],
                 ].map(([label, value]) => (
-                  <div key={label} className="flex flex-wrap justify-between gap-x-3 max-nav:flex-col max-nav:justify-start max-nav:text-sm">
+                  <div key={label} className="flex flex-wrap justify-between gap-x-3 max-nav:flex-col max-nav:justify-start max-nav:text-sm nav:min-h-13 nav:content-center nav:border-rule nav:py-3.5 nav:not-first:border-t">
                     <dt className="text-muted">{label}</dt>
                     <dd className="text-ink"><Amount value={value} decimals={0} /></dd>
                     {/* Under the figure it is about. */}
@@ -354,17 +351,11 @@ export default function Month() {
                   </div>
                 ))}
               </dl>
-              {/* The latest few, on a wide window: a phone has the whole list one press away. */}
+              {/* A phone has the whole list one press away in its menu. */}
               {!narrow && (
-                <>
-                  <h2 className="mb-2 mt-5 text-base font-medium text-ink">Latest</h2>
-                  {latest.error
-                    ? <InlineError what="the latest transactions" error={latest.error} onRetry={latest.reload} compact />
-                    : <Latest rows={latest.data ?? []} />}
-                  <div className="mt-auto pt-3">
-                    <Button as={Link} to={txnFilterPath({ month })}>See all transactions</Button>
-                  </div>
-                </>
+                <div className="mt-auto pt-4">
+                  <Button as={Link} to={txnFilterPath({ month })}>See all transactions</Button>
+                </div>
               )}
             </Card>
           </div>
@@ -406,23 +397,5 @@ export default function Month() {
         onCancel={() => setConfirm(null)}
       />
     </Page>
-  )
-}
-
-function Latest({ rows }) {
-  return (
-    <ul>
-      {rows.map(row => (
-        <li key={row.id} className="flex items-center justify-between gap-3 border-t border-rule py-2">
-          <div className="min-w-0">
-            <p className="truncate text-ink" title={row.payee || row.raw_description}>{row.payee || row.raw_description}</p>
-            <p className={`truncate text-sm ${row.guess ? 'text-accent' : 'text-muted'}`}>
-              {row.category && row.category !== 'Uncategorized' ? `${row.category}${row.guess ? '?' : ''}` : 'No category'}
-            </p>
-          </div>
-          <Amount value={row.amount} debitCredit={row.debit_credit === 'credit' ? 'credit' : undefined} />
-        </li>
-      ))}
-    </ul>
   )
 }
