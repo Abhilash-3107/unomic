@@ -8,6 +8,9 @@ vi.mock('../contexts/LedgerContext.jsx', () => ({ useLedger: () => statementCtx 
 const { jobCtx, queue } = vi.hoisted(() => ({ jobCtx: { job: null }, queue: { entries: [] } }))
 vi.mock('../contexts/AnnotationJobContext.jsx', () => ({ useAnnotationJob: () => jobCtx }))
 vi.mock('../contexts/AddQueueContext.jsx', () => ({ useAddQueue: () => queue }))
+const { refreshStatus } = vi.hoisted(() => ({ refreshStatus: vi.fn() }))
+vi.mock('../contexts/ChatContext.jsx', () => ({ useChat: () => ({ refreshStatus }) }))
+vi.mock('./chat/ChatPanel.jsx', () => ({ default: () => null }))
 vi.mock('./Sidebar.jsx', () => ({ default: () => <nav /> }))
 vi.mock('./BottomBar.jsx', () => ({ default: () => <nav /> }))
 vi.mock('./AnnotationProgress.jsx', () => ({ default: ({ job, files }) => <p data-testid="card">{job?.kind ?? 'none'} {files.length}</p> }))
@@ -80,6 +83,23 @@ describe('Layout and the card in the corner', () => {
     jobCtx.job = { kind: 'model_download' }
     renderAt('/month')
     expect(card()).toBe('model_download 2')
+  })
+})
+
+describe('Layout and Solon', () => {
+  afterEach(() => { jobCtx.job = null })
+
+  it('asks again whether a model is connected when a download has ended', () => {
+    jobCtx.job = { kind: 'model_download', processed: 1 }
+    const screenAt = () => <MemoryRouter initialEntries={['/month']}><Layout /></MemoryRouter>
+    const { rerender } = render(screenAt())
+    refreshStatus.mockClear()
+    jobCtx.job = { kind: 'model_download', processed: 2 }
+    rerender(screenAt())
+    expect(refreshStatus).not.toHaveBeenCalled()
+    jobCtx.job = { kind: 'annotate' }
+    rerender(screenAt())
+    expect(refreshStatus).toHaveBeenCalledTimes(1)
   })
 })
 

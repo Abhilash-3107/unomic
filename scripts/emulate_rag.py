@@ -108,6 +108,8 @@ def main() -> int:
         help="also call the LLM with both the old and new prompt and print the category each yields",
     )
     args = ap.parse_args()
+    if "llm_provider" not in settings.model_fields_set:
+        settings.llm_provider = "ollama"  # the app waits for a choice; a script has nobody to ask
 
     conn = get_connection()
     try:

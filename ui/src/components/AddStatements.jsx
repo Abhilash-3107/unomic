@@ -13,6 +13,7 @@ import { useChangeMessage } from '../lib/undo.js'
 import { useOnUndone } from '../lib/undone.js'
 import CategorisingLine from './CategorisingLine.jsx'
 import ImportMapping from './ImportMapping.jsx'
+import ModelLine from './ModelLine.jsx'
 import LiveCategorising from './LiveCategorising.jsx'
 import NameField from './NameField.jsx'
 import Steps from './Steps.jsx'
@@ -514,6 +515,9 @@ export default function AddStatements() {
             className="sr-only"
           />
         </label>
+
+        {/* Said before a file goes in; what is said at the end speaks for itself. */}
+        {!hosted && !noModel && !modelError && <ModelLine />}
 
         {empty && !hosted && !removable && (
           <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-1">

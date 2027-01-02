@@ -523,6 +523,14 @@ test.describe('J4 many waiting, by payee', () => {
     expect((await app.api.get('/annotations/review-queue')).length).toBe(queue.length)
   })
 
+  test('a guess stands on one line where there is room for it', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await open(page, '/check')
+    const guess = list(page).getByRole('listitem', { name: 'Myntra' }).getByRole('paragraph').filter({ hasText: 'Shopping' })
+    await expect(guess).toHaveText('Shopping › Clothing & Apparel?')
+    expect((await guess.boundingBox()).height, 'one line of it').toBeLessThan(30)
+  })
+
   const categoryBox = (page) => page.getByRole('dialog', { name: /^Category for / })
   const categoriesOf = async (app, ids) => (await app.api.get('/transactions?limit=500&include=annotation'))
     .filter((t) => ids.includes(t.id)).map((t) => [t.category, t.subcategory ?? null])
@@ -636,6 +644,9 @@ test.describe('J4 many waiting, by payee', () => {
       expect([width, height > 400], `row ${i}`).toEqual([320, true])
       await page.keyboard.press('Escape')
       await expect(categoryBox(page)).toHaveCount(0)
+      // The next row may scroll to this very spot, where a press so soon is taken for the second
+      // of a double click (lib/strayPress.js).
+      await page.waitForTimeout(600)
     }
   })
 
@@ -653,6 +664,11 @@ test.describe('J4 many waiting, by payee', () => {
     await expect(offer).toBeVisible()
     await page.waitForTimeout(1500)
     await expect(page).toHaveURL(/#\/check$/)
+    await expect(page.getByText('You checked 6 transactions.')).toBeVisible()
+    // The keyboard is on the title, which draws no frame for someone with a mouse.
+    const title = page.getByRole('heading', { level: 1, name: 'Check' })
+    await expect(title).toBeFocused()
+    await expect(title).toHaveCSS('outline-style', 'none')
     await offer.click()
     const ask = page.getByRole('dialog', { name: 'Apply "Shopping" to similar transactions?' })
     await ask.getByRole('button', { name: /^Apply to \d+ transactions$/ }).click()
@@ -900,6 +916,9 @@ test.describe('J4 the keyboard outside Check', () => {
     const ask = page.getByRole('dialog', { name: /to similar transactions\?/ })
     await expect(ask).toBeVisible()
     await expect(ask).toBeFocused()
+    // The message of the answer makes way for the question, whose buttons it would cover on a phone.
+    await expect(ask.locator('[data-toast]')).toHaveCount(0, { timeout: 3000 })
+    await ask.getByRole('button', { name: 'No thanks' }).click({ trial: true })
 
     // Keys that mean something on the card do nothing behind the dialog.
     const where = await progress(page).getAttribute('aria-valuenow')
@@ -911,8 +930,11 @@ test.describe('J4 the keyboard outside Check', () => {
     // Escape is "No thanks": nothing is applied. Enter applies to the ticked payments.
     await page.keyboard.press(answer)
     await expect(ask).toHaveCount(0)
-    if (answer === 'Escape') expect(applied, 'apply-to-similar after Escape').toEqual([])
-    else await expect.poll(() => applied.length, 'apply-to-similar after Enter').toBe(1)
+    if (answer === 'Escape') {
+      expect(applied, 'apply-to-similar after Escape').toEqual([])
+      // Turned down, the message is back with its Undo.
+      await expect(page.locator('[data-toast]').getByRole('button', { name: 'Undo' })).toBeVisible()
+    } else await expect.poll(() => applied.length, 'apply-to-similar after Enter').toBe(1)
     await expect(card(page)).toBeFocused()
   })
 

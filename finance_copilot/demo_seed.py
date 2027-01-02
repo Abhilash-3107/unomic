@@ -779,7 +779,7 @@ def seed(conn, today: date) -> dict:
 
     # The real pairing, over the ledger as it now stands: the SBI credits are
     # unsorted and Kotak's debits say "TO OWN SBI SAVINGS", so each month's move pairs.
-    paired = pair_transfers_locked(conn)
+    paired = pair_transfers_locked(conn, sample=True)
 
     conn.commit()
 

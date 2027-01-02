@@ -232,4 +232,6 @@ if __name__ == "__main__":
     p.add_argument("--db", default=None)
     p.add_argument("--limit", type=int, default=None)
     args = p.parse_args()
+    if "llm_provider" not in settings.model_fields_set:
+        settings.llm_provider = "ollama"  # the app waits for a choice; a script has nobody to ask
     run_eval(args.name, args.golden, args.db, args.limit)

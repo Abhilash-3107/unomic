@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, screen, within, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from '../test/router.jsx'
-import { chatServer, READY } from '../test/chatServer.js'
+import { chatServer, DID_NOT_PASS, NO_MODEL, NOT_CHECKED, READY } from '../test/chatServer.js'
 import { PrivacyProvider } from '../contexts/PrivacyContext.jsx'
 import { ToastProvider } from '../contexts/ToastContext.jsx'
 import { ChatProvider, CHECK_POLL_MS } from '../contexts/ChatContext.jsx'
@@ -22,10 +22,11 @@ const section = () => screen.findByRole('region', { name: 'Ask Solon' })
 
 describe('Ask Solon in Settings', () => {
   it('says why it cannot be used with no model, and where to choose one', async () => {
-    chatServer({ status: { ...READY, state: 'no_model', reason: 'No AI model is set up.', model: null, hosted: false, host: null } })
+    chatServer({ status: NO_MODEL })
     show()
     const el = await section()
-    expect(await within(el).findByRole('link', { name: 'Add a model to use Solon' })).toHaveAttribute('href', '/settings/categorising')
+    expect(await within(el).findByRole('link', { name: 'Add a model' })).toHaveAttribute('href', '/settings/categorising')
+    expect(el).toHaveTextContent(NO_MODEL.reason)
     expect(within(el).queryByRole('button', { name: /Check/ })).toBeNull()
   })
 
@@ -38,7 +39,7 @@ describe('Ask Solon in Settings', () => {
   })
 
   it('keeps the keyboard on the check as its buttons change', async () => {
-    const server = chatServer({ status: { ...READY, state: 'not_checked', reason: 'Not checked.' } })
+    const server = chatServer({ status: { ...READY, state: 'not_checked', warning: NOT_CHECKED } })
     show()
     const el = await section()
     await userEvent.click(await within(el).findByRole('button', { name: 'Check this model' }))
@@ -51,11 +52,11 @@ describe('Ask Solon in Settings', () => {
   it('offers the check, says what it does and what it costs, and follows it', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
-    const server = chatServer({ status: { ...READY, state: 'not_checked', reason: 'This model has not been checked.' } })
+    const server = chatServer({ status: { ...READY, state: 'not_checked', warning: NOT_CHECKED } })
     show()
     const el = await section()
-    expect(await within(el).findByText('This model has not been checked.')).toBeInTheDocument()
-    expect(el).toHaveTextContent('GPT-6 Luna, online at api.openai.com')
+    expect(await within(el).findByText(NOT_CHECKED)).toBeInTheDocument()
+    expect(el).toHaveTextContent('GPT-6 Luna, cloud hosted at api.openai.com')
     expect(el).toHaveTextContent('24 questions about made-up transactions, none of yours.')
     expect(el).toHaveTextContent('Your provider charges a small amount for this, usually a few cents.')
     await user.click(within(el).getByRole('button', { name: 'Check this model' }))
@@ -74,7 +75,7 @@ describe('Ask Solon in Settings', () => {
   })
 
   it('stops a running check', async () => {
-    const server = chatServer({ status: { ...READY, state: 'checking', reason: 'Being checked.', progress: { done: 3, total: 24 } } })
+    const server = chatServer({ status: { ...READY, state: 'checking', progress: { done: 3, total: 24 } } })
     show()
     await userEvent.click(await within(await section()).findByRole('button', { name: 'Stop' }))
     expect(server.sent('DELETE /chat/check')).toHaveLength(1)
@@ -82,7 +83,7 @@ describe('Ask Solon in Settings', () => {
   })
 
   it('does not speak of a cost for a model on this computer', async () => {
-    chatServer({ status: { ...READY, state: 'not_checked', reason: 'x', model: 'qwen3.5:4b', hosted: false, host: null } })
+    chatServer({ status: { ...READY, state: 'not_checked', warning: NOT_CHECKED, model: 'qwen3.5:4b', hosted: false, host: null } })
     show()
     const el = await section()
     await within(el).findByRole('button', { name: 'Check this model' })
@@ -92,12 +93,13 @@ describe('Ask Solon in Settings', () => {
 
   it('folds the missed questions, and names a model that passed when this one did not', async () => {
     chatServer({ status: {
-      ...READY, state: 'not_passed', reason: 'This model did not pass the check.', model: 'qwen3.5:4b', hosted: false, host: null,
+      ...READY, state: 'not_passed', warning: DID_NOT_PASS, model: 'qwen3.5:4b', hosted: false, host: null,
       check: { ...CHECK, right: 18, serious: 1, passed: false, missed: [{ ...CHECK.missed[0], serious: true }] },
     } })
     show()
     const el = await section()
     await within(el).findByText('18 of 24 right, 21 needed')
+    expect(el).toHaveTextContent(DID_NOT_PASS)
     expect(el).toHaveTextContent('1 serious mistake')
     expect(el).toHaveTextContent('GPT-6 Luna passed this check.')
     expect(el).not.toHaveTextContent(/offline/i)
@@ -108,6 +110,14 @@ describe('Ask Solon in Settings', () => {
     expect(missed).toHaveTextContent('About ₹8,000.')
     expect(missed).toHaveTextContent('The figure is ₹8,054.')
     expect(within(el).getByRole('button', { name: 'Check again' })).toBeInTheDocument()
+  })
+
+  it('says what came of a check that could not finish, beside what is known of the model', async () => {
+    const reason = 'The check could not finish: the model did not answer in time'
+    chatServer({ status: { ...READY, state: 'not_checked', warning: NOT_CHECKED, reason } })
+    show()
+    expect(await screen.findByText(reason)).toBeInTheDocument()
+    expect(screen.getByText(NOT_CHECKED)).toBeInTheDocument()
   })
 
   it('hides amounts in the missed questions too', async () => {
@@ -146,7 +156,7 @@ describe('Ask Solon in Settings', () => {
   it('saves both switches', async () => {
     const server = chatServer()
     show()
-    const hide = await screen.findByRole('switch', { name: 'Hide amounts from an online model' })
+    const hide = await screen.findByRole('switch', { name: 'Hide amounts from a cloud hosted model' })
     expect(hide).toBeChecked()
     await userEvent.click(hide)
     await waitFor(() => expect(hide).not.toBeChecked())

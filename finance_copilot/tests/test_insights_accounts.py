@@ -186,6 +186,19 @@ class TestIdentitiesHoldForAllAndForEachAccount:
             listed = list_transactions(conn, month=month, categories=["Uncategorized"], account_id=acct)
             assert sum(1 for t in listed if t["debit_credit"] == "debit") == s["unexplained"]["count"]
 
+    def test_each_row_of_spent_is_the_money_out_of_the_list_it_opens(self, conn, seed_value):
+        """This month opens a row's category in its month: the list's money out is the row
+        before refunds, whatever is guessed, held back, paired or paid back."""
+        extras = {"transfers": "Transfers", "other": "Income"}  # as ui/src/lib/spend.js has it
+        for month, acct, s in self._views(conn, seed_value):
+            rows = [(c["category"], c["gross"], c["count"]) for c in s["categories"]]
+            rows += [(extras[e["key"]], e["total"], e["count"]) for e in s["breakdown"]["extras"] if e["key"] in extras]
+            for category, total, n in rows:
+                listed = list_transactions(conn, month=month, categories=[category], account_id=acct)
+                drill = summarize_transactions(conn, month=month, categories=[category], account_id=acct)
+                assert drill["money_out"] == total, (month, acct, category)
+                assert sum(1 for t in listed if t["debit_credit"] == "debit") == n, (month, acct, category)
+
     def test_the_recurring_header_equals_its_rows(self, conn, seed_value):
         for _month, _acct, s in self._views(conn, seed_value):
             monthly = [r for r in s["recurring"] if r["active"] and r["cadence"] == "monthly"]

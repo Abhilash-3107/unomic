@@ -99,6 +99,33 @@ describe('Check with more than five waiting', () => {
     expect(screen.getByRole('link', { name: 'Finish later' })).toHaveAttribute('href', '/month')
   })
 
+  it('says each count once: in the title, on the button, and how far along', async () => {
+    const get = mockApi.get.getMockImplementation()
+    mockApi.get.mockImplementation(path => (path.startsWith('/transactions/summary') ? Promise.resolve({ count: 20 }) : get(path)))
+    await renderCheck()
+    const aside = screen.getByRole('complementary', { name: 'How far along' })
+    await waitFor(() => expect(aside).toHaveTextContent(/^Checked or sure14 of 20In OctoberYou can stop at any time\.$/))
+    expect(within(screen.getByRole('list', { name: 'Steps' })).getAllByRole('listitem').map(li => li.textContent))
+      .toEqual(['Add statement (done)', 'Categorise (done)', 'Check'])
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('We are fairly sure about these')
+    expect(screen.getByRole('button', { name: 'Confirm 3' })).toBeInTheDocument()
+  })
+
+  it('counts the months when there are several, and never lists them', async () => {
+    queue = [...sixAndMore(), card('JULY', { txn_date: '2026-07-04' })]
+    const get = mockApi.get.getMockImplementation()
+    mockApi.get.mockImplementation(path => (path.startsWith('/transactions/summary') ? Promise.resolve({ count: 20 }) : get(path)))
+    await renderCheck()
+    await waitFor(() => expect(screen.getByRole('complementary', { name: 'How far along' })).toHaveTextContent(/^Checked or sure33 of 40In 2 months/))
+  })
+
+  it('has one heading over the list when nothing is fairly sure', async () => {
+    queue = sixAndMore().map(item => ({ ...item, category: null, suggestions: [] }))
+    await renderCheck()
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('These need a look')
+    expect(screen.queryByRole('heading', { level: 3 })).not.toBeInTheDocument()
+  })
+
   it('confirms every fairly sure one in one request, and leaves the rest', async () => {
     await renderCheck()
     fireEvent.click(screen.getByRole('button', { name: 'Confirm 3' }))
@@ -413,7 +440,9 @@ describe('Check with more than five waiting', () => {
     queue = []
     await pickIn(box, 'Food')
     expect(mockApi.post.mock.calls[0][1].label).toEqual({ category: 'Food', subcategory: null })
-    expect(await screen.findByText(/^6 confirmed · 0 corrected/)).toBeInTheDocument()
+    expect(await screen.findByText('You checked 6 transactions.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Look back at your answers' }))
+    expect(await screen.findByText('You confirmed Food.')).toBeInTheDocument()
   })
 
   it('puts a payee back where it was after an undo', async () => {
@@ -646,7 +675,7 @@ describe('Check on one month', () => {
     await renderCheck('/check?month=2026-07')
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('6 transactions to check')
     expect(choice()).toHaveValue('2026-07')
-    expect(within(choice()).getAllByRole('option').map(o => o.textContent)).toEqual(['All months (12)', expect.stringMatching(/^October.* \(6\)$/), expect.stringMatching(/^July.* \(6\)$/)])
+    expect(within(choice()).getAllByRole('option').map(o => o.textContent)).toEqual(['All months (12)', expect.stringMatching(/^October.* \(6\)$/), expect.stringMatching(/^July[^(]*$/)])
     expect(screen.queryByRole('listitem', { name: 'BAKERY' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Confirm 6' }))
     await waitFor(() => expect(mockApi.post).toHaveBeenCalledTimes(1))
@@ -658,14 +687,15 @@ describe('Check on one month', () => {
     queue = twoMonths()
     await renderCheck()
     expect(choice()).toHaveValue('')
+    expect(choice()).toHaveDisplayValue('All months')
     await act(async () => { fireEvent.change(choice(), { target: { value: '2026-07' } }) })
     await waitFor(() => expect(screen.queryByRole('listitem', { name: 'BAKERY' })).not.toBeInTheDocument())
     expect(row('JULY0')).toBeInTheDocument()
     expect(choice()).toHaveFocus()
   })
 
-  it('offers no choice when one month is all there is', async () => {
-    await renderCheck()
+  it.each(['/check', '/check?month=2026-10'])('offers no choice when one month is all there is (%s)', async at => {
+    await renderCheck(at)
     expect(screen.queryByRole('combobox', { name: 'Month to check' })).not.toBeInTheDocument()
   })
 

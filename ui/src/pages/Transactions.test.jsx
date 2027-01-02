@@ -151,6 +151,31 @@ describe('Transactions', () => {
     delete window.matchMedia
   })
 
+  // The figure pressed on This month is after refunds: the list says what it takes to get there.
+  it('says what was refunded of one category in a month, so the line comes to the figure of This month', async () => {
+    const base = mockApi.get.getMockImplementation()
+    mockApi.get.mockImplementation(path => (path.startsWith('/insights')
+      ? Promise.resolve({ month: '2026-11', verdict: { money_out: 180, invested: 100 }, categories: [{ category: 'Shopping', gross: 300, net: 179.6 }] })
+      : base(path)))
+    renderPage(['/transactions?category=Shopping&month=2026-11'])
+    expect(await screen.findByText(
+      (_, el) => el.tagName === 'SPAN' && el.textContent === '2 transactions · ₹300 out, ₹180 after refunds and paybacks'
+    )).toBeInTheDocument()
+    expect(callsTo('/insights')).toEqual(['/insights?month=2026-11'])
+  })
+
+  it('leaves the line as it is when more came back than was spent', async () => {
+    const base = mockApi.get.getMockImplementation()
+    mockApi.get.mockImplementation(path => (path.startsWith('/insights')
+      ? Promise.resolve({ month: '2026-11', verdict: { money_out: 180, invested: 100 }, categories: [{ category: 'Shopping', gross: 300, net: -50 }] })
+      : base(path)))
+    renderPage(['/transactions?category=Shopping&month=2026-11'])
+    await waitFor(() => expect(callsTo('/insights')).toHaveLength(1))
+    expect(await screen.findByText(
+      (_, el) => el.tagName === 'SPAN' && el.textContent === '2 transactions · ₹300 out · ₹250 in'
+    )).toBeInTheDocument()
+  })
+
   it('says nothing of it for a list narrowed further, which Spent is not about', async () => {
     renderPage(['/transactions?category=Uncategorized&month=2026-11'])
     await screen.findByText(/2 transactions/)
@@ -961,20 +986,12 @@ describe('Transactions unpairing a transfer', () => {
 })
 
 describe('Transactions layout and filter sheet', () => {
-  it('is a page with its own heading, and Refresh is a named button beside it', async () => {
+  it('is a page with its own heading, and has no button to refresh it', async () => {
     renderPage()
     expect(await screen.findByRole('heading', { level: 1, name: 'Transactions' })).toBeInTheDocument()
     await rowsSettled()
-    expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull()
     expect(document.title).toBe('Transactions - Unomic')
-  })
-
-  it('refreshing asks for the list again', async () => {
-    const user = userEvent.setup()
-    renderPage()
-    await rowsSettled()
-    await user.click(screen.getByRole('button', { name: 'Refresh' }))
-    await waitFor(() => expect(callsTo('/transactions?')).toHaveLength(2))
   })
 
   it('opens the filters in a sheet, sets the amount range there, and counts it on the button', async () => {

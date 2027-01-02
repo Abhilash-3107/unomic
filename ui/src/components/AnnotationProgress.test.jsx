@@ -84,4 +84,19 @@ describe('AnnotationProgress', () => {
     expect(line.className).not.toMatch(/\bfixed\b/)
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '30')
   })
+
+  it('floating, says how much room it takes, for as long as it is there', () => {
+    const room = () => document.documentElement.style.getPropertyValue('--progress-space')
+    const download = { kind: 'model_download', status: 'running', processed: 1, total: 4 }
+    const { rerender, unmount } = render(show(download))
+    expect(room()).toBe('20px')
+    rerender(show(download, { slim: true }))
+    expect(room()).toBe('')
+    rerender(show(download))
+    rerender(show(null))
+    expect(room()).toBe('')
+    rerender(show(download))
+    unmount()
+    expect(room()).toBe('')
+  })
 })

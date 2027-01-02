@@ -61,12 +61,20 @@ def _isolated_data_dir(tmp_path_factory, monkeypatch):
 def _isolate_llm_settings(monkeypatch):
     """PUT /api/config/llm applies the new model config onto the process-wide
     settings singleton. Snapshot those fields so a test that saves a config
-    can't change which provider every later test runs against."""
+    can't change which provider every later test runs against.
+
+    The app starts with no model. The tests start with Ollama as the model chosen, which
+    what most of them stand in for speaks. Choosing a model does not turn the built-in
+    matching on here: it would download its model in the background."""
     from finance_copilot.config import settings
+    from finance_copilot.db.queries import app_settings
     from finance_copilot.db.queries.app_settings import _LLM_KEYS
 
     for key in _LLM_KEYS:
         monkeypatch.setattr(settings, key, getattr(settings, key))
+    monkeypatch.setattr(app_settings, "_built_in_matching", lambda: "none")
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setattr(settings, "llm_provider", "ollama")
 
 
 @pytest.fixture(autouse=True)

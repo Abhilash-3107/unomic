@@ -20,11 +20,19 @@ from starlette.background import BackgroundTask
 
 from finance_copilot.api.deps import get_db
 from finance_copilot.changes.replacing import one_replacement_at_a_time
+from finance_copilot.chat import check
 from finance_copilot.chat.asked import drop_orphaned
 from finance_copilot.chat.store import ledger_replaced
 from finance_copilot.config import Settings, settings
 from finance_copilot.db.connection import app_schema, get_connection, write_transaction
-from finance_copilot.db.queries.app_settings import KEY_FIRST, get_llm_config
+from finance_copilot.db.queries.app_settings import (
+    KEY_FIRST,
+    apply_llm_config,
+    ensure_model_defaults,
+    get_llm_config,
+)
+from finance_copilot.db.queries.embeddings import ensure_vec_dimension
+from finance_copilot.db.queries.jobs import in_flight_sql
 from finance_copilot.db.restore_points import (
     ACCESS_KEYS,
     FOLDER,
@@ -103,7 +111,7 @@ def _refuse_while_job_running(conn: sqlite3.Connection) -> None:
     if _reap_stale_jobs(conn) and not in_callers_transaction:
         conn.commit()
     inflight = conn.execute(
-        "SELECT COUNT(*) FROM annotation_jobs WHERE status IN ('queued','running')"
+        f"SELECT COUNT(*) FROM annotation_jobs WHERE {in_flight_sql(conn)}"
     ).fetchone()[0]
     if inflight:
         raise HTTPException(status_code=409, detail=BUSY_SORTING)
@@ -205,6 +213,7 @@ def _replace_ledger(source_path: str | Path, *, label: str, keep: Collection[str
             live.rollback()
             raise
         ledger_replaced()  # a chat turn under way writes nothing from here on
+        check.ledger_replaced()
         with closing(sqlite3.connect(stripped)) as source:
             source.backup(live)
         forget_marker(live)
@@ -427,14 +436,19 @@ def _wipe_everything(conn: sqlite3.Connection, *, forget_copies: bool) -> dict:
                 conn.execute("DELETE FROM vec_items")
             except sqlite3.OperationalError:
                 pass
+            # A new ledger again: it waits for a model to be chosen, and matching works.
+            ensure_model_defaults(conn)
     finally:
         conn.execute("PRAGMA foreign_keys=ON")
     # The wipe is committed: nothing from here may turn the answer into a failure.
     ledger_replaced()  # conversations kept in memory too; a chat turn under way writes nothing
+    check.ledger_replaced()
     # The model settings are gone from the ledger, so from memory too: the key with them.
     defaults = Settings()
     for key in KEY_FIRST:
         setattr(settings, key, getattr(defaults, key))
+    apply_llm_config(conn)
+    ensure_vec_dimension(conn)  # the table is empty, and matching may use another size now
     cleared = clear_traces(conn)
     copies_left = delete_saved_copies() if forget_copies else []
     # Only someone who asked for the copies to go is told of traces, and has them cleared

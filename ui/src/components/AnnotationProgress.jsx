@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { Sparkles, ArrowRight } from 'lucide-react'
@@ -19,6 +20,11 @@ const KINDS = {
 const UNKNOWN_KIND = { title: 'Working in the background', to: '/settings' }
 const LINE = 'relative flex min-h-11 shrink-0 items-center gap-3 border-t border-rule bg-surface px-4 text-sm text-ink'
 
+// The room the floating card takes from the foot of the window: Solon's panel leaves it free,
+// so the card never lies over the message box.
+const SPACE = '--progress-space'
+const GAP = 20
+
 function gigabytesOrMegabytes(n) {
   return n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.round(n / 1024 ** 2)} MB`
 }
@@ -35,6 +41,13 @@ function gigabytesOrMegabytes(n) {
 // (lib/useCategorising.js), and only once it is known to take more than a moment.
 export default function AnnotationProgress({ job, files = [], slim = false }) {
   const run = useCategorising()
+  const card = useRef(null)
+  useLayoutEffect(() => {
+    const root = document.documentElement.style
+    if (card.current) root.setProperty(SPACE, `${card.current.offsetHeight + GAP}px`)
+    else root.removeProperty(SPACE)
+  })
+  useLayoutEffect(() => () => document.documentElement.style.removeProperty(SPACE), [])
   const running = job?.kind !== 'annotate' ? job : run && { kind: 'annotate', status: run.behind ? 'queued' : 'running', processed: run.done, total: run.total, left: shortLeft(run) }
   // Files of a drop still to be sent, and ones that are waiting on the person.
   const toCome = files.filter(f => f.status === 'ready' || f.status === 'uploading').length
@@ -44,7 +57,7 @@ export default function AnnotationProgress({ job, files = [], slim = false }) {
     const words = needYou === 1 ? '1 file needs you' : `${needYou} files need you`
     if (slim) return <Link to="/add" data-progress-line className={cx(LINE, 'text-warning')}>{words}</Link>
     return createPortal(
-      <Link to="/add" className="fixed bottom-5 right-4 z-dropdown block w-80 max-w-[calc(100vw-2rem)] rounded-panel border border-warning bg-surface px-4 py-3.5 text-ink shadow-popover">
+      <Link ref={card} to="/add" className="fixed bottom-5 right-4 z-dropdown block w-80 max-w-[calc(100vw-2rem)] rounded-panel border border-warning bg-surface px-4 py-3.5 text-ink shadow-popover">
         {words}
         <span className="block text-sm text-muted">{asks ? 'Open to answer.' : 'Open to see why.'}</span>
       </Link>,
@@ -95,6 +108,7 @@ export default function AnnotationProgress({ job, files = [], slim = false }) {
 
   return createPortal(
     <Link
+      ref={card}
       to={to}
       className="group fixed bottom-5 right-4 z-dropdown block w-80 max-w-[calc(100vw-2rem)] rounded-panel border border-border bg-surface px-4 py-3.5 shadow-popover transition-colors duration-base hover:border-control"
     >

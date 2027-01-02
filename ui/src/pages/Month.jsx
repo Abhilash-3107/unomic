@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { Lock } from 'lucide-react'
@@ -54,6 +54,39 @@ function focusTitle() {
   })
 }
 
+// Where the page stood when it was left, for the way back to it: that is to the same entry in
+// the browser's history. Every other way here starts at the top.
+let left = null
+function usePlaceOnReturn(ready) {
+  const { key } = useLocation()
+  const now = useRef(key)
+  now.current = key
+  const back = useRef(left?.key === key ? left.top : null)
+  useLayoutEffect(() => () => { left = { key: now.current, top: document.querySelector('main')?.scrollTop ?? 0 } }, [])
+  useLayoutEffect(() => {
+    const main = document.querySelector('main')
+    const top = back.current
+    if (!ready || top === null || !main) return undefined
+    back.current = null
+    main.scrollTop = top
+    if (main.scrollTop >= top - 1 || !window.ResizeObserver) return undefined
+    // What is under the figures is still to come, and the page too short to go all the way: it
+    // goes on as the page grows, until it is there or the person moves.
+    const moves = ['wheel', 'touchstart', 'pointerdown', 'keydown']
+    const growing = new ResizeObserver(() => {
+      main.scrollTop = top
+      if (main.scrollTop >= top - 1) stop()
+    })
+    function stop() {
+      growing.disconnect()
+      moves.forEach(kind => window.removeEventListener(kind, stop))
+    }
+    growing.observe(main.lastElementChild)
+    moves.forEach(kind => window.addEventListener(kind, stop, { passive: true }))
+    return stop
+  }, [ready])
+}
+
 const LINK = 'rounded-control text-ink underline underline-offset-4 hover:text-muted'
 
 export default function Month() {
@@ -71,16 +104,14 @@ export default function Month() {
   const { insights, state, shown, figures, reload } = useMonthData(requestMonth, ready)
   const data = insights.data
   const month = state.data?.month ?? shown
+  // The month's state is waited for too: its note is above the figures.
+  usePlaceOnReturn(Boolean(figures && (state.data || state.error)))
 
   // The month in the address is the month Transactions shows too.
   useEffect(() => { if (fromUrl && fromUrl !== periodMonth) setMonth(fromUrl) }, [fromUrl, periodMonth, setMonth])
 
   const summary = useLoad(
     useCallback(() => api.get(`/transactions/summary?month=${shown}`), [shown]),
-    { enabled: Boolean(shown) },
-  )
-  const latest = useLoad(
-    useCallback(() => api.get(`/transactions?month=${shown}&include=annotation&limit=3&sort=date&order=desc`), [shown]),
     { enabled: Boolean(shown) },
   )
 
@@ -135,7 +166,6 @@ export default function Month() {
   function reloadAll() {
     reload()
     summary.reload()
-    latest.reload()
     waiting.reload()
     monthStates.reload()
   }
@@ -334,15 +364,17 @@ export default function Month() {
               </div>
             </Card>
 
-            <Card as="section" aria-label="In and out" className="flex flex-col max-nav:py-3">
-              <dl className="grid gap-x-3 max-nav:grid-cols-2 max-nav:gap-y-1 nav:gap-y-2">
+            <Card as="section" aria-label="In and out" className="self-start max-nav:py-3">
+              {/* On a wide window the lines are as tall as the ones beside them, between the same
+                  rules, so the two cards read as a pair. */}
+              <dl className="grid gap-x-3 max-nav:grid-cols-2 max-nav:gap-y-1 nav:-mt-3.5">
                 {[
                   ['Came in', figures.verdict.money_in],
                   ['Spent', figures.verdict.money_out],
                   ['Saved', figures.verdict.invested],
                   ['Left', shownLeft(figures.verdict)],
                 ].map(([label, value]) => (
-                  <div key={label} className="flex flex-wrap justify-between gap-x-3 max-nav:flex-col max-nav:justify-start max-nav:text-sm">
+                  <div key={label} className="flex flex-wrap justify-between gap-x-3 max-nav:flex-col max-nav:justify-start max-nav:text-sm nav:min-h-13 nav:content-center nav:border-rule nav:py-3.5 nav:not-first:border-t">
                     <dt className="text-muted">{label}</dt>
                     <dd className="text-ink"><Amount value={value} decimals={0} /></dd>
                     {/* Under the figure it is about. */}
@@ -354,17 +386,11 @@ export default function Month() {
                   </div>
                 ))}
               </dl>
-              {/* The latest few, on a wide window: a phone has the whole list one press away. */}
+              {/* A phone has the whole list one press away in its menu. */}
               {!narrow && (
-                <>
-                  <h2 className="mb-2 mt-5 text-base font-medium text-ink">Latest</h2>
-                  {latest.error
-                    ? <InlineError what="the latest transactions" error={latest.error} onRetry={latest.reload} compact />
-                    : <Latest rows={latest.data ?? []} />}
-                  <div className="mt-auto pt-3">
-                    <Button as={Link} to={txnFilterPath({ month })}>See all transactions</Button>
-                  </div>
-                </>
+                <div className="pt-4">
+                  <Button as={Link} to={txnFilterPath({ month })}>See all transactions</Button>
+                </div>
               )}
             </Card>
           </div>
@@ -406,23 +432,5 @@ export default function Month() {
         onCancel={() => setConfirm(null)}
       />
     </Page>
-  )
-}
-
-function Latest({ rows }) {
-  return (
-    <ul>
-      {rows.map(row => (
-        <li key={row.id} className="flex items-center justify-between gap-3 border-t border-rule py-2">
-          <div className="min-w-0">
-            <p className="truncate text-ink" title={row.payee || row.raw_description}>{row.payee || row.raw_description}</p>
-            <p className={`truncate text-sm ${row.guess ? 'text-accent' : 'text-muted'}`}>
-              {row.category && row.category !== 'Uncategorized' ? `${row.category}${row.guess ? '?' : ''}` : 'No category'}
-            </p>
-          </div>
-          <Amount value={row.amount} debitCredit={row.debit_credit === 'credit' ? 'credit' : undefined} />
-        </li>
-      ))}
-    </ul>
   )
 }

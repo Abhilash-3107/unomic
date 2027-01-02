@@ -1,7 +1,6 @@
 import { useEffect } from 'react'
 import { cx } from './cx.js'
 import AskButton from '../chat/AskButton.jsx'
-import { useChat } from '../../contexts/ChatContext.jsx'
 
 /**
  * Page: the container a screen's content sits in. Every screen has the same one
@@ -13,11 +12,12 @@ import { useChat } from '../../contexts/ChatContext.jsx'
  *
  * PageHeader: the screen's one h1, a subtitle, and the actions on the right. The title row
  * is 44px, the height of a button, and starts at the top of the page: there is no bar above
- * it. It also names the browser tab "<title> - Unomic" while it is on screen,
+ * it. It may be given the keyboard, and draws no frame for it: there is nothing to press.
+ * It also names the browser tab "<title> - Unomic" while it is on screen,
  * so a screen reader hears the page change and the history reads sensibly.
  * `documentTitle` names the tab differently when the visible title is a greeting or
- * carries a figure. The tab name goes back when the header leaves. When Solon can be used,
- * its button follows the actions.
+ * carries a figure. The tab name goes back when the header leaves. Ask Solon's
+ * button follows the actions.
  */
 export const COLUMN = 'mx-auto w-full max-w-[72.5rem] px-4 nav:px-10'
 
@@ -31,7 +31,6 @@ export function Page({ className, children, ...rest }) {
 
 export function PageHeader({ title, subtitle, actions, documentTitle, className }) {
   const tab = documentTitle ?? title
-  const { offered } = useChat()
   useEffect(() => {
     const before = document.title
     document.title = `${tab} - Unomic`
@@ -41,16 +40,14 @@ export function PageHeader({ title, subtitle, actions, documentTitle, className 
   return (
     <div className={cx('mb-5 flex flex-wrap items-start justify-between gap-x-6 gap-y-3', className)}>
       <div className="min-w-0">
-        <h1 className="flex min-h-11 items-center text-[1.625rem] font-medium leading-tight tracking-[-0.015em] text-ink max-nav:text-[1.3125rem]">{title}</h1>
+        <h1 className="focus:outline-none flex min-h-11 items-center text-[1.625rem] font-medium leading-tight tracking-[-0.015em] text-ink max-nav:text-[1.3125rem]">{title}</h1>
         {subtitle && <p className="max-w-prose text-base text-muted">{subtitle}</p>}
       </div>
-      {(actions || offered) && (
-        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
-          {actions}
-          {/* The bar along the bottom has it on a narrow window. */}
-          <div className="contents max-nav:hidden"><AskButton /></div>
-        </div>
-      )}
+      <div className={cx('flex max-w-full shrink-0 flex-wrap items-center gap-2', !actions && 'max-nav:hidden')}>
+        {actions}
+        {/* The bar along the bottom has it on a narrow window. */}
+        <div className="contents max-nav:hidden"><AskButton /></div>
+      </div>
     </div>
   )
 }

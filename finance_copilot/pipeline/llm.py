@@ -120,11 +120,13 @@ def _post_chat(
     per-transaction handling.
     """
 
+    key = _key_in(headers)
+
     def _log_retry(state: RetryCallState) -> None:
         logger.warning(
             "%s | txn=%s  attempt=%d/%d  transient=%s  retrying in %.1fs",
             log_prefix, txn_id, state.attempt_number, settings.llm_max_attempts,
-            state.outcome.exception() if state.outcome else None,
+            hide_key(str(state.outcome.exception()), key) if state.outcome else None,
             state.upcoming_sleep,
         )
 
@@ -160,7 +162,7 @@ def _post_chat(
         response = retrying(_send)
     except httpx.HTTPStatusError as e:
         status = e.response.status_code
-        detail = _error_detail(e.response)
+        detail = _error_detail(e.response, key)
         if status in _REQUEST_REJECTED_STATUS:
             raise LLMRequestRejected(f"provider rejected this request (HTTP {status}{detail})") from e
         tries = retrying.statistics.get("attempt_number", 1)
@@ -186,7 +188,11 @@ def _post_chat(
         # (bad URL, redirect loop): none of it is about this transaction.
         tries = retrying.statistics.get("attempt_number", 1)
         after = f" after {tries} attempt(s)" if _is_transient(e) else ""
-        raise LLMUnavailableError(f"can't reach the provider{after}: {type(e).__name__}: {e}") from e
+        said = str(e)
+        hidden = hide_key(said, key)
+        # A cause is printed with the error, so one that names the key is left out.
+        raise LLMUnavailableError(f"can't reach the provider{after}: {type(e).__name__}: {hidden}") \
+            from (e if hidden == said else None)
     return response.json()
 
 
@@ -301,8 +307,23 @@ def _learn_refused_setting(url: str, payload: dict, response: httpx.Response, lo
     return True
 
 
-def _error_detail(response: httpx.Response) -> str:
-    """': <message>' from an Ollama/OpenAI error body, for a readable error; '' if none."""
+def hide_key(text: str, key: str) -> str:
+    """`text` from a service or the library that calls it, without the API key. An error is
+    logged, stored with its job and shown, and some services repeat the key in theirs."""
+    key = key.strip()
+    # A short one is the stand-in a local server asks for ("ollama"), and its letters are
+    # ordinary words.
+    return text.replace(key, "[key]") if len(key) >= 8 else text
+
+
+def _key_in(headers: dict) -> str:
+    """The key a request carried, which may have changed in the settings since."""
+    return headers.get("x-api-key") or headers.get("Authorization", "").removeprefix("Bearer ")
+
+
+def _error_detail(response: httpx.Response, key: str) -> str:
+    """': <message>' from an Ollama/OpenAI error body, for a readable error; '' if none. The
+    key is taken out before the message is cut short."""
     try:
         body = response.json()
     except ValueError:
@@ -310,7 +331,7 @@ def _error_detail(response: httpx.Response) -> str:
     err = body.get("error") if isinstance(body, dict) else None
     if isinstance(err, dict):
         err = err.get("message")
-    return f": {str(err)[:200]}" if err else ""
+    return f": {hide_key(str(err), key)[:200]}" if err else ""
 
 
 def insecure_key_transport() -> bool:
@@ -797,7 +818,8 @@ def _call_llm(
         except (KeyError, IndexError) as e:
             # The provider answered with an unexpected shape (no message/choices).
             raw = content or (json.dumps(data)[:500] if data is not None else "")
-            logger.warning("%s | txn=%s  attempt=%d  bad_shape=%r  raw=%s", log_prefix, txn_id, attempt, e, raw)
+            logger.warning("%s | txn=%s  attempt=%d  bad_shape=%r  raw=%s", log_prefix, txn_id, attempt, e,
+                           hide_key(raw, _key_in(headers)))
         except json.JSONDecodeError as e:
             logger.warning("%s | txn=%s  attempt=%d  json_error=%s  raw=%s", log_prefix, txn_id, attempt, e, content)
         except ValidationError as e:
@@ -867,18 +889,28 @@ def _unreachable_detail(provider: str, error: Exception) -> str:
     return f"Couldn't reach the model at {url}: {cause}."
 
 
-def _sample_problem() -> str | None:
+def _key_refused(error: BaseException | None) -> dict:
+    """{"key_refused": True} when the service did not take the key: nothing will work until
+    there is another one."""
+    refused = isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (401, 403)
+    return {"key_refused": True} if refused else {}
+
+
+def _sample_problem() -> dict | None:
     """Why the configured model cannot categorise, None when it can. Asks it about a made-up
-    transaction: a key and an address can be right while the model refuses the request."""
+    transaction: a key and an address can be right while the model refuses the request.
+    Raises httpx.ReadTimeout when no answer comes in time."""
     sample = {
         "id": "sample", "raw_description": "COFFEE SHOP", "upi_meta": None,
         "amount": 100, "debit_credit": "debit", "txn_date": "2026-01-15",
     }
     try:
         found = annotate_transaction_llm(sample, ["Food & Dining", "Shopping", "Transport"], max_retries=0)
+    except LLMTimeout as e:
+        raise e.__cause__ from None
     except (LLMUnavailableError, LLMRequestRejected) as e:
-        return f"{e}."
-    return None if found else "its answer was not in the form the app needs."
+        return {"why": f"{e}.", **_key_refused(e.__cause__)}
+    return None if found else {"why": "its answer was not in the form the app needs."}
 
 
 def test_connection(timeout: float = 10.0) -> dict:
@@ -913,8 +945,8 @@ def test_connection(timeout: float = 10.0) -> dict:
             data = resp.json()
             models = [m.get("id") for m in data.get("data", []) if m.get("id")]
             if problem := _sample_problem():
-                detail = f"Connected, but {settings.llm_model or 'the model'} could not categorise a sample transaction: {problem}"
-                return {"ok": False, "detail": detail, "models": models[:50]}
+                detail = f"Connected, but {settings.llm_model or 'the model'} could not categorise a sample transaction: {problem.pop('why')}"
+                return {"ok": False, "detail": detail, "models": models[:50], **problem}
             detail = f"Connected. {settings.llm_model} categorised a sample transaction."
             return {"ok": True, "detail": detail, "models": models[:50]}
 
@@ -928,6 +960,47 @@ def test_connection(timeout: float = 10.0) -> dict:
             detail += f" Warning: '{settings.ollama_model}' is not pulled - run `ollama pull {settings.ollama_model}`."
         return {"ok": True, "detail": detail, "models": models}
     except (httpx.HTTPError, ValueError, KeyError) as e:
+        return {"ok": False, "detail": _unreachable_detail(provider, e), **_key_refused(e)}
+
+
+def reach(timeout: float = 4.0) -> dict:
+    """Whether the configured model is there to be asked, as {ok, detail}, without asking it
+    anything: no transaction, no cost. `detail` says what to do when it is not. Never raises."""
+    provider = settings.llm_provider
+    if provider == "none":
+        return {"ok": True, "detail": ""}
+    if provider == "local":
+        from finance_copilot import local_llm
+
+        if not local_llm.extra_installed():
+            return {"ok": False, "detail": "The add-on that runs it is not installed."}
+        if not local_llm.model_path().exists():
+            return {"ok": False, "detail": "It has not been downloaded yet."}
+        return {"ok": True, "detail": ""}
+    try:
+        if provider == "openai":
+            base = settings.llm_base_url.rstrip("/")
+            if not base:
+                return {"ok": False, "detail": "It has no address."}
+            if insecure_key_transport():
+                return {"ok": False, "detail": "Its address is not secure enough to send your API key to. Use https."}
+            resp = httpx.get(f"{base}/models", headers=_service_headers(), timeout=timeout)
+            # A service need not list its models: only these say that it cannot be used.
+            if resp.status_code in (401, 403) or resp.status_code >= 500:
+                resp.raise_for_status()
+            return {"ok": True, "detail": ""}
+        resp = httpx.get(f"{settings.ollama_url}/api/tags", timeout=timeout)
+        resp.raise_for_status()
+        pulled = [m.get("name", "") for m in resp.json().get("models", [])]
+        name = settings.ollama_model
+        if not any(m == name or m.startswith(f"{name}:") for m in pulled):
+            return {"ok": False, "detail": f"Ollama does not have it yet. Get it with: ollama pull {name}"}
+        return {"ok": True, "detail": ""}
+    except httpx.ConnectError as e:
+        if provider == "ollama":
+            return {"ok": False, "detail": "Ollama isn't running. Open it, then try again."}
+        return {"ok": False, "detail": _unreachable_detail(provider, e)}
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, AttributeError, LLMUnavailableError) as e:
         return {"ok": False, "detail": _unreachable_detail(provider, e)}
 
 

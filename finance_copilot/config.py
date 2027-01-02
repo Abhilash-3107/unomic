@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from pydantic import AliasChoices, Field, model_validator
@@ -53,11 +56,28 @@ def default_data_dir() -> Path:
     return Path(platformdirs.user_data_dir("FinanceCopilot", appauthor=False))
 
 
+# Model settings a person is trying before they are stored, seen only by the request that
+# tries them: a job running meanwhile goes on with the stored ones (`trying`).
+_tried: ContextVar[dict | None] = ContextVar("tried_settings", default=None)
+
+
+@contextmanager
+def trying(values: dict) -> Iterator[None]:
+    """Read `values` in place of the settings of the same name, in this context only."""
+    token = _tried.set(values)
+    try:
+        yield
+    finally:
+        _tried.reset(token)
+
+
 class Settings(BaseSettings):
     data_dir: str = Field(default_factory=lambda: str(default_data_dir()))
     db_path: str = Field(default_factory=lambda: str(default_data_dir() / "finance.db"))
     # --- BYOM: pluggable LLM provider ---
-    # "ollama": native Ollama API (default; structured output + logprobs).
+    # The default is "none": no model is asked until the person, or the environment, picks
+    # one (db/queries/app_settings.py, model_chosen).
+    # "ollama": native Ollama API (structured output + logprobs).
     # "openai": any OpenAI-compatible endpoint (LM Studio, vLLM, OpenRouter, OpenAI
     #           itself) via llm_base_url + llm_api_key, asked over /chat/completions.
     #           Two hosts are asked their own way: OpenAI's, by the chat, over
@@ -68,7 +88,7 @@ class Settings(BaseSettings):
     # "local":  llama-cpp-python running a GGUF in-process (pip extra
     #           finance-copilot[local-llm]); model downloads on demand into the
     #           data dir. See finance_copilot/local_llm.py.
-    llm_provider: str = "ollama"
+    llm_provider: str = "none"
     # Manifest key in local_llm.MODEL_MANIFEST selecting which GGUF to run.
     local_llm_model: str = "qwen3.5-4b-q4_k_m"
     llm_base_url: str = ""  # e.g. https://api.openai.com/v1 (openai provider only)
@@ -240,6 +260,10 @@ class Settings(BaseSettings):
             self.data_dir = str(data_dir)
             self.db_path = str(data_dir / "finance.db")
         return self
+
+    def __getattribute__(self, name: str):
+        tried = _tried.get()
+        return tried[name] if tried and name in tried else super().__getattribute__(name)
 
 
 settings = Settings()

@@ -14,7 +14,7 @@ describe('Sidebar', () => {
     renderAt()
     expect(screen.getByRole('link', { name: 'Unomic' })).toHaveAttribute('href', '/month')
     const links = within(screen.getByRole('navigation', { name: 'Main' })).getAllByRole('link')
-    expect(links.map(a => a.textContent)).toEqual(['This month', 'Transactions', 'Statements', 'Money Map', 'People', 'Settings'])
+    expect(links.map(a => a.textContent)).toEqual(['This month', 'Transactions', 'Ask Solon', 'Statements', 'Money Map', 'People', 'Settings'])
     for (const link of links) expect(link.querySelector('svg')).toBeNull()
   })
 

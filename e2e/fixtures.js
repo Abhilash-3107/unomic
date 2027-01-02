@@ -14,6 +14,13 @@ export { TODAY }
 /** Name of the attachment that carries console and network problems to the reporter. */
 export const HYGIENE_ATTACHMENT = 'hygiene-violations'
 
+// As a new user has it: nothing in the environment says which model or matching to use. The
+// built-in matcher would fetch its model, so what is not on this computer cannot be reached.
+const NOTHING_CHOSEN = {
+  LLM_PROVIDER: '', EMBEDDING_PROVIDER: '', HF_HUB_OFFLINE: '1',
+  HTTPS_PROXY: 'http://127.0.0.1:1', https_proxy: 'http://127.0.0.1:1', HTTP_PROXY: 'http://127.0.0.1:1', http_proxy: 'http://127.0.0.1:1',
+}
+
 /** Let a page finish what it is loading. A page that never goes quiet (polling) is not an error. */
 async function settle(page) {
   if (page.isClosed()) return
@@ -29,19 +36,23 @@ export const test = base.extend({
   // Choose per file or describe block with test.use({ modelMode: 'none' }).
   modelMode: ['stub', { option: true }],
 
+  // false: the environment names the model (or none), which counts as the choice, so the app
+  // opens as it does for someone who has been through the first run. true: a new ledger, and
+  // nobody has chosen. The stub is then Ollama running on the computer, still to be picked.
+  firstRun: [false, { option: true }],
+
   // Whether the stub's model has passed Solon's check before the test starts, so that
-  // Ask Solon is on every screen. FC_E2E_CHAT=ready runs the journeys that way; by default
-  // there is none of it.
+  // nothing is said against its answers. FC_E2E_CHAT=ready runs the journeys that way.
   chatReady: [process.env.FC_E2E_CHAT === 'ready', { option: true }],
 
   app: [
-    async ({ modelMode, chatReady }, use, testInfo) => {
+    async ({ modelMode, firstRun, chatReady }, use, testInfo) => {
       const stub = modelMode === 'stub' ? await startStubModel() : null
       const dataDir = mkdtempSync(path.join(os.tmpdir(), TEMP_PREFIX))
       let server
       try {
         const started = Date.now()
-        server = await startServer(dataDir, stub?.url, { today: TODAY })
+        server = await startServer(dataDir, stub?.url, { today: TODAY, env: firstRun ? NOTHING_CHOSEN : {} })
         testInfo.annotations.push({ type: 'server-start-ms', description: String(Date.now() - started) })
         const api = makeApi(server.url)
         if (stub && chatReady) {

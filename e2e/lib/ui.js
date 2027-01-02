@@ -50,6 +50,7 @@ const ARRIVED = {
   '/month/month': (page) => page.getByRole('heading', { level: 1, name: MONTH_HEADING }),
   // The year page names its year once the list of years is in.
   '/money-map/year': (page) => page.getByRole('heading', { level: 1, name: /^(April \d{4} to March \d{4}|\d{4})$/ }),
+  '/welcome': (page) => page.getByRole('heading', { level: 1, name: 'Welcome to Unomic' }),
   '/add': (page) => page.getByRole('list', { name: 'Steps' }),
   '/money-map': (page) => page.getByRole('heading', { level: 1, name: 'Money Map', exact: true }),
   '/month/summary': (page) => page.getByRole('heading', { level: 1, name: /summary$/ }),
