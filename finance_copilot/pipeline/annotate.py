@@ -1734,6 +1734,11 @@ def _label_tuple(source, category, subcategory, merchant, confidence) -> tuple:
     return (source, category, subcategory, merchant, round(confidence, 4))
 
 
+def _but_for_the_name(label: tuple) -> tuple:
+    """A _label_tuple without its merchant."""
+    return (*label[:3], label[4])
+
+
 def _label_now(conn: sqlite3.Connection, annotation_id: str) -> tuple | None:
     row = conn.execute(
         "SELECT source, category, subcategory, merchant, COALESCE(confidence, 0.0) FROM annotations WHERE id = ?",
@@ -2049,7 +2054,9 @@ class PersonApplied:
     counted: int  # and how many count again
 
 
-def apply_person(conn: sqlite3.Connection, before: dict | None, person: dict) -> PersonApplied:
+def apply_person(
+    conn: sqlite3.Connection, before: dict | None, person: dict, *, only_name: bool = False,
+) -> PersonApplied:
     """Categorise the transactions already there that are with `person`, just added, or
     changed from `before`.
 
@@ -2058,7 +2065,7 @@ def apply_person(conn: sqlite3.Connection, before: dict | None, person: dict) ->
     and rules, a built-in rule that was sure, a pair and closed months stay, and so does a
     payee whose own answers from the user say another category. What the person matched
     wrongly and a new match leaves out is decided again without them, or has no category
-    again.
+    again. With `only_name` nothing is decided: the labels that are theirs say the new name.
 
     Rule stages only, so a request tried out and then approved does the same twice. The
     caller holds the write transaction: a sorting job's own labels are either seen here, or
@@ -2116,9 +2123,11 @@ def apply_person(conn: sqlite3.Connection, before: dict | None, person: dict) ->
             trace = trace or ReasoningTrace(stage="rule", final_confidence=0.0)
         new = result and _label_tuple(
             result.source, result.category, result.subcategory, result.merchant, result.confidence)
-        if txn["annotation_id"] is not None and new == _label_tuple(
-                txn["old_source"], txn["old_category"], txn["old_subcategory"], txn["old_merchant"],
-                txn["old_confidence"]):
+        old = txn["annotation_id"] and _label_tuple(
+            txn["old_source"], txn["old_category"], txn["old_subcategory"], txn["old_merchant"], txn["old_confidence"])
+        if new == old and old:
+            continue
+        if only_name and not (new and old and _but_for_the_name(new) == _but_for_the_name(old)):
             continue
         decided.append((txn, result, trace))
 

@@ -30,7 +30,7 @@ Your transactions, balances and categories stay as they are, and so does the AI 
   A transaction already there, also by a guess of the AI, has the button "Who is this?" when you open it.
   One press, or your own word such as "sister", adds the person to People and categorises the guesses on that payee's other transactions, and one Undo takes it all back.
   The answer counts for exactly that payee, which can be taken off the person again in People.
-- A person in People can be renamed under Edit person.
+- A person in People can be renamed: press Rename beside their balance.
   Their transactions show that name everywhere, and the line from your bank stays as it is.
 - A person in People can be matched by a name of several words, and adding one categorises what is already there.
 - The transaction panel starts with payee, amount and category, and keeps the rest under More.

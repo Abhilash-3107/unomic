@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router-dom'
-import { Plus, Trash2 } from 'lucide-react'
+import { flushSync } from 'react-dom'
+import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { count } from '../lib/plural.js'
 import { useToast } from '../contexts/ToastContext.jsx'
@@ -74,7 +75,7 @@ export default function People({ view = 'people' }) {
 // A line of text about a person. Saved on leaving the field or on Enter; Escape puts the saved
 // text back. Inside a dialog the dialog takes Escape first, so it asks through `reverts`, by
 // label, which answer whether there was something to put back.
-function SavedField({ label, hint, name, value, onSave, reverts, required = false, ...input }) {
+function SavedField({ label, hint, name, value, onSave, reverts, ...input }) {
   const [draft, setDraft] = useState(value)
   useEffect(() => { setDraft(value) }, [value])
   const cancelled = useRef(false)
@@ -82,7 +83,7 @@ function SavedField({ label, hint, name, value, onSave, reverts, required = fals
   function commit() {
     if (cancelled.current) { cancelled.current = false; return }
     const text = draft.trim()
-    if (text === value || (required && !text)) setDraft(value)
+    if (text === value) setDraft(value)
     else onSave(text)
   }
   function revert(at) {
@@ -114,11 +115,59 @@ function SavedField({ label, hint, name, value, onSave, reverts, required = fals
   )
 }
 
+// What the app calls them, and nothing more: how they are found in a statement stays.
+function RenamePerson({ person, onSave, onClose, reverts }) {
+  const [draft, setDraft] = useState(person.name)
+  const [saving, setSaving] = useState(false)
+  const field = useRef(null)
+  useEffect(() => { field.current.focus(); field.current.select() }, [])
+  // The dialog takes Escape first and asks here (see SavedField).
+  useEffect(() => {
+    const asked = reverts.current
+    asked.rename = at => {
+      if (at !== field.current) return false
+      onClose()
+      return true
+    }
+    return () => { delete asked.rename }
+  })
+  async function save(event) {
+    event.preventDefault()
+    const name = draft.trim()
+    if (saving || !name) return
+    setSaving(true)
+    // Refused, the words stay to be changed.
+    if (name === person.name || await onSave(person, name)) onClose()
+    else setSaving(false)
+  }
+  return (
+    <form
+      aria-label={`Rename ${person.name}`}
+      onSubmit={save}
+      onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose() } }}
+    >
+      <Field label="Name" hint="What the app calls them. How we find them in your statements stays the same.">
+        <Input ref={field} value={draft} maxLength={80} autoComplete="off" onChange={e => setDraft(e.target.value)} />
+      </Field>
+      <div className="mt-2 flex gap-2">
+        <Button type="submit" variant="primary" size="sm" loading={saving} disabled={!draft.trim()}>Save</Button>
+        <Button variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
+      </div>
+    </form>
+  )
+}
+
 // One person: the balance and the groups it is made of, the all-time totals, and below them,
-// closed until asked for, what they are called, what they are to you and how they are matched.
+// closed until asked for, what they are to you and how they are matched.
 function PersonDetail({ person, onPayments, onRemovePayee, onRename, onMatch, onRelationship, onDelete, onLeave, reverts }) {
   const [settings, setSettings] = useState(false)
   const settingsButton = useRef(null)
+  const [renaming, setRenaming] = useState(false)
+  const renameButton = useRef(null)
+  function endRename() {
+    flushSync(() => setRenaming(false))
+    renameButton.current?.focus()
+  }
   const [removing, setRemoving] = useState(null)
   async function removePayee(payee) {
     setRemoving(payee)
@@ -131,7 +180,13 @@ function PersonDetail({ person, onPayments, onRemovePayee, onRename, onMatch, on
   const matched = stats.matched ?? 0
   return (
     <div className="space-y-4">
-      <p className="text-lg"><Balance name={person.name} balance={person.balance} /></p>
+      {renaming && <RenamePerson person={person} onSave={onRename} onClose={endRename} reverts={reverts} />}
+      <div className="flex items-start justify-between gap-3">
+        <p className="min-w-0 text-lg"><Balance name={person.name} balance={person.balance} /></p>
+        {!person.tag_only && !renaming && (
+          <Button ref={renameButton} size="sm" variant="ghost" icon={Pencil} className="-mr-3" aria-label={`Rename ${person.name}`} onClick={() => setRenaming(true)}>Rename</Button>
+        )}
+      </div>
       {parts.length > 0 && (
         <section aria-label="What the balance is made of">
           <h3 className="text-sm font-medium text-ink">Made up of</h3>
@@ -160,20 +215,10 @@ function PersonDetail({ person, onPayments, onRemovePayee, onRename, onMatch, on
           )}
           <div className="border-t border-rule pt-3">
             <Button ref={settingsButton} variant="ghost" className="-ml-3" aria-expanded={settings} onClick={() => setSettings(o => !o)}>
-              Edit person
+              Matching and relationship
             </Button>
             {settings && (
               <div className="mt-2 space-y-3">
-                <SavedField
-                  label="Name"
-                  hint="What the app calls them. Your statements stay as they are."
-                  name={person.name}
-                  value={person.name}
-                  onSave={val => onRename(person, val)}
-                  reverts={reverts}
-                  maxLength={80}
-                  required
-                />
                 {person.payees?.length > 0 && (
                   <div>
                     <h3 className="text-sm font-medium text-ink">Known by</h3>
@@ -357,7 +402,7 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
     }
   }
 
-  // The list is in the order of its names, so it is read again, with this person still chosen.
+  // True once it is saved. The list is in the order of its names, so it is read again, with this person still chosen.
   async function commitName(p, name) {
     try {
       const updated = await api.patch(`/people/${p.id}`, { name })
@@ -365,8 +410,10 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
       setPeople(ps => ps.map(x => x.id === p.id ? { ...x, name: updated.name } : x))
       reload()
       say(`Renamed to ${shortName(updated.name)}`, updated.change_id)
+      return true
     } catch (e) {
       toast(e.status && e.status < 500 ? e.message : couldnt('save', e), 'error')
+      return false
     }
   }
 

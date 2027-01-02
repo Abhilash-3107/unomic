@@ -62,10 +62,12 @@ def _person(conn: sqlite3.Connection, person_id: str) -> dict:
     return person
 
 
-def _categorise(conn: sqlite3.Connection, before: dict | None, person_id: str, change) -> _Saved:
+def _categorise(
+    conn: sqlite3.Connection, before: dict | None, person_id: str, change, *, only_name: bool = False,
+) -> _Saved:
     from finance_copilot.pipeline.annotate import apply_person
 
-    found = apply_person(conn, before, _person(conn, person_id))
+    found = apply_person(conn, before, _person(conn, person_id), only_name=only_name)
     change.consequence = " ".join(
         f"{'This transaction' if n == 1 else f'These {n} transactions'} will {what}."
         for n, what in ((found.left_out, "no longer count as spending or income"),
@@ -138,7 +140,9 @@ class UpdatePerson:
         update_person(conn, inp.person_id, name, upi, relationship)
         if inp.remove_payee:
             remove_payee(conn, current, inp.remove_payee)
-        saved = _categorise(conn, current, inp.person_id, change)
+        # A name is only what the app calls them: no transaction is decided again by it.
+        only_name = not sent & {"upi", "relationship", "remove_payee"}
+        saved = _categorise(conn, current, inp.person_id, change, only_name=only_name)
         was = current["name"]
         if name != was:
             clear_payee_names(conn, inp.person_id)
