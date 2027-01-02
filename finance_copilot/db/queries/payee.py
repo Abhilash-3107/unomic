@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from finance_copilot.config import settings
-from finance_copilot.parsers.bank_identity import without_banks
+from finance_copilot.parsers.bank_identity import is_branch_code, without_banks
 from finance_copilot.parsers.description import (
     SHAPE_UNRECOGNIZED,
     channel_of,
@@ -214,17 +214,31 @@ def is_way_of_paying(word: str) -> bool:
     return word.upper().strip(".") in _WAY_OF_PAYING
 
 
-def line_parts(raw_description: str | None) -> list[list[str]]:
+def printed_parts(raw_description: str | None) -> list[list[str]]:
     """The words of each part of a line with no payee key, in order: a bank prints who it is
-    from and with, the banks and a note between marks. Left out are dates, references and
-    the parts that are only a bank, a way of paying or a reference. Any other part may be
-    somebody, however short. There is none for cash or a cheque."""
+    from and with, the banks and a note between marks. Dates and references are left out.
+    There is none for cash or a cheque."""
     raw = raw_description or ""
     if _CASH_OR_CHEQUE.search(raw):
         return []
-    parts = ([w for w in part.split() if sum(c.isdigit() for c in w) < 3]
-             for part in _BETWEEN_PARTS.split(_DATES.sub(" ", raw)))
-    return [words for words in parts if _names_someone(without_banks(words))]
+    return [[w for w in part.split() if sum(c.isdigit() for c in w) < 3]
+            for part in _BETWEEN_PARTS.split(_DATES.sub(" ", raw))]
+
+
+def may_be_someone(words: list[str]) -> bool:
+    """Whether a part is more than a bank, a way of paying or a reference, however short."""
+    return _names_someone(without_banks(words))
+
+
+def line_parts(raw_description: str | None) -> list[list[str]]:
+    """The printed_parts that may be somebody."""
+    return [words for words in printed_parts(raw_description) if may_be_someone(words)]
+
+
+def says_something(words: list[str]) -> bool:
+    """Whether a part holds any word but a way of paying, a reference or a branch code: a
+    bank's written name does."""
+    return _names_someone([w for w in words if not is_branch_code(w)])
 
 
 def name_in_line(raw_description: str | None) -> str | None:

@@ -42,6 +42,7 @@ from datetime import date
 
 from finance_copilot.db.connection import write_transaction
 from finance_copilot.db.queries.accounts import account_labels, label_for_statement
+from finance_copilot.db.queries.app_settings import get_you
 from finance_copilot.db.queries.common import own_name_guess_sql
 from finance_copilot.db.queries.months import closed_months
 from finance_copilot.db.queries.people import SELF_RELATIONSHIP, _txn_vpa, self_person_matches
@@ -186,6 +187,7 @@ class _Signs:
 
     def __init__(self, conn: sqlite3.Connection):
         self._refs = {r["id"]: r["account_ref"] for r in conn.execute("SELECT id, account_ref FROM accounts")}
+        self._bank_name = get_you(conn)["bank_name"]
         self._self_tokens = [
             (r["upi"] or "").strip().lower()
             for r in conn.execute("SELECT upi, relationship FROM people")
@@ -195,7 +197,9 @@ class _Signs:
     def _is_self_person(self, p: Payment) -> bool:
         desc = p.description.lower()
         vpa = _txn_vpa(p.upi_meta)
-        return any(self_person_matches(token, vpa, p.counterparty_key, desc) for token in self._self_tokens)
+        return any(
+            self_person_matches(token, vpa, p.counterparty_key, desc, self._bank_name) == "sure"
+            for token in self._self_tokens)
 
     def _side(self, p: Payment, other: Payment) -> bool:
         return (

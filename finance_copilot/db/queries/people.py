@@ -276,30 +276,50 @@ def own_name_in_line(bank_name: str | None, raw_description: str | None) -> bool
             words = words[1:] if is_way_of_paying(words[0]) else []
         return False
 
-    return bool(bank_name) and _with_the_user(raw_description, is_user)
+    return bool(bank_name) and _with_the_user(raw_description, is_user) is not None
 
 
-def self_person_matches(token: str, vpa: str | None, counterparty_key: str | None, desc: str) -> bool:
-    """person_token_matches for a person who is the user. Self Transfers are left out of
-    spending and income, so in a line with no payee key a name has to be who the money is
-    with: the account holder is printed beside the other party on many a line. A match with
-    a number in it, such as an account's, is looked for in the whole line."""
+def self_person_matches(
+    token: str, vpa: str | None, counterparty_key: str | None, desc: str, bank_name: str | None,
+) -> str | None:
+    """person_token_matches for a person who is the user: "sure", or why it is only a guess,
+    "name" or "number", or None. Self Transfers are left out of spending and income, so in a
+    line with no payee key a name has to be who the money is with: the account holder is
+    printed beside the other party on many a line. A match with a number in it, such as an
+    account's, is looked for in the whole line, and is sure when the line names nobody but
+    the user, by `bank_name`."""
+    from finance_copilot.db.queries.payee import line_parts
+
     if not person_token_matches(token, vpa, counterparty_key, desc):
-        return False
-    if counterparty_key or "@" in token or re.search(r"\d{3}", token):
-        return True
+        return None
+    if counterparty_key or "@" in token:
+        return "sure"
+    if re.search(r"\d{3}", token):
+        others = [words for words in line_parts(desc) if not is_own_name(bank_name, " ".join(words))]
+        return "number" if others else "sure"
     return _with_the_user(desc, lambda words: person_token_matches(token, None, None, " ".join(words)))
 
 
-def _with_the_user(line: str | None, is_user: Callable[[list[str]], bool]) -> bool:
+def _with_the_user(line: str | None, is_user: Callable[[list[str]], bool]) -> str | None:
     """Whether the user is the first party a line names, and no one else is named after: a
     name that follows another is only who received the money, and one that another follows
-    is only who sent it. One word after may be a note."""
-    from finance_copilot.db.queries.payee import is_way_of_paying, line_parts
+    is only who sent it. "sure" when the line says nothing else; "name" when a bank's
+    written name or a single other word is there too, which may be the other party."""
+    from finance_copilot.db.queries.payee import (
+        is_way_of_paying,
+        may_be_someone,
+        printed_parts,
+        says_something,
+    )
 
-    parties = line_parts(line)
-    return bool(parties) and is_user(parties[0]) and all(
-        is_user(words) or sum(not is_way_of_paying(word) for word in words) < 2 for words in parties[1:])
+    parts = printed_parts(line)
+    parties = [words for words in parts if may_be_someone(words)]
+    if not parties or not is_user(parties[0]):
+        return None
+    others = [words for words in parts if words not in parties or not is_user(words)]
+    if any(words in parties and sum(not is_way_of_paying(word) for word in words) > 1 for words in others):
+        return None
+    return "name" if any(map(says_something, others)) else "sure"
 
 
 def _tidy(words: list[str]) -> str:

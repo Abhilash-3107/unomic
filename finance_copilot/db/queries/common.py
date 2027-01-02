@@ -53,6 +53,9 @@ def is_unknown(category: str | None, subcategory: str | None) -> bool:
 # that Check calls fairly sure, so it is never confirmed along with others unread.
 OWN_NAME_CONFIDENCE = 0.45
 OWN_NAME_REASON = "This looks like your own name"
+# The same guess by the user's own entry in People, where the line names someone else too.
+OWN_ENTRY_STAGE = "own_entry"
+OWN_ENTRY_REASON = "This matches your own entry in People"
 
 
 def own_name_guess_sql(alias: str = "a") -> str:
@@ -64,7 +67,9 @@ def own_name_guess_sql(alias: str = "a") -> str:
 def waiting_reason_sql(alias: str = "a") -> str:
     """SQL expression: why a held-back guess (waiting_on_pair_sql) waits, in words, when it
     is not a possible pair."""
-    return f"(CASE WHEN {own_name_guess_sql(alias)} THEN '{OWN_NAME_REASON}' END)"
+    return (f"(CASE WHEN NOT {own_name_guess_sql(alias)} THEN NULL "
+            f"WHEN json_extract({alias}.reasoning, '$.stage') = '{OWN_ENTRY_STAGE}' THEN '{OWN_ENTRY_REASON}' "
+            f"WHEN {alias}.id IS NOT NULL THEN '{OWN_NAME_REASON}' END)")
 
 
 def waiting_on_pair_sql(alias: str = "a", txn: str = "t") -> str:
