@@ -1,14 +1,20 @@
 import { useState } from 'react'
 import { X } from 'lucide-react'
+import { withTag } from '../lib/text.js'
 
 // Free-text tags: type and press Enter (or a comma) to add, Backspace on an empty
 // field to take the last one back. Each tag has its own Remove button.
-export default function TagInput({ tags = [], onChange, placeholder = 'type and press Enter', 'aria-label': ariaLabel = 'Add a tag' }) {
-  const [input, setInput] = useState('')
+export default function TagInput({ tags = [], onChange, placeholder = 'type and press Enter', 'aria-label': ariaLabel = 'Add a tag', onPending }) {
+  const [input, setText] = useState('')
+
+  function setInput(text) {
+    setText(text)
+    onPending?.(text)
+  }
 
   function addTag(raw) {
-    const tag = raw.trim().replace(/,/g, '')
-    if (tag && !tags.includes(tag)) onChange([...tags, tag])
+    const next = withTag(tags, raw)
+    if (next !== tags) onChange(next)
     setInput('')
   }
 

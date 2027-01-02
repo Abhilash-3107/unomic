@@ -31,7 +31,8 @@ const PAGES = [
   { to: '/people', icon: Users, label: 'People' },
   { to: '/people/groups', icon: Layers, label: 'Groups' },
   { to: '/settings', icon: SettingsIcon, label: 'Settings' },
-  ...SETTINGS_VIEWS.map(v => ({ to: `/settings/${v.id}`, icon: SettingsIcon, label: `Settings - ${v.label}` })),
+  // Listed once something typed matches them, so the untyped list stays short.
+  ...SETTINGS_VIEWS.map(v => ({ to: `/settings/${v.id}`, icon: SettingsIcon, label: `Settings - ${v.label}`, whenTyped: true })),
 ]
 
 // Transactions fetched per search. A few are listed; the rest only show that a payee repeats.
@@ -132,7 +133,7 @@ function Palette({ onClose }) {
     const term = query.trim().toLowerCase()
     const pageMatches = (term
       ? PAGES.filter(p => [p.label, ...(oldNames[p.to] ?? [])].some(w => w.toLowerCase().includes(term)))
-      : PAGES
+      : PAGES.filter(p => !p.whenTyped)
     ).map(p => ({ kind: 'page', key: `page:${p.to}`, icon: p.icon, label: p.label, run: () => navigate(p.to) }))
 
     const payeeMatches = payeeSummaries(txns).map(e => ({

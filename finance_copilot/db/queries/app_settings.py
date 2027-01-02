@@ -14,6 +14,8 @@ _DEV_MODE_KEY = "dev_mode"
 _CONFIDENCE_THRESHOLD_KEY = "confidence_threshold"
 # On a ledger that was new when the app first opened it and has to be asked for its model.
 _WAITING_KEY = "model_choice_waiting"
+# Who the user is: what to call them, and their full name as the bank prints it.
+_YOU_KEYS = {"name": "your_name", "bank_name": "your_bank_name"}
 
 # BYOM: LLM provider config the user edits at runtime (Settings › Model),
 # stored here and applied onto the process-static `settings` so the pipeline reads
@@ -81,6 +83,19 @@ def set_confidence_threshold(conn: sqlite3.Connection, value: float) -> None:
     """Persist the review-bar threshold, clamped to [0, 1]. Caller commits."""
     clamped = max(0.0, min(1.0, float(value)))
     _set(conn, _CONFIDENCE_THRESHOLD_KEY, repr(clamped))
+
+
+def get_you(conn: sqlite3.Connection) -> dict[str, str]:
+    """{name, bank_name}, each empty until the user gives it."""
+    return {field: _get(conn, key) or "" for field, key in _YOU_KEYS.items()}
+
+
+def set_you(conn: sqlite3.Connection, *, name: str | None = None, bank_name: str | None = None) -> None:
+    """Keep the user's name; one that is None stays as it is, an empty one is taken away.
+    Caller commits."""
+    for field, value in (("name", name), ("bank_name", bank_name)):
+        if value is not None:
+            _set(conn, _YOU_KEYS[field], value)
 
 
 def get_llm_config(conn: sqlite3.Connection, include_secret: bool = False) -> dict:

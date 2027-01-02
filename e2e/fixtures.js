@@ -65,6 +65,8 @@ export const test = base.extend({
           dataDir,
           api,
           stub,
+          /** Everything the server has printed so far. */
+          serverLog: () => server.chunks.join(''),
           /** Load the demo ledger the way the Dashboard button does. */
           loadDemo: () => api.post('/data/demo'),
         })

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { CalendarDays } from 'lucide-react'
 import { useLedger } from '../contexts/LedgerContext.jsx'
@@ -105,6 +106,7 @@ export default function MoneyMap() {
   const repeatsRef = useRef(null)
   const [wanted, setWanted] = useState(() => (showCategories && chosen ? { month: chosen, category: null, part: 'categories' } : null))
   const [repeatsShown, setRepeatsShown] = useState(false)
+  const [allRepeats, setAllRepeats] = useState(false)
   const ready = Boolean(data) && (!chosen || Boolean(detail.data || detail.error))
   useEffect(() => {
     if (!wanted || !ready || wanted.month !== chosen || wanted.category !== categoryKey || !sideRef.current) return
@@ -129,7 +131,11 @@ export default function MoneyMap() {
     if (finding.type === 'rising') go({ month: null, category: finding.key }, { reveal: true })
     else if (finding.type === 'unusual_month') go({ month: finding.month, category: null }, { reveal: true })
     else {
-      setRepeatsShown(true)
+      // The finding speaks of all that repeats, so all of it is opened, before it is measured.
+      flushSync(() => {
+        setRepeatsShown(true)
+        setAllRepeats(true)
+      })
       show(repeatsRef.current)
     }
   }
@@ -204,6 +210,8 @@ export default function MoneyMap() {
         older={older}
         account={accountId}
         repeatsRef={repeatsRef}
+        allRepeats={allRepeats}
+        onAllRepeats={setAllRepeats}
       />
     )
     return (

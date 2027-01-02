@@ -3,29 +3,27 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { test, expect } from '../fixtures.js'
 import { sortedByServer, uploadFixture } from '../lib/statement.js'
-import { figureNear, open, openSettingsView, pressShellButton } from '../lib/ui.js'
+import { figureNear, open, openSettingsView, pressShellButton, openDetails } from '../lib/ui.js'
 
 // The words no screen may use: the list the UI and the server guards read too.
 const WORDS = JSON.parse(readFileSync(fileURLToPath(new URL('../../ui/src/lib/bannedWords.json', import.meta.url)), 'utf8'))
 const BANNED = WORDS.banned.map((w) => [new RegExp(w.pattern, w.flags), w.use])
 const machineWords = (line) => (WORDS.wholeStringsAllowed.includes(line.trim()) ? [] : BANNED.filter(([re]) => re.test(line)).map(([re]) => line.match(re)[0]))
 
-// Until the server keeps the names itself, this stands in for it. Returns what was sent.
-async function keepNames(page) {
-  const sent = []
-  await page.route('**/api/config/you', async (route) => {
-    if (route.request().method() === 'PUT') sent.push(route.request().postDataJSON())
-    await route.fulfill({ json: sent.at(-1) ?? { name: '', bank_name: '' } })
-  })
-  return sent
-}
+const TO_MYSELF = `Example Bank - Statement of Account (fictional test data)
+Account Number,XXXX0000
+Statement Period,01/10/2026 - 08/10/2026
+
+Date,Narration,Withdrawal Amt.,Deposit Amt.,Balance
+01/10/2026,UPI/SWIGGY/ORDER/400112233/UPI,412.00,,"24,588.00"
+05/10/2026,UPI/TARA EXAMPLE NAME/400112236/UPI,"5,000.00",,"19,588.00"
+`
 const asked = (stub) => stub.requests.filter((r) => r.path !== '/api/tags' && r.path !== '/api/ps').map((r) => r.path)
 
 test.describe('J1 a new ledger asks who you are and which AI to use', () => {
   test.use({ firstRun: true })
 
   test('by keyboard: the name, then a model, then a statement is categorised by it', async ({ page, app }) => {
-    const sent = await keepNames(page)
     await page.goto('/')
     await expect(page).toHaveURL(/#\/welcome$/)
     await expect(page.getByRole('textbox', { name: 'What should we call you?' })).toBeFocused()
@@ -37,7 +35,7 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
     await page.keyboard.press('Enter')
 
     await expect(page.getByRole('heading', { level: 1, name: 'Which AI should categorise your transactions?' })).toBeFocused()
-    expect(sent).toEqual([{ name: 'Tara', bank_name: 'Tara Example Name' }])
+    expect(await app.api.get('/config/you')).toEqual({ name: 'Tara', bank_name: 'Tara Example Name' })
     await expect(page.getByRole('radio')).toHaveCount(3)
     await expect(page.getByRole('radio', { checked: true })).toHaveCount(0)
     await page.getByRole('button', { name: 'Continue' }).focus()
@@ -63,7 +61,6 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
   })
 
   test('a model that cannot be used is said there, with the way on', async ({ page, app }) => {
-    await keepNames(page)
     await app.api.put('/config/llm', { ollama_model: 'not-downloaded' })
     await open(page, '/welcome')
     await page.getByRole('button', { name: 'Skip' }).click()
@@ -76,8 +73,32 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
     await expect(page.getByRole('heading', { name: 'Which AI does the categorising' })).toBeVisible()
   })
 
+  for (const [what, name] of [['the name the bank prints', 'Tara Example Name'], ['a skipped name', '']]) {
+    test(`a first statement with a transfer to oneself, and ${what}`, async ({ page, app, tolerate }) => {
+      await tolerate(/\/api\/statements\/upload/, 422) // a new spreadsheet asks for its account
+      await open(page, '/welcome')
+      if (name) {
+        await page.getByRole('textbox', { name: 'What should we call you?' }).fill('Tara')
+        await page.getByRole('textbox', { name: 'Your name as your bank prints it' }).fill(name)
+      }
+      await page.getByRole('button', { name: name ? 'Continue' : 'Skip' }).click()
+      await page.getByRole('radio', { name: /^No AI model/ }).click()
+      await page.getByRole('button', { name: 'Continue' }).click()
+      await page.locator('input[type=file]').setInputFiles({ name: 'october.csv', mimeType: 'text/csv', buffer: Buffer.from(TO_MYSELF) })
+      await page.getByLabel('Name for the new account').fill('Savings')
+      await page.getByLabel('Name for the new account').press('Enter')
+      await expect.poll(async () => (await app.api.get('/statements')).length).toBe(1)
+      await sortedByServer(app.api, (await app.api.get('/statements'))[0].id)
+      expect(await app.api.get('/config/you')).toEqual({ name: name && 'Tara', bank_name: name })
+
+      await open(page, '/check')
+      // It waits either way; only the name says why it may be a transfer to oneself.
+      await expect(page.getByText(/tara example name/i).first()).toBeVisible()
+      await expect(page.getByText('This looks like your own name')).toHaveCount(name ? 1 : 0)
+    })
+  }
+
   test('the sample data needs no answer, and adding a statement afterwards asks', async ({ page, app }) => {
-    await keepNames(page)
     await page.goto('/#/add')
     await page.getByRole('button', { name: 'Try it with sample data' }).click()
     await expect(page).toHaveURL(/#\/month$/)
@@ -89,14 +110,12 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
   })
 
   test('a backup can be restored from it', async ({ page }) => {
-    await keepNames(page)
     await open(page, '/welcome')
     await page.getByRole('link', { name: 'Restore a backup' }).click()
     await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
   })
 
   test('a statement an assistant added waits for a key that works, and is then categorised by the model', async ({ page, app }) => {
-    await keepNames(page)
     app.stub.service.key = 'sk-the-right-one'
     const statement = await uploadFixture(app.api)
     await page.goto('/#/month')
@@ -120,7 +139,6 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
   })
 
   test('a second tab does not ask once the first has chosen', async ({ page, app }) => {
-    await keepNames(page)
     await open(page, '/welcome')
     await app.api.put('/config/llm', { llm_provider: 'none' })
     await page.getByRole('button', { name: 'Skip' }).click()
@@ -165,7 +183,7 @@ test.describe('J1 first run', () => {
   test('Settings > Categories shows no tidy-up warnings', async ({ page, app }) => {
     await app.loadDemo()
     await openSettingsView(page, 'Categories')
-    await expect(page.getByText('Refine the subcategories')).toBeVisible()
+    await expect(page.getByText('Rename a subcategory, or merge two.')).toBeVisible()
     await expect(page.getByText('Tidy up')).toHaveCount(0)
   })
 
@@ -232,8 +250,9 @@ test.describe('J1 first run', () => {
     await page.getByRole('combobox', { name: 'Search' }).fill('September rent')
     await page.getByRole('option', { name: /01 Sep/ }).click()
 
-    await expect(page.getByText('As printed on the statement')).toBeVisible()
-    await expect(page.getByText(payment.raw_description)).toBeVisible()
+    const panel = await openDetails(page)
+    await expect(panel.getByText('As printed on the statement')).toBeVisible()
+    await expect(panel.getByText(payment.raw_description)).toBeVisible()
     // The period followed the payment, and its row is on the page behind the panel.
     await expect(page.getByRole('combobox', { name: 'Period' })).toHaveValue('2026-09')
     // The words of the row, not their order: a phone puts the date after the payee.
@@ -295,6 +314,7 @@ test.describe('J1 first run', () => {
     // A payment open in its panel.
     await open(page, '/transactions')
     await page.getByRole('row').nth(1).click()
+    await openDetails(page)
     await expect(page.getByText('As printed on the statement')).toBeVisible()
     await check('a payment panel')
     for (const tab of ['Categorising', 'Categories', 'Payees and rules', 'Assistant', 'Your data']) {

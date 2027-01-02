@@ -6,21 +6,26 @@ import sqlite3
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from finance_copilot.actions.registry import clean_text
 from finance_copilot.api.deps import get_db
 from finance_copilot.config import settings, trying
+from finance_copilot.db.connection import write_transaction
 from finance_copilot.db.queries.app_settings import (
     apply_llm_config,
     get_confidence_threshold,
     get_dev_mode,
     get_llm_config,
+    get_you,
     llm_config_with,
     model_chosen,
     remove_llm_key,
     set_confidence_threshold,
     set_dev_mode,
     set_llm_config,
+    set_you,
 )
 from finance_copilot.model_config import choice_problem, origin
+from finance_copilot.pipeline.annotate import apply_own_name
 
 router = APIRouter()
 
@@ -61,6 +66,34 @@ def update_config(body: ConfigPatch, conn: sqlite3.Connection = Depends(get_db))
         set_confidence_threshold(conn, body.confidence_threshold)
     conn.commit()
     return _flags(conn)
+
+
+class You(BaseModel):
+    """`name` is what Solon calls the user. `bank_name` is their full name as the bank
+    prints it, which their own transfers are recognised by; no model is sent it."""
+    name: str | None = Field(default=None, max_length=80)
+    bank_name: str | None = Field(default=None, max_length=80)
+
+
+@router.get("/you")
+def read_you(conn: sqlite3.Connection = Depends(get_db)):
+    """Who the user is, each field empty until it is given."""
+    return get_you(conn)
+
+
+@router.put("/you")
+def update_you(body: You, conn: sqlite3.Connection = Depends(get_db)):
+    """Keep the user's name. A field that is left out stays; an empty one is cleared. A new
+    `bank_name` is looked for once in what waits to be checked: `updated` is how many
+    transactions that changed."""
+    given = {field: clean_text(value, None, mask=False)
+             for field, value in body.model_dump(exclude_none=True).items()}
+    with write_transaction(conn):
+        before = get_you(conn)
+        set_you(conn, **given)
+        you = get_you(conn)
+        updated = len(apply_own_name(conn)) if you["bank_name"] != before["bank_name"] else 0
+    return {**you, "updated": updated}
 
 
 class LlmConfigPatch(BaseModel):
