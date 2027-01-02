@@ -103,7 +103,10 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
       await expect(save).toBeDisabled()
       await page.getByRole('textbox', { name: 'What should we call you?' }).fill('Tara')
       await page.getByRole('textbox', { name: 'Your name as your bank prints it' }).fill('Tara Example Name')
+      // Save is off while it saves too, so that alone does not say that it is done.
+      const saved = page.waitForResponse(r => r.url().endsWith('/api/config/you') && r.request().method() === 'PUT')
       await save.click()
+      expect((await saved).ok()).toBe(true)
       await expect(save).toBeDisabled()
       await open(page, '/check')
       await expect(page.getByText('This looks like your own name')).toHaveCount(1)
