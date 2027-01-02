@@ -550,6 +550,10 @@ describe('layout and words', () => {
 })
 
 describe('Hide amounts', () => {
+  // A date is written without its year only in that year, and the row's is in 2026.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-25T10:00:00') }) })
+  afterEach(() => { vi.useRealTimers() })
+
   const facts = [
     { fact: 'Note', kind: 'words', before: 'paid 45000', after: 'paid 46000' },
     { fact: 'Pattern', kind: 'text', before: null, after: 'SHOP 4500' },
