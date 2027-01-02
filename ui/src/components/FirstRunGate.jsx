@@ -4,7 +4,7 @@ import { useModelChosen } from '../contexts/ModelChosenContext.jsx'
 
 // Where the app opens. Every other page can be opened before the first run is done: a backup
 // is restored in Settings.
-const ENTRANCES = ['/', '/month', '/add']
+const ENTRANCES = ['/', '/month', '/add', '/check']
 
 // Sends whoever has not chosen which AI categorises, or none, to the first-run page. With the
 // sample data loaded they can look around first, until they add a statement.

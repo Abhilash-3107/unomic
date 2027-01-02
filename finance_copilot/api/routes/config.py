@@ -158,9 +158,10 @@ def test_llm(body: LlmConfigPatch | None = None, conn: sqlite3.Connection = Depe
         return test_connection()
     if problem := choice_problem(values):
         raise HTTPException(status_code=422, detail=problem)
-    with trying(llm_config_with(conn, values)):
+    # Someone is waiting for the answer: one try, and about 20 seconds in all.
+    with trying({**llm_config_with(conn, values), "llm_max_attempts": 1, "llm_timeout_s": 15.0}):
         # A service is asked about a made-up transaction, which also proves the key.
-        return test_connection() if settings.llm_provider == "openai" else _reach(conn)
+        return test_connection(timeout=5.0) if settings.llm_provider == "openai" else _reach(conn)
 
 
 @router.get("/llm/reach")

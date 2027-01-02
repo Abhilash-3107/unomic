@@ -896,31 +896,18 @@ def _key_refused(error: BaseException | None) -> dict:
     return {"key_refused": True} if refused else {}
 
 
-def _listed(response: httpx.Response, name: str) -> bool:
-    """Whether `name` is among the models a service answers with. True when that cannot be
-    told: it lists none, or only some. A name may leave out the folder ("models/") and the date it is
-    listed with, and add what is not ("name:free")."""
-    try:
-        data = response.json()
-        listed = [str(m["id"]) for m in data["data"]]
-    except (ValueError, KeyError, TypeError):
-        return True
-    if not name or not listed or data.get("has_more"):
-        return True
-    plain = {re.sub(r"-(\d{8}|\d{4}-\d{2}-\d{2})$", "", m) for m in listed}
-    known = {*listed, *plain, *(m.rpartition("/")[2] for m in {*listed, *plain})}
-    return name in known or name.partition(":")[0] in known
-
-
 def _sample_problem() -> dict | None:
     """Why the configured model cannot categorise, None when it can. Asks it about a made-up
-    transaction: a key and an address can be right while the model refuses the request."""
+    transaction: a key and an address can be right while the model refuses the request.
+    Raises httpx.ReadTimeout when no answer comes in time."""
     sample = {
         "id": "sample", "raw_description": "COFFEE SHOP", "upi_meta": None,
         "amount": 100, "debit_credit": "debit", "txn_date": "2026-01-15",
     }
     try:
         found = annotate_transaction_llm(sample, ["Food & Dining", "Shopping", "Transport"], max_retries=0)
+    except LLMTimeout as e:
+        raise e.__cause__ from None
     except (LLMUnavailableError, LLMRequestRejected) as e:
         return {"why": f"{e}.", **_key_refused(e.__cause__)}
     return None if found else {"why": "its answer was not in the form the app needs."}
@@ -1001,8 +988,6 @@ def reach(timeout: float = 4.0) -> dict:
             # A service need not list its models: only these say that it cannot be used.
             if resp.status_code in (401, 403) or resp.status_code >= 500:
                 resp.raise_for_status()
-            if resp.status_code == 200 and not _listed(resp, settings.llm_model):
-                return {"ok": False, "detail": f'The service has no model named "{settings.llm_model}".'}
             return {"ok": True, "detail": ""}
         resp = httpx.get(f"{settings.ollama_url}/api/tags", timeout=timeout)
         resp.raise_for_status()

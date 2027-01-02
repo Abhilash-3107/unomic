@@ -1282,6 +1282,7 @@ function ledgerWithABin() {
     transactions: [txn('G1'), txn('G2')], accounts: [{ id: 'acc_gone' }],
     feedbackStats: [{ source: 'llm', category: 'Shopping', confirmed: 1, refined: 0, corrected: 0, updated_at: DELETED_AT }],
     matchingVectors: 2, learnedRules: structuredClone(before.facts.learnedRules), reviewCounts: { unsorted: 2, guesses: 0 },
+    settings: { config: { confidence_threshold: 0.85 } },
   }
   Object.assign(before.facts.schema.tableRows, { statement_bin: 1, change_sets: null, change_log: null, review_undo: 2, assistant_permissions: null, chat_conversations: null, chat_messages: null, chat_checks: null })
   before.facts.statementBin = [{ id: 's_gone', account_label: 'SBI savings', span: 'Oct 2026', payments: 2, deleted_at: DELETED_AT, contents: 'abc' }]
@@ -1303,6 +1304,9 @@ function ledgerWithABin() {
   }]
   after.copies.binUndo = { listed: [{ ...listed }], answer: { restored: 2, already_there: 0, groups_missing: 0, left: [] }, ledger: structuredClone(whole) }
   Object.assign(after.copies.binUndo.ledger, { learnedRules: [...whole.learnedRules, structuredClone(ONCE)], reviewCounts: { ...whole.reviewCounts, months: { '2026-10': 2 } } })
+  // Why a transaction waits, and that the user has chosen their AI, are said now.
+  for (const t of [...after.facts.transactions, ...after.copies.binUndo.ledger.transactions]) t.waiting_reason = null
+  after.copies.binUndo.ledger.settings.config.model_chosen = true
   return { before, after }
 }
 
@@ -1355,6 +1359,8 @@ for (const [name, damage, message] of [
   ['the undo forgets a payee', (a) => { a.copies.binUndo.ledger.learnedRules.shift() }, /after undoing the delete, learnedRules\[GROCER\]/],
   ['the undo changes what waits in Check', (a) => { a.copies.binUndo.ledger.reviewCounts.unsorted = 1 }, /after undoing the delete, reviewCounts\.unsorted/],
   ['Check by month does not add up', (a) => { a.facts.reviewCounts.months = { '2026-11': 1 } }, /Check counts 1 by month and 0 in all/],
+  ['a transaction that came back waits for an answer', (a) => { a.copies.binUndo.ledger.transactions[0].waiting_reason = 'This looks like your own name' }, /after undoing the delete, transactions\[G1\]\.waiting_reason/],
+  ['the user is asked for their AI again', (a) => { a.copies.binUndo.ledger.settings.config.model_chosen = false }, /after undoing the delete, settings\.config\.model_chosen/],
   ['the undo loses a matching vector', (a) => { a.copies.binUndo.ledger.matchingVectors = 1 }, /after undoing the delete, matchingVectors/],
 ]) {
   test(`with a deleted statement, ${name}: the comparison fails`, () => {

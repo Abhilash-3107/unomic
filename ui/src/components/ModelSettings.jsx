@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CheckCircle2, XCircle, Plug, ChevronDown } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { useToast } from '../contexts/ToastContext.jsx'
 import ChoiceCard from './ChoiceCard.jsx'
@@ -23,12 +24,10 @@ const MATCH_PROVIDERS = [
 
 // A sentence on what is sorting payments right now, from the saved settings
 // and what the server can reach. Plain words first; the controls come after it.
-function AiStatus({ saved, health, reach, chosen }) {
+function AiStatus({ saved, health, reach }) {
   let ok = false
   let text = null
-  if (!chosen) {
-    text = 'Nothing is categorised until you choose.'
-  } else if (saved.llm_provider === 'none') {
+  if (saved.llm_provider === 'none') {
     text = health?.ai_message || 'Only your rules and remembered payees are categorising. Add an AI model for the rest.'
   } else if (saved.llm_provider === 'ollama') {
     if (!reach) return null
@@ -131,7 +130,23 @@ function MatchingCoverage({ health, reloadKey }) {
 // then the provider choice (bring your own model: provider, endpoint, model,
 // key) with a test-connection button. What the machinery does behind it sits
 // under Advanced.
+//
+// The first choice is made on the first-run page, which tries it before it is stored: until
+// then this only leads there.
 export default function ModelSettings() {
+  const { chosen } = useModelChosen()
+  if (chosen === null) return <Skeleton lines={3} />
+  if (chosen) return <ModelForm />
+  return (
+    <section aria-labelledby="ai-model-title">
+      <h2 id="ai-model-title" className="mb-1 text-base font-medium text-ink">Which AI does the categorising</h2>
+      <p className="mb-3 text-sm text-muted">Nothing is categorised until you choose.</p>
+      <Button variant="primary" as={Link} to="/welcome/ai">Choose which AI to use</Button>
+    </section>
+  )
+}
+
+function ModelForm() {
   const toast = useToast()
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -145,12 +160,8 @@ export default function ModelSettings() {
   // is typed but not saved yet.
   const form = useModelForm(() => setResult(null))
   const { cfg, saved, set } = form
-  // No model was ever chosen (the first run was left for the sample data): none is ticked.
-  const { chosen, setChosen } = useModelChosen()
-  const watchJobs = useAnnotationJob()?.watchJobs
-  const known = chosen !== null
   const start = useRef(null)
-  start.current = config => form.load(config, { unchosen: !chosen })
+  start.current = form.load
   // Missing field (older server) or health not loaded yet: assume available.
   const builtinAvailable = health?.local_embeddings_available !== false
 
@@ -163,7 +174,7 @@ export default function ModelSettings() {
       .finally(() => setLoading(false))
     api.get('/health').then(setHealth).catch(() => {})
   }, [])
-  useEffect(() => { if (known) loadConfig() }, [known, loadConfig])
+  useEffect(() => { loadConfig() }, [loadConfig])
 
   // Asked again after each save, and when a job ends: a download is one. A service's own
   // model is not asked for here, as Test connection does that.
@@ -193,8 +204,6 @@ export default function ModelSettings() {
       if (cfg.llm_api_key) payload.llm_api_key = cfg.llm_api_key
       const updated = await api.put('/config/llm', payload)
       form.stored(updated)
-      setChosen(true)
-      watchJobs?.() // what waited for the choice starts now
       api.get('/health').then(setHealth).catch(() => {})
       toast('AI settings saved', 'success')
       // Matching a different way means every transaction must be
@@ -221,12 +230,6 @@ export default function ModelSettings() {
     setTesting(true)
     setResult(null)
     try {
-      // The first choice is tried as it is typed: saving it lets a statement that waited for
-      // it start.
-      if (!chosen) {
-        if (form.complete()) setResult(await api.post('/config/llm/test', form.values()))
-        return
-      }
       // Test hits the *saved* config, so persist first. If that failed, a probe
       // would validate the previous config and could show a misleading green.
       if (!(await save())) {
@@ -253,13 +256,11 @@ export default function ModelSettings() {
     <div className="space-y-6">
       <section aria-labelledby="ai-model-title">
         <h2 id="ai-model-title" className="mb-1 text-base font-medium text-ink">Which AI does the categorising</h2>
-        {chosen && (
-          <p className="mb-3 max-w-xl text-sm text-muted">
-            Your rules and remembered payees categorise what they can. A model, if you connect
-            one, takes the rest. A new choice is used for statements you add from now on.
-          </p>
-        )}
-        {saved && <div className="mb-3"><AiStatus saved={saved} health={health} reach={reach} chosen={chosen} /></div>}
+        <p className="mb-3 max-w-xl text-sm text-muted">
+          Your rules and remembered payees categorise what they can. A model, if you connect
+          one, takes the rest. A new choice is used for statements you add from now on.
+        </p>
+        {saved && <div className="mb-3"><AiStatus saved={saved} health={health} reach={reach} /></div>}
         <ModelChoice form={form} health={health} labelledBy="ai-model-title" />
       </section>
 

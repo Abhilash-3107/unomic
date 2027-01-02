@@ -72,16 +72,42 @@ function YourName({ onDone }) {
   )
 }
 
+// The server gives up after about 20 seconds; this is for a service that keeps the line open.
+const CHECK_LIMIT_MS = 25_000
+async function inTime(answer) {
+  let timer
+  const late = new Promise(resolve => {
+    timer = setTimeout(resolve, CHECK_LIMIT_MS, { ok: false, detail: "Couldn't reach the model: it took too long to answer." })
+  })
+  try {
+    return await Promise.race([answer, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 // Then the AI. Nothing is picked for them, and nothing is categorised until they have.
-function WhichAi() {
+// `stopped`: they took another way on, so a check under way stores nothing.
+function WhichAi({ stopped }) {
   const { setChosen } = useModelChosen()
   const watchJobs = useAnnotationJob()?.watchJobs
   const [health, setHealth] = useState(null)
   const [loadError, setLoadError] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [storing, setStoring] = useState(false)
   // Why it cannot be used: {text, goOn}. goOn: they can store the choice all the same.
   const [problem, setProblem] = useState(null)
-  const form = useModelForm(() => setProblem(null))
+  // The check under way. Any edit, another choice, Back or leaving makes it an old one, and
+  // an old one stores nothing and says nothing.
+  const check = useRef(0)
+  const turnAway = () => {
+    check.current += 1
+    setBusy(false)
+    setProblem(null)
+  }
+  const form = useModelForm(turnAway)
+  useEffect(() => () => { check.current += 1 }, [])
+  useEffect(() => { if (stopped) { check.current += 1; setBusy(false) } }, [stopped])
   const { cfg } = form
   // It comes up at the end of a long form, often below the edge of the screen.
   const notice = useRef(null)
@@ -102,28 +128,40 @@ function WhichAi() {
   async function submit(event) {
     event.preventDefault()
     if (busy || !form.complete()) return
+    const mine = ++check.current
     setBusy(true)
     setProblem(null)
     try {
       // Tried as it is typed: storing the choice starts what waited for it, and with a wrong
       // key that would be categorised by rules only.
-      const found = form.provider === 'none' ? { ok: true } : await api.post('/config/llm/test', form.values())
-      if (found.ok) return await store()
+      const found = form.provider === 'none' ? { ok: true } : await inTime(api.post('/config/llm/test', form.values()))
+      if (mine !== check.current) return
+      if (found.ok) return await store(mine)
       setProblem({ text: `This can't be used yet. ${found.detail}`, goOn: !found.key_refused })
     } catch (e) {
+      if (mine !== check.current) return
       setProblem({ text: couldnt('check the model', e) })
     }
     setBusy(false)
   }
 
-  async function store() {
+  // `form` is as it was when this check began: an edit since would have ended it.
+  async function store(mine = ++check.current) {
     setBusy(true)
     try {
-      await api.put('/config/llm', form.values())
-      watchJobs?.() // a statement that waited for this starts now
+      // Another tab may have chosen since this one opened: what it chose stays.
+      const flags = await api.get('/config')
+      if (mine !== check.current) return
+      if (!flags?.model_chosen) {
+        setStoring(true) // from here it cannot be taken back, so nothing can be changed
+        await api.put('/config/llm', form.values())
+        watchJobs?.() // a statement that waited for this starts now
+      }
       setChosen(true) // which leads on to the Add page
     } catch (e) {
+      if (mine !== check.current) return
       setProblem({ text: couldnt('save your choice', e) })
+      setStoring(false)
       setBusy(false)
     }
   }
@@ -134,7 +172,7 @@ function WhichAi() {
       <p className="mt-2 text-pretty text-muted">Nothing is categorised until you choose. You can change it later in Settings.</p>
       <div className="mt-6">
         {loadError ? <InlineError what="the choices" error={loadError} onRetry={() => start.current()} />
-          : cfg ? <ModelChoice form={form} health={health} labelledBy="which-ai" />
+          : cfg ? <fieldset disabled={storing} className="min-w-0"><ModelChoice form={form} health={health} labelledBy="which-ai" /></fieldset>
             : <Skeleton lines={3} />}
       </div>
       {problem && (
@@ -150,8 +188,8 @@ function WhichAi() {
         <Button type="submit" variant="primary" loading={busy} disabled={!cfg}>
           {busy ? 'Checking…' : problem ? 'Try again' : 'Continue'}
         </Button>
-        {problem?.goOn && <Button onClick={store} disabled={busy}>Go on anyway</Button>}
-        <Button variant="ghost" as={Link} to="/welcome">Back</Button>
+        {problem?.goOn && <Button onClick={() => store()} disabled={busy}>Go on anyway</Button>}
+        {storing ? <Button variant="ghost" disabled>Back</Button> : <Button variant="ghost" as={Link} to="/welcome">Back</Button>}
       </div>
     </form>
   )
@@ -165,7 +203,7 @@ export default function Welcome() {
   const { step } = useParams()
   const { chosen } = useModelChosen()
   const { months, accounts, reload: reloadLedger } = useLedger()
-  const { refresh: refreshDemoData } = useDemoData()
+  const { sample, refresh: refreshDemoData } = useDemoData()
   const { reload: reloadMonths } = useMonthStates()
   const [seeding, setSeeding] = useState(false)
   const [seeded, setSeeded] = useState(false)
@@ -202,8 +240,13 @@ export default function Welcome() {
       <div className="mx-auto flex min-h-full w-full max-w-xl flex-col px-5 pb-8 pt-8 nav:pt-20">
         <p className="mb-10 font-semibold nav:mb-12">Unomic</p>
         {step === 'ai'
-          ? <WhichAi />
+          ? <WhichAi stopped={seeding} />
           : <YourName onDone={() => navigate('/welcome/ai')} />}
+        {sample && !seeding && (
+          <div className="mt-12 border-t border-rule pt-4">
+            <Button variant="ghost" className="-ml-4" as={Link} to="/month">Back to the sample data</Button>
+          </div>
+        )}
         {(empty || seeding) && (
           <div className="mt-12 flex flex-wrap gap-x-2 border-t border-rule pt-4">
             <Button variant="ghost" className="-ml-4" onClick={loadSample} loading={seeding}>Try it with sample data</Button>
