@@ -10,9 +10,15 @@ from finance_copilot.actions.write_common import still_there
 from finance_copilot.api.deps import get_db
 from finance_copilot.changes.engine import apply_now
 from finance_copilot.db.queries.groups import people_with_standing
-from finance_copilot.db.queries.people import get_person, suggest_person
+from finance_copilot.db.queries.people import get_person, relationship_category, suggest_person
 
 router = APIRouter()
+
+
+def _label(person: dict) -> dict:
+    """The category that fits what this person is to the user."""
+    category, subcategory = relationship_category(person["relationship"])
+    return {"category": category, "subcategory": subcategory}
 
 
 class PersonCreate(BaseModel):
@@ -25,12 +31,13 @@ class PersonCreate(BaseModel):
 def create(body: PersonCreate, conn: sqlite3.Connection = Depends(get_db)):
     """Add a person. `updated` is how many transactions already there were categorised
     because of it: part of the change, so undoing it takes them back too. `consequence` is
-    a sentence for the screen when that changes what counts as spending or income."""
+    a sentence for the screen when that changes what counts as spending or income. `label`
+    is the category that fits them, for the transaction the person was named on."""
     out, change_id = apply_now(conn, "add_person", body.model_dump())
     person = still_there(get_person(conn, out.person_id), "Person")
     return {
         **{key: person[key] for key in ("id", "name", "upi", "relationship")},
-        "change_id": change_id, "updated": out.updated, "consequence": out.consequence,
+        "change_id": change_id, "updated": out.updated, "consequence": out.consequence, "label": _label(person),
     }
 
 
@@ -43,11 +50,11 @@ def list_all(q: str = "", conn: sqlite3.Connection = Depends(get_db)):
 
 
 @router.get("/suggest")
-def suggest(transaction_id: str, conn: sqlite3.Connection = Depends(get_db)):
+def suggest(transaction_id: str, name: str | None = None, conn: sqlite3.Connection = Depends(get_db)):
     """A name and a match for whoever this transaction is with (empty texts when its line
-    names nobody), the person who matches it already or null, and how many transactions
-    the match finds."""
-    return still_there(suggest_person(conn, transaction_id), "Transaction")
+    names nobody), the person who matches it already or null, how many transactions the
+    match finds, and someone else in People with that name (or with `name`, as typed) or null."""
+    return still_there(suggest_person(conn, transaction_id, name), "Transaction")
 
 
 class PersonUpdate(BaseModel):
@@ -60,11 +67,12 @@ class PersonUpdate(BaseModel):
 
 @router.patch("/{person_id}")
 def update(person_id: str, body: PersonUpdate, conn: sqlite3.Connection = Depends(get_db)):
-    """Change a person. `updated` and `consequence` as in create."""
+    """Change a person. `updated`, `consequence` and `label` as in create."""
     out, change_id = apply_now(conn, "update_person", {"person_id": person_id, **body.model_dump(exclude_unset=True)})
+    person = still_there(get_person(conn, person_id), "Person")
     return {
-        **still_there(get_person(conn, person_id), "Person"), "change_id": change_id, "updated": out.updated,
-        "consequence": out.consequence,
+        **person, "change_id": change_id, "updated": out.updated, "consequence": out.consequence,
+        "label": _label(person),
     }
 
 

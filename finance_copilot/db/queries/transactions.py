@@ -636,18 +636,20 @@ def list_transactions(
 
 def get_transaction_row(conn: sqlite3.Connection, transaction_id: str) -> dict | None:
     """One payment in list_transactions' shape with its annotation, plus the reasoning trace."""
+    is_guess, params = _guess_sql(conn)
     row = conn.execute(
         f"""
         SELECT t.*, a.id AS annotation_id, a.merchant, a.category, a.subcategory,
                a.tags, a.confidence, a.source, a.annotated_at, a.reasoning,
-               {waiting_on_pair_sql('a')} AS waiting_on_pair, {waiting_reason_sql('a')} AS waiting_reason
+               {waiting_on_pair_sql('a')} AS waiting_on_pair, {waiting_reason_sql('a')} AS waiting_reason,
+               {is_guess} AS guess
         FROM transactions t
         LEFT JOIN annotations a ON a.transaction_id = t.id
         WHERE t.id = ?
         """,
-        (transaction_id,),
+        (*params, transaction_id),
     ).fetchone()
-    return {**dict(row), "waiting_on_pair": bool(row["waiting_on_pair"])} if row else None
+    return {**dict(row), **{f: bool(row[f]) for f in ("waiting_on_pair", "guess")}} if row else None
 
 
 def summarize_transactions(conn: sqlite3.Connection, **filters) -> dict:

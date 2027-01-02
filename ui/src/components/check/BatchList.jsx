@@ -78,8 +78,9 @@ function Row({ group, busy, disabled, locked, choosing, onAgree, onChoose }) {
 // a small box at the row, where one pick answers for the payee (`onAnswer`); from it `onOpen`
 // leads to the full card. `onAnswer` returns a promise, refused with the reason. `onGone` hears
 // of a row that left, or became another question, while its box was open. `locked`: something is
-// being saved or undone.
-export default function BatchList({ groups, saving, locked, reveal, onConfirm, onAnswer, onOpen, onGone }) {
+// being saved or undone. `question` ({ key, title, body, onClose }) is asked in the open box of
+// that row, which has been answered; `onAnswer` is given a way to see that the box is still open.
+export default function BatchList({ groups, saving, locked, reveal, question, onConfirm, onAnswer, onOpen, onGone }) {
   const [all, setAll] = useState(false)
   // The row whose box is open, and the button that opened it.
   const [choosing, setChoosing] = useState(null)
@@ -101,6 +102,10 @@ export default function BatchList({ groups, saving, locked, reveal, onConfirm, o
     setChoosing(null)
     onGone(last.current.group, last.current.at)
   }, [choosing, asked, onGone])
+  // Read after a save: the box may have been closed meanwhile.
+  const openKey = useRef(null)
+  openKey.current = choosing
+  const asking = asked && question?.key === asked.key ? question : null
   const sure = groups.filter(g => g.sure)
   const rest = groups.filter(g => !g.sure)
   const sureCount = sure.reduce((t, g) => t + g.items.length, 0)
@@ -162,11 +167,12 @@ export default function BatchList({ groups, saving, locked, reveal, onConfirm, o
           key={asked.key}
           anchor={anchor.current}
           beside={anchor.current.closest('li')}
-          title={asked.items.length > 1 ? `Category for all ${asked.items.length} from ${asked.name}` : `Category for ${asked.name}`}
+          title={asking ? asking.title : asked.items.length > 1 ? `Category for all ${asked.items.length} from ${asked.name}` : `Category for ${asked.name}`}
           suggestions={asked.others}
           value={{ category: asked.category, subcategory: asked.items[0].subcategory }}
-          onPick={label => onAnswer(asked, label)}
-          onClose={() => setChoosing(null)}
+          onPick={label => onAnswer(asked, label, () => openKey.current === asked.key)}
+          onClose={asking ? asking.onClose : () => setChoosing(null)}
+          question={asking?.body}
           onAdd={words => onOpen(asked, words)}
         >
           <Button variant="ghost" size="sm" className="-ml-3" onClick={() => onOpen(asked)}>

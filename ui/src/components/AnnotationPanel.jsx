@@ -497,8 +497,11 @@ function PaymentPanel({ txn, annotation, onClose, onSaved, onRenamed, onNoted, o
       }
       // One Undo takes back both.
       const also = noted ? ` and ${noted.done} your note` : ''
-      say(`Categorised ${who} as ${labelOf(payload)}${also}`, [noted?.changeId, saved.change_id])
-      onSaved?.(txn.id, saved)
+      const said = `Categorised ${who} as ${labelOf(payload)}${also}`
+      const changes = [noted?.changeId, saved.change_id].filter(Boolean)
+      say(said, changes, { key: `category ${txn.id}` })
+      const picked = guess || labelOf(payload) !== labelOf(annotation ?? {})
+      onSaved?.(txn.id, saved, { said, changes, picked })
       onClose?.()
     } catch (e) {
       if (noted) sayNoted(noted)

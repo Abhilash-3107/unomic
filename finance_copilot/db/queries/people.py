@@ -346,10 +346,28 @@ def _named_in(row: dict) -> tuple[str, str]:
     return _tidy(words), match
 
 
-def suggest_person(conn: sqlite3.Connection, transaction_id: str) -> dict | None:
+def _namesake(conn: sqlite3.Connection, name: str, match: str, existing: dict | None) -> dict | None:
+    """Someone in People called `name` who does not match the transaction yet, so that no
+    second one need be added. `can_take_match`: given `match` they keep every transaction
+    their own match finds now. Never the user's own entry."""
+    same = [
+        p for p in list_people(conn)
+        if p["name"].strip().casefold() == name.strip().casefold() and not is_self_relationship(p["relationship"])
+        and p["id"] != (existing or {}).get("id")
+    ]
+    if not same:
+        return None
+    found = set(matched_transaction_ids(conn, match))
+    for person in same:
+        person["can_take_match"] = not match or found.issuperset(matched_transaction_ids(conn, person["upi"] or ""))
+    return max(same, key=lambda p: p["can_take_match"])
+
+
+def suggest_person(conn: sqlite3.Connection, transaction_id: str, name: str | None = None) -> dict | None:
     """What to fill in when the user says who a transaction is with: {name, match,
-    existing, matches}. `existing` is the person who matches it already, or None, and
-    `matches` is how many transactions the match finds. None when there is no such
+    existing, matches, namesake}. `existing` is the person who matches it already, or None,
+    `matches` is how many transactions the match finds, and `namesake` is someone else in
+    People who is called `name`, or else the name suggested. None when there is no such
     transaction; empty texts when its line names nobody."""
     from finance_copilot.db.queries.payee import with_payee
 
@@ -362,15 +380,19 @@ def suggest_person(conn: sqlite3.Connection, transaction_id: str) -> dict | None
     def fits(match: str) -> bool:
         return person_token_matches(match.strip().lower(), vpa, row["counterparty_key"], desc)
 
-    name, match = _named_in(row)
+    printed, match = _named_in(row)
     if len(match) < MIN_MATCH_LENGTH or not fits(match):
         match = ""
     existing = next((p for p in matching_people(conn) if fits(p["upi"])), None)
+    suggested = (row["display_name"] or "").strip() or row["payee_name"] or printed
+    namesake = _namesake(conn, name or suggested, match, existing)
+    shown = ("id", "name", "upi", "relationship")
     return {
-        "name": (row["display_name"] or "").strip() or row["payee_name"] or name,
+        "name": suggested,
         "match": match,
-        "existing": existing and {key: existing[key] for key in ("id", "name", "upi", "relationship")},
+        "existing": existing and {key: existing[key] for key in shown},
         "matches": len(matched_transaction_ids(conn, match)),
+        "namesake": namesake and {key: namesake[key] for key in (*shown, "can_take_match")},
     }
 
 

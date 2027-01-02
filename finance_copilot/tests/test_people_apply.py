@@ -777,7 +777,7 @@ def test_a_name_and_a_match_are_suggested_from_the_payee(app):
     _pay(conn, "c", "OMKAR KULKARNI")
     conn.execute("UPDATE transactions SET counterparty_key = 'MS TARINI KULK' WHERE id = 'a'")
     conn.commit()
-    assert _suggest(client, "a") == {"name": "Tarini Kulk", "match": "tarini kulk", "existing": None, "matches": 2}
+    assert _suggest(client, "a") == {"name": "Tarini Kulk", "match": "tarini kulk", "existing": None, "matches": 2, "namesake": None}
 
 
 def test_a_one_word_payee_is_matched_by_its_address_when_there_is_one(app):
@@ -787,7 +787,7 @@ def test_a_one_word_payee_is_matched_by_its_address_when_there_is_one(app):
     _pay(conn, "c", "OMKAR")
     conn.commit()
     assert _suggest(client, "a") == {
-        "name": "Tarini", "match": "tarini.k@okaxis", "existing": None, "matches": 1}
+        "name": "Tarini", "match": "tarini.k@okaxis", "existing": None, "matches": 1, "namesake": None}
     assert _suggest(client, "c")["match"] == "omkar"
 
 
@@ -797,8 +797,8 @@ def test_a_payee_that_is_an_address_gives_a_name_only_when_it_holds_one(app):
     _pay(conn, "b", "9000000001@ybl", vpa="9000000001@ybl")
     conn.commit()
     assert _suggest(client, "a") == {
-        "name": "Tarini Kulkarni", "match": "tarini.kulkarni7@okaxis", "existing": None, "matches": 1}
-    assert _suggest(client, "b") == {"name": "", "match": "9000000001@ybl", "existing": None, "matches": 1}
+        "name": "Tarini Kulkarni", "match": "tarini.kulkarni7@okaxis", "existing": None, "matches": 1, "namesake": None}
+    assert _suggest(client, "b") == {"name": "", "match": "9000000001@ybl", "existing": None, "matches": 1, "namesake": None}
 
 
 def test_the_name_the_user_gave_the_payee_is_the_one_suggested(app):
@@ -838,7 +838,7 @@ def test_a_line_that_names_nobody_suggests_nothing(app):
     client, conn = app
     _pay(conn, "a", None, raw="ATM WDL 123456")
     conn.commit()
-    assert _suggest(client, "a") == {"name": "", "match": "", "existing": None, "matches": 0}
+    assert _suggest(client, "a") == {"name": "", "match": "", "existing": None, "matches": 0, "namesake": None}
 
 
 def test_the_person_who_already_matches_is_named(app):
@@ -866,3 +866,86 @@ def test_what_is_suggested_can_be_saved_and_finds_the_transaction(app):
         assert f"p{n}" in matched_transaction_ids(conn, found["match"])
         _post(client, name=f"{found['name']} {n}", upi=found["match"])
     assert _suggest(client, "p3")["match"] == ""  # too short to be one
+
+
+# --- someone of that name is in People already -------------------------------------------
+
+
+def _namesake(client, tid, name=None) -> tuple | None:
+    found = client.get("/api/people/suggest", params={"transaction_id": tid, **({"name": name} if name else {})}).json()
+    same = found["namesake"]
+    return same and (same["id"], same["can_take_match"])
+
+
+def test_a_person_of_that_name_without_a_match_can_be_linked(app):
+    client, conn = app
+    _pay(conn, "a", "TARINI KULKARNI")
+    conn.commit()
+    assert _namesake(client, "a") is None
+    made = _post(client, name="tarini kulkarni", relationship="friend")
+    assert _namesake(client, "a") == (made["id"], True)
+    assert _namesake(client, "a", "Taru") is None
+    other = _post(client, name="Taru")
+    assert _namesake(client, "a", " taru ") == (other["id"], True)
+
+
+def test_a_namesake_is_linked_only_when_they_keep_every_transaction_they_have(app):
+    client, conn = app
+    _pay(conn, "a", "TARINI KULKARNI", vpa="tarini@okaxis")
+    _pay(conn, "b", "TARINI KULKARNI", vpa="tk@ybl")
+    _pay(conn, "c", "OMKAR DESAI")
+    conn.commit()
+    made = _post(client, name="Tarini Kulkarni", upi="tk@ybl")
+    assert _namesake(client, "a") == (made["id"], True)
+    _patch(client, made, upi="omkar")
+    assert _namesake(client, "a") == (made["id"], False)
+
+
+def test_neither_the_user_nor_who_matches_already_is_a_namesake(app):
+    client, conn = app
+    _pay(conn, "a", "TARINI KULKARNI")
+    conn.commit()
+    _post(client, name="Tarini Kulkarni", relationship="self")
+    assert _namesake(client, "a") is None
+    _post(client, name="Tarini Kulkarni", upi="tarini kulkarni")
+    assert _namesake(client, "a") is None
+
+
+# --- "Who is this?", as the screens ask it: the category first, then the person ------------
+
+
+@pytest.mark.parametrize("relationship, subcategory", [
+    ("friend", "Peer Transfer"), ("family", "Family"), ("colleague", "Peer Transfer"),
+    ("landlord", "Peer Transfer"), ("other", "Peer Transfer"),
+])
+@pytest.mark.parametrize("picked", ["Peer Transfer", "Family"])
+def test_the_picked_transaction_and_the_payees_others_follow_and_go_back(app, picked, relationship, subcategory):
+    client, conn = app
+    for n, day in enumerate(("2026-08-03", "2026-09-04", "2026-10-05")):
+        _pay(conn, f"p{n}", "TARINI KULKARNI", day=day)
+    _label(conn, "p0", "Food & Dining")
+    _label(conn, "p2", "Shopping")
+    conn.commit()
+    before = dump(conn)
+
+    def answer(subcategory, seen):
+        response = client.post("/api/annotations/bulk-label", json={
+            "transaction_ids": ["p2"], "label": {"category": "Transfers", "subcategory": subcategory}, "seen": [seen]})
+        assert response.status_code == 200, response.text
+        return response.json()["change_id"]
+
+    changes_made = [answer(picked, {
+        "transaction_id": "p2", "category": "Shopping", "subcategory": None, "source": "llm"})]
+    found = _suggest(client, "p2")
+    person = _post(client, name=found["name"], upi=found["match"], relationship=relationship)
+    changes_made.append(person["change_id"])
+    assert person["label"] == {"category": "Transfers", "subcategory": subcategory}
+    if person["label"]["subcategory"] != picked:
+        changes_made.append(answer(subcategory, {
+            "transaction_id": "p2", "category": "Transfers", "subcategory": picked, "source": "manual"}))
+    assert {c[:2] for c in _labels(conn).values()} == {("Transfers", subcategory)} and len(_labels(conn)) == 3
+    assert person["updated"] == 2
+
+    for change in reversed(changes_made):
+        assert _undo(client, change)["left"] == []
+    assert dump(conn) == before

@@ -45,6 +45,7 @@ import { PrivacyProvider } from '../contexts/PrivacyContext.jsx'
 import { LedgerProvider } from '../contexts/LedgerContext.jsx'
 import { PeriodProvider } from '../contexts/PeriodContext.jsx'
 import { AnnotationJobProvider } from '../contexts/AnnotationJobContext.jsx'
+import { MonthStatesProvider } from '../contexts/MonthStatesContext.jsx'
 import { DevModeOn } from '../test/devMode.jsx'
 import Transactions from './Transactions.jsx'
 
@@ -1249,5 +1250,142 @@ describe('Transactions not yet categorised in a month', () => {
     await user.click(await screen.findByRole('button', { name: 'See October 2026' }))
     await waitFor(() => expect(callsTo('/transactions?').at(-1)).toMatch(/month=2026-10/))
     expect(screen.getByRole('combobox', { name: 'Period' })).toHaveFocus()
+  })
+})
+
+describe('the category of a row', () => {
+  const TREE = [
+    { id: 1, name: 'Transfers', parent_id: null }, { id: 2, name: 'Peer Transfer', parent_id: 1 },
+    { id: 3, name: 'Family', parent_id: 1 }, { id: 4, name: 'Food', parent_id: null },
+  ]
+  const row = (id, extra) => ({ ...TXNS[0], id, payee: `Payee ${id}`, annotation_id: `a${id}`, category: 'Food', subcategory: null, source: 'llm', ...extra })
+  let rows
+  let others
+  beforeEach(() => {
+    rows = [
+      row('t1', { guess: true }),
+      row('t2', { transfer: { text: 'Moved to SBI savings', transaction_id: 't9', account_label: 'SBI', txn_date: '2026-11-03' } }),
+      row('t3', { txn_date: '2026-10-03' }),
+      row('t4', { waiting_on_pair: true }),
+    ]
+    others = []
+    const base = mockApi.get.getMockImplementation()
+    mockApi.get.mockImplementation(path => {
+      if (path === '/categories') return Promise.resolve(TREE)
+      if (path === '/months') return Promise.resolve({ months: [{ month: '2026-10', state: 'closed' }], current: '2026-11' })
+      if (path.includes('/similar')) return Promise.resolve(others)
+      if (path.startsWith('/people/suggest')) return Promise.resolve({ name: 'Payee', match: 'payee', existing: null, matches: 1, namesake: null })
+      if (/^\/transactions\/t\d$/.test(path)) return Promise.resolve(rows.find(t => path.endsWith(t.id)))
+      if (path.startsWith('/transactions?')) return Promise.resolve(rows)
+      return base(path)
+    })
+    mockApi.post.mockImplementation((path, body) => {
+      if (path === '/annotations/bulk-label') {
+        rows = rows.map(t => (body.transaction_ids.includes(t.id) ? { ...t, ...body.label, source: 'manual', guess: false, waiting_on_pair: false } : t))
+        return Promise.resolve({ updated: 1, reevaluated: [], change_id: `label ${body.label.subcategory ?? body.label.category}` })
+      }
+      if (path === '/people') return Promise.resolve({ ...body, id: 'p', change_id: 'person', updated: 0, consequence: null, label: { category: 'Transfers', subcategory: 'Family' } })
+      return Promise.resolve({ restored: 1, transactions: [] })
+    })
+  })
+  const show = async () => {
+    render(
+      <MemoryRouter initialEntries={['/transactions']}>
+        <PrivacyProvider><LedgerProvider><PeriodProvider><AnnotationJobProvider><MonthStatesProvider>
+          <Transactions />
+        </MonthStatesProvider></AnnotationJobProvider></PeriodProvider></LedgerProvider></PrivacyProvider>
+      </MemoryRouter>
+    )
+    await rowsSettled()
+  }
+  const button = id => document.querySelector(`[data-category-of="${id}"]`)
+  const open = async id => {
+    fireEvent.click(button(id))
+    return screen.findByRole('dialog', { name: /^Category for/ })
+  }
+  const pick = async (box, name) => {
+    const [option] = await within(box).findAllByRole('option', { name })
+    await act(async () => { fireEvent.click(option) })
+  }
+  const posted = () => mockApi.post.mock.calls.map(c => c[0])
+
+  it('opens the small box, changes it in two clicks and stays on the page', async () => {
+    await show()
+    await pick(await open('t1'), 'Transfers')
+    expect(mockApi.post.mock.calls).toEqual([['/annotations/bulk-label', {
+      transaction_ids: ['t1'], label: { category: 'Transfers', subcategory: null },
+      seen: [{ transaction_id: 't1', category: 'Food', subcategory: null, source: 'llm' }],
+    }]])
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(button('t1')).toHaveTextContent('Transfers, change category')
+    await waitFor(() => expect(button('t1')).toHaveFocus())
+    const [message, , options] = toastSpy.mock.calls.at(-1)
+    expect(message).toBe('Categorised Payee t1 as Transfers')
+    expect(options.action.changes).toEqual(['label Transfers'])
+    expect(callsTo('/transactions?')).toHaveLength(1)
+  })
+
+  it('has the guess first, so that one press agrees with it', async () => {
+    await show()
+    const box = await open('t1')
+    const offered = within(await within(box).findByRole('group', { name: 'Suggestions' })).getAllByRole('option')
+    expect(offered.map(o => o.textContent)).toEqual(['FoodOur best guess'])
+  })
+
+  it('is no button in a closed month or on a pair: the row opens the panel, which says why', async () => {
+    await show()
+    expect(button('t2')).toBeNull()
+    await waitFor(() => expect(button('t3')).toBeNull())
+    fireEvent.click(screen.getByText('Payee t3'))
+    expect(await screen.findByText('October is closed. Reopen it to change this.')).toBeInTheDocument()
+  })
+
+  it('leads from a row that waits for a pair to Check, beside the categories', async () => {
+    await show()
+    expect(await within(await open('t4')).findByRole('button', { name: 'Look for its pair in Check' })).toBeInTheDocument()
+  })
+
+  it('says in the box why it was refused, with the row as it is now', async () => {
+    await show()
+    const box = await open('t1')
+    mockApi.post.mockRejectedValueOnce(Object.assign(new Error('You have answered this elsewhere in the meantime. Nothing was changed.'), { status: 409 }))
+    rows[0] = { ...rows[0], category: 'Transfers', source: 'manual', guess: false }
+    await pick(box, 'Food')
+    expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('You have answered this elsewhere')
+    expect(button('t1')).toHaveTextContent('Transfers')
+    await pick(screen.getByRole('dialog'), 'Food')
+    expect(mockApi.post.mock.calls.at(-1)[1].seen[0]).toMatchObject({ category: 'Transfers', source: 'manual' })
+  })
+
+  it('offers the payee\'s others in another category, and changes them only when asked', async () => {
+    others = [{ transaction_id: 't4', payee: 'Payee t4', txn_date: '2026-11-03', amount: 3, debit_credit: 'debit', category: 'Food', differs: true }]
+    await show()
+    await pick(await open('t1'), 'Transfers')
+    await waitFor(() => expect(toastSpy.mock.calls.at(-1)[0]).toBe('Categorised Payee t1 as Transfers. 1 other is in another category.'))
+    expect(posted()).toHaveLength(1)
+    await act(async () => { toastSpy.mock.calls.at(-1)[2].also.onClick() })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Apply to 1 transaction' })) })
+    expect(mockApi.post).toHaveBeenLastCalledWith('/annotations/at1/apply-to-similar', { transaction_ids: ['t4'] })
+  })
+
+  it('asks who it is in the same box, and one Undo takes back everything in order', async () => {
+    await show()
+    // Drawn in another place once it no longer waits for a pair, so its button is another one.
+    await pick(await open('t4'), 'Transfers > Peer Transfer')
+    const box = screen.getByRole('dialog', { name: 'Who is this?' })
+    await act(async () => { fireEvent.click(within(box).getByRole('button', { name: 'family' })) })
+    expect(posted()).toEqual(['/annotations/bulk-label', '/people', '/annotations/bulk-label'])
+    const [message, , options] = toastSpy.mock.calls.at(-1)
+    expect(message).toBe('Categorised Payee t4 as Transfers > Family. Payee is in People as family.')
+    expect(options.action.changes).toEqual(['label Peer Transfer', 'person', 'label Family'])
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await act(async () => { options.action.onClick() })
+    expect(posted().slice(3)).toEqual(['/changes/label Family/undo', '/changes/person/undo', '/changes/label Peer Transfer/undo'])
+  })
+
+  it('leaves a guess opened by a link with its one press answer', async () => {
+    rows[0].guess = true
+    renderPage(['/transactions?txn=t1'])
+    expect(await screen.findByRole('button', { name: "Yes, that's right" })).toBeInTheDocument()
   })
 })
