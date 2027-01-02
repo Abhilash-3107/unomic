@@ -19,8 +19,8 @@ from finance_copilot.actions.filters import TransactionFilter
 from finance_copilot.actions.registry import ActionInput, action, in_summary
 from finance_copilot.actions.write_common import bulk_guard, count, later
 from finance_copilot.db.queries.annotations import (
+    confirmable_condition,
     get_annotation_by_transaction,
-    guess_condition,
     insert_annotation,
     snooze_transaction,
     unsnooze_all,
@@ -394,7 +394,7 @@ class SetCategory:
 
         # What Check asks of the person about these: a label of the same words is theirs after
         # an answer, and leaves it.
-        condition, params = guess_condition(get_confidence_threshold(conn))
+        condition, params = confirmable_condition(get_confidence_threshold(conn))
         guesses = {r[0] for r in conn.execute(
             "SELECT t.id FROM transactions t LEFT JOIN annotations a ON a.transaction_id = t.id "
             f"WHERE t.id IN (SELECT value FROM json_each(?)) AND {condition}", (dump_string_list(ids), *params))}
@@ -508,7 +508,7 @@ class Seen(BaseModel):
 
 def _changed_guesses(conn: sqlite3.Connection, items: list[Seen]) -> list[str]:
     """The ids that are no longer a best guess carrying the label that was seen."""
-    condition, params = guess_condition(get_confidence_threshold(conn))
+    condition, params = confirmable_condition(get_confidence_threshold(conn))
     ids = [i.transaction_id for i in items]
     current = {
         row["id"]: (row["category"], row["subcategory"])

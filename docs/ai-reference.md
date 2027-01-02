@@ -17,7 +17,7 @@ A name in braces, such as `{today}`, is filled in when the text is sent. The bra
 
 ### The chat
 
-The system message is, in this order: `chat_intro`; the months, accounts and categories of the ledger (put together in `chat/prompt.py`); one paragraph of `conduct` and `chat_rules`; `chat_hidden_amounts` when amounts are hidden; and, for a model held to a grammar, the instructions and tool list further down. It is written from what held when the conversation started, and stays as it was. What has changed since is said in front of the next question, under `chat_note`.
+The system message is, in this order: `chat_intro`; the person's name, when they have given one; the months, accounts and categories of the ledger (put together in `chat/prompt.py`); one paragraph of `conduct` and `chat_rules`; `chat_hidden_amounts` when amounts are hidden; and, for a model held to a grammar, the instructions and tool list further down. It is written from what held when the conversation started, and stays as it was. What has changed since is said in front of the next question, under `chat_note`.
 
 #### chat_intro
 
@@ -47,7 +47,7 @@ Ask for all the changes wanted in one reply. When asked to help get something do
 
 #### chat_greeting
 
-`prompts/chat_greeting.md`. The whole system message when a conversation opens with only a greeting; no tools go with it (`chat/turn.py`).
+`prompts/chat_greeting.md`. The system message when a conversation opens with only a greeting, with the person's name when they have given one; no tools go with it (`chat/turn.py`).
 
 ```text
 You are Solon, the assistant in Unomic, an app for a person's own bank transactions. They have only greeted you: greet them in one short sentence and ask what they would like to know.
@@ -1060,8 +1060,8 @@ Exactly [what every change answers](#what-every-change-answers).
 **Runs when asked and when made**
 
 - `db.connection.fold`
+- `db.queries.annotations.confirmable_condition`
 - `db.queries.annotations.get_annotation_by_transaction`
-- `db.queries.annotations.guess_condition`
 - `db.queries.annotations.insert_annotation`
 - `db.queries.annotations.update_annotation`
 - `db.queries.app_settings.get_confidence_threshold`
@@ -1103,8 +1103,8 @@ Exactly [what every change answers](#what-every-change-answers).
 
 **Runs when asked and when made**
 
+- `db.queries.annotations.confirmable_condition`
 - `db.queries.annotations.get_annotation_by_transaction`
-- `db.queries.annotations.guess_condition`
 - `db.queries.annotations.update_annotation`
 - `db.queries.annotations.waiting_ids`
 - `db.queries.app_settings.get_confidence_threshold`
@@ -1394,7 +1394,7 @@ A program connected over MCP is offered the chat's tools, except `ask_about_tran
 
 | Tool | Kind | Defined in | What it does |
 |---|---|---|---|
-| `add_person` | change, asks every time | `actions/write_people.py`, class `AddPerson` | Add a person |
+| `add_person` | change, asks every time | `actions/write_people.py`, class `AddPerson` | Add a person; guesses on their transactions follow |
 | `add_statement` | change, asks every time | `actions/write_outside.py`, class `AddStatement` | Add a bank statement from a file on this computer |
 | `apply_rule` | change, asks every time | `actions/write_rules.py`, class `ApplyRule` | Label the transactions a rule matches today |
 | `apply_to_similar` | change, asks every time | `actions/write_labels.py`, class `ApplyToSimilar` | Copy one label onto similar transactions |
@@ -1435,7 +1435,7 @@ A program connected over MCP is offered the chat's tools, except `ask_about_tran
 | `unsnooze` | change, asks every time | `actions/write_labels.py`, class `Unsnooze` | Bring every transaction set aside back into Check |
 | `update_group` | change, can be always allowed | `actions/write_groups.py`, class `UpdateGroup` | Rename a group or change its note or labels |
 | `update_group_member` | change, can be always allowed | `actions/write_groups.py`, class `UpdateGroupMember` | Change one transaction's part in a group |
-| `update_person` | change, can be always allowed | `actions/write_people.py`, class `UpdatePerson` | Change a person's name, match or relationship |
+| `update_person` | change, can be always allowed | `actions/write_people.py`, class `UpdatePerson` | Change a person; guesses on their transactions follow |
 | `update_policy` | change, asks every time | `actions/write_rules.py`, class `UpdatePolicy` | Change the rule for small payments to people |
 | `update_rule` | change, can be always allowed | `actions/write_rules.py`, class `UpdateRule` | Change a rule, or switch it on or off |
 | `update_settings` | change, asks every time | `actions/write_outside.py`, class `UpdateSettings` | Change when to ask about a guess, or developer mode |

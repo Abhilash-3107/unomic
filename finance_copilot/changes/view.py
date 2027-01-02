@@ -107,7 +107,10 @@ def _whole_request(conn: sqlite3.Connection, row: sqlite3.Row, entries: list[Ent
         old, new = was.get("name"), now.get("name")
         if old and new and old != new and in_summary(old) == in_summary(new) \
                 and request.startswith("Rename "):
-            return f"Rename {in_summary(old, None, mask=False)} to {in_summary(new, None, mask=False)}"
+            # What follows the names, such as how many transactions go with it, stays.
+            rest = request.removeprefix(f"Rename {in_summary(old)} to {in_summary(new)}")
+            return f"Rename {in_summary(old, None, mask=False)} to {in_summary(new, None, mask=False)}" \
+                   + (rest if rest != request else "")
     rule_id = json.loads(row["input_json"] or "{}").get("rule_id")
     if rule_id and row["action"] in _ONE_RULE:
         patterns.append((read_row(conn, "user_rules", {"id": rule_id}) or {}).get("pattern"))
