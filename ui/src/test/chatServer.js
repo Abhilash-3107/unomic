@@ -4,8 +4,14 @@ import { act } from '@testing-library/react'
 // A stand-in for /api/chat as R9-chat-contract.md describes it, in place of fetch. The test
 // sends each answer's events itself, in whatever pieces it likes.
 export const READY = {
-  state: 'ready', reason: null, model: 'gpt-6-luna', hosted: true, host: 'api.openai.com',
-  hide_amounts: true, save: true, consent_needed: false, progress: null, check: null, only_answers: false, outdated: false,
+  state: 'ready', can_answer: true, reason: null, warning: null, model: 'gpt-6-luna', hosted: true, host: 'api.openai.com',
+  hide_amounts: true, save: true, consent_needed: false, progress: null, check: null, only_answers: false,
+}
+
+export const NOT_CHECKED = "We haven't checked this model. Its answers may be wrong."
+export const DID_NOT_PASS = 'This model did not pass our check. Its answers may be wrong.'
+export const NO_MODEL = {
+  ...READY, state: 'no_model', can_answer: false, reason: "No AI model is connected, so Solon can't answer yet.", model: null, hosted: false, host: null, hide_amounts: false,
 }
 
 const enc = new TextEncoder()
@@ -76,16 +82,18 @@ export function chatServer({ status = READY, conversations = [], stored = {}, ch
       found.can_undo = body.approve
       return json({ id: found.id, status: found.status })
     }
-    if (path === '/chat/status') return json(server.status)
+    if (path.split('?')[0] === '/chat/status') return json(server.status)
     if (path === '/chat/settings') {
       const { agree, ...rest } = body
-      server.status = { ...server.status, ...rest, ...(agree ? { consent_needed: false } : {}) }
+      // Agreed to only while it is still the model that was on the screen.
+      const same = agree && agree.host === server.status.host && agree.model === server.status.model
+      server.status = { ...server.status, ...rest, ...(same ? { consent_needed: false } : {}) }
       return json(server.status)
     }
     if (path === '/chat/check') {
       server.status = method === 'POST'
-        ? { ...server.status, state: 'checking', reason: 'The model is being checked.', progress: { done: 0, total: 24 } }
-        : { ...server.status, state: 'not_checked', reason: 'This model has not been checked.', progress: null }
+        ? { ...server.status, state: 'checking', progress: { done: 0, total: 24 } }
+        : { ...server.status, state: 'not_checked', warning: NOT_CHECKED, progress: null }
       return new Response(null, { status: method === 'POST' ? 202 : 204 })
     }
     if (path === '/chat/conversations' && method === 'GET') return json(server.conversations)

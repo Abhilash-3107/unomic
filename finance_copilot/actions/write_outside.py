@@ -737,6 +737,9 @@ class SetModel:
 
     @staticmethod
     def perform(conn, inp, change) -> SetModel.Output:
+        from finance_copilot.chat import check
+
+        connected = check.connected()
         with replacing.one_replacement_at_a_time():
             _as_approved(conn, SetModel, inp, change)
             before = {key: getattr(settings, key) for key in KEY_FIRST}
@@ -755,6 +758,7 @@ class SetModel:
                 for key in reversed(KEY_FIRST):
                     setattr(settings, key, before[key])
                 raise
+        check.settings_changed(connected)
         new = {**cfg, **values}
         return SetModel.Output(
             provider=new["llm_provider"], matching_provider=new["embedding_provider"],

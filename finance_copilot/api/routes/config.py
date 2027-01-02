@@ -119,14 +119,17 @@ def update_llm(body: LlmConfigPatch, conn: sqlite3.Connection = Depends(get_db))
         raise HTTPException(status_code=422, detail=problem)
     # Surface whether this save moved the vector space, so the UI can offer the
     # re-embed job (provider switch = full re-embed; single vector space).
+    from finance_copilot.chat import check
     from finance_copilot.config import current_embedding_model
 
+    connected_before = check.connected()
     model_before = current_embedding_model()
     address = values.get("llm_base_url")
     if address is not None and origin(address) != origin(get_llm_config(conn)["llm_base_url"]):
         remove_llm_key(conn)  # a new key in `values` is stored below
     set_llm_config(conn, values)
     conn.commit()
+    check.settings_changed(connected_before)
     out = get_llm_config(conn)
     out["embedding_model_changed"] = current_embedding_model() != model_before
     return out

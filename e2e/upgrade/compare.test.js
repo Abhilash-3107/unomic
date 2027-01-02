@@ -964,7 +964,7 @@ for (const [name, damage, message] of [
   ['the upgrade writes a message', (a) => { a.facts.schema.tableRows.chat_messages = 2 }, /there are 2 messages after the upgrade/],
   ['the upgrade records a model check', (a) => { a.facts.schema.tableRows.chat_checks = 1 }, /there are 1 model checks after the upgrade/],
   ['a table of Solon is missing', (a) => { a.facts.schema.tableRows.chat_messages = null }, /the chat_messages table does not exist/],
-  ['the upgrade agrees to an online model', (a) => { a.facts.askAi.settings = ['chat_consent'] }, /Solon has settings after the upgrade: chat_consent/],
+  ['the upgrade agrees to a cloud hosted model', (a) => { a.facts.askAi.settings = ['chat_consent'] }, /Solon has settings after the upgrade: chat_consent/],
   ["the user's name is lost", (a) => { a.facts.you = {} }, /you\.your_name/],
   ["the user's name at the bank changes", (a) => { a.facts.you.your_bank_name = 'Sam' }, /you\.your_bank_name/],
   ['a message holds what was sent', (a) => { a.facts.askAi.traces = 1 }, /1 messages hold a record of what was sent/],

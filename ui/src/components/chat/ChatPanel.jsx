@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { X } from 'lucide-react'
-import { Button, IconButton, Skeleton } from '../ui'
+import { Button, IconButton, InlineError, Skeleton } from '../ui'
 import { isDraft, useChat } from '../../contexts/ChatContext.jsx'
 import PanelEdge, { usePanelWidth } from './PanelEdge.jsx'
 import { useSideMenu } from '../../lib/useSideMenu.js'
@@ -10,16 +10,17 @@ import { askPath } from '../../lib/useOpenAsk.js'
 // The conversation, and what draws an answer with it, is loaded with the chat and not with the
 // first page.
 const Conversation = lazy(() => import('./Conversation.jsx'))
+const LOADING = <div className="flex-1 px-4"><Skeleton lines={3} label="Loading Solon" /></div>
 
 // Ask Solon beside another screen, on a wide window. Below 1240px it lies over the page's right
 // edge (under the approval card), above that it takes its own column.
 export default function ChatPanel() {
-  const { offered, panelOpen, panelAsked, closePanel, currentKey, newChat } = useChat()
+  const { status, statusError, refreshStatus, panelOpen, panelAsked, closePanel, currentKey, newChat } = useChat()
   const wide = useSideMenu()
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const size = usePanelWidth()
-  if (!offered || !panelOpen || !wide || /^\/ask(\/|$)/.test(pathname)) return null
+  if (!panelOpen || !wide || /^\/ask(\/|$)/.test(pathname)) return null
 
   function onKeyDown(event) {
     if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
@@ -46,9 +47,11 @@ export default function ChatPanel() {
         </Button>
         <IconButton size="sm" icon={X} label="Close" onClick={() => closePanel()} />
       </div>
-      <Suspense fallback={<div className="flex-1 px-4"><Skeleton lines={3} label="Loading Solon" /></div>}>
-        <Conversation threadKey={currentKey} panel focusRequest={panelAsked} onNotNow={() => closePanel()} />
-      </Suspense>
+      {!status && statusError ? <InlineError what="Solon" error={statusError} onRetry={refreshStatus} className="mx-4" /> : (
+        <Suspense fallback={LOADING}>
+          {status ? <Conversation threadKey={currentKey} panel focusRequest={panelAsked} onNotNow={() => closePanel()} /> : LOADING}
+        </Suspense>
+      )}
     </aside>
   )
 }
