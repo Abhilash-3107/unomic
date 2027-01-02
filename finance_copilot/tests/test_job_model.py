@@ -40,6 +40,8 @@ class Models:
         self.broken = False  # every service and Ollama answer with an error that may pass
         self.picky = False  # every service refuses max_tokens, as some models do
         self.silent: set[str] = set()  # where nothing answers
+        self.mute: set[str] = set()  # where the question of who runs a model gets no answer
+        self.not_ollama: set[str] = set()  # where a server is that only speaks OpenAI's way
 
     def during(self, n, then):
         self.at, self.then = n, then
@@ -57,7 +59,9 @@ class Models:
         if where in self.silent:
             raise httpx.ConnectError("refused", request=request)
         if request.url.path == "/api/show":
-            if body["model"] == "not-there":
+            if where in self.mute:
+                raise httpx.ReadTimeout("slow", request=request)
+            if body["model"] == "not-there" or where in self.not_ollama:
                 return httpx.Response(404, json={"error": "not found"}, request=request)
             about = {"remote_host": "https://ollama.example"} if body["model"] in self.elsewhere else {}
             return httpx.Response(200, json=about, request=request)
@@ -320,6 +324,43 @@ def test_nor_through_ollamas_other_address(client, models, after):
     assert models.asked == [("127.0.0.1:9", "big-cloud")]
 
 
+@pytest.mark.parametrize("there, asked", [
+    ("elsewhere", 1), ("mute", 1), ("here", 4), ("not_ollama", 4)])
+def test_an_address_here_is_asked_whether_its_model_runs_elsewhere(client, models, there, asked):
+    choose(client, {"llm_provider": "openai", "llm_base_url": "http://127.0.0.1:9/v1", "llm_model": "plain-name"})
+    add()
+
+    def switch():
+        choose(client, NONE)
+        if there == "elsewhere":
+            models.elsewhere.add("plain-name")
+        elif there != "here":
+            getattr(models, there).add("127.0.0.1:9")
+
+    models.during(1, switch)
+    run_all()
+    assert models.asked == [("127.0.0.1:9", "plain-name")] * asked
+
+
+@pytest.mark.parametrize("address", ["https://One.example/v1", "https://one.example:443/v1/"])
+def test_the_same_address_typed_another_way_is_no_switch(client, models, address):
+    choose(client, CLOUD)
+    add()
+    models.during(1, lambda: choose(client, {"llm_base_url": address}))
+    run_all()
+    assert models.asked == [BIG] * 4
+
+
+@pytest.mark.parametrize("after", [NONE, HERE, OTHER_CLOUD], ids=["none", "this computer", "another service"])
+def test_a_run_for_a_script_stops_too(client, models, after):
+    choose(client, CLOUD)
+    add()
+    models.during(1, lambda: choose(client, after))
+    found = client.post("/api/annotations/auto-annotate", json={"statement_id": "s1"}).json()
+    assert models.asked == [BIG]
+    assert found["model_changed"] == ("none" if after is NONE else "other")
+
+
 def test_another_path_at_the_same_host_is_another_place(client, models):
     choose(client, CLOUD)
     add()
@@ -410,6 +451,12 @@ class TestDeletedAndPutBack:
         client.post("/api/annotations/auto-annotate/jobs", json={"statement_id": "s1"})
         run_all()
         assert models.asked == [BIG] * 4
+
+    def test_one_deleted_before_any_choice_is_not_sent_to_a_later_one(self, client, models):
+        add()
+        self.put_back(client, lambda: (choose(client, NONE), choose(client, CLOUD)))
+        run_all()
+        assert models.asked == []
 
     def test_one_deleted_before_any_choice_waits_for_it(self, client, models):
         add()
@@ -546,8 +593,11 @@ def test_no_key_is_kept_with_a_job(client, models):
 
 def test_where_it_was_asked_is_forgotten_once_it_ends(client, models):
     from finance_copilot.api.routes.annotations import reap_interrupted_jobs
+    from finance_copilot.db.queries.app_settings import set_llm_config
 
-    choose(client, {**CLOUD, "llm_base_url": "https://me:secret@one.example/v1"})
+    with get_connection() as conn:  # from a version that took such an address
+        set_llm_config(conn, {**CLOUD, "llm_base_url": "https://me:secret@one.example/v1"})
+        conn.commit()
     job = add("s1", 1)
     add("s2", 1)
     assert "secret" not in client.get(f"/api/annotations/jobs/{job}").text + client.get("/api/annotations/jobs").text

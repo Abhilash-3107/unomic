@@ -138,6 +138,10 @@ def choice_problem(values: dict) -> str | None:
     provider = values.get("llm_provider")
     if provider is not None and provider not in PROVIDERS:
         return f"Pick one of: {', '.join(sorted(PROVIDERS))}."
+    # An address already stored by an older version keeps working: the form sends it back.
+    for name in _ADDRESS.values():
+        if (address := values.get(name)) and address != getattr(settings, name) and parse_address(address) is None:
+            return NOT_AN_ADDRESS
     embed_provider = values.get("embedding_provider")
     if embed_provider is not None and embed_provider not in EMBEDDING_PROVIDERS:
         return f"Pick one of: {', '.join(sorted(EMBEDDING_PROVIDERS))}."
@@ -193,8 +197,15 @@ def service_key() -> str:
 
 
 def _still_at(name: str) -> bool:
-    """Whether the address a job was given is the one chosen now, its path included."""
-    return live(name).rstrip("/") == getattr(settings, name).rstrip("/")
+    """Whether the address a job was given is the one chosen now, its path included, however
+    it is written."""
+    def place(text: str) -> tuple:
+        try:
+            return *origin(text), httpx.URL(text).raw_path.rstrip(b"/")
+        except (httpx.InvalidURL, ValueError):
+            return origin(text)
+
+    return place(live(name)) == place(getattr(settings, name))
 
 
 def job_model_gone() -> str | None:
@@ -221,8 +232,20 @@ def _leaves(provider: str, address: str, model: str) -> bool:
 
     if not is_this_computer(address) or common.is_cloud(model):
         return True
-    # It can run a model elsewhere under any name, so it is asked.
-    return provider == "ollama" and ollama.OllamaProvider(model).hosted
+    # Ollama can run a model elsewhere under any name, so it is asked.
+    if provider == "ollama":
+        return ollama.OllamaProvider(model).hosted
+    # Ollama may be what answers at a service's address here, too.
+    try:
+        answer = httpx.post(httpx.URL(address).join("/api/show"), json={"model": model}, timeout=5.0)
+        if answer.status_code != 200:
+            return answer.status_code >= 500  # else it is no Ollama, or has no such model
+        about = answer.json()
+    except httpx.HTTPError:
+        return True  # it cannot be told
+    except ValueError:
+        return False  # no Ollama: it answers with a page
+    return isinstance(about, dict) and bool(about.get("remote_host") or about.get("remote_model"))
 
 
 def choice_since(stopped_by: str | None) -> str | None:

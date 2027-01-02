@@ -85,7 +85,8 @@ def auto_annotate_endpoint(
     the job flow (POST /auto-annotate/jobs), which adds the single-job guard,
     progress, and the stale-job reaper; this path has none of them."""
     _refuse_before_choice(conn)
-    return auto_annotate(conn, body.statement_id, body.transaction_ids)
+    with trying(for_job(model_now(conn))):  # as a job: a switch in the middle stops it
+        return auto_annotate(conn, body.statement_id, body.transaction_ids)
 
 
 # Background work has no user waiting on each write, so it waits longer for
