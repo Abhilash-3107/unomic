@@ -475,6 +475,7 @@ describe('What This month says after an action', () => {
 
   it('offers to remove the file just added, after asking', async () => {
     mockApi.delete.mockResolvedValue(null)
+    jobCtx.watchJobs = vi.fn()
     after({ added: { batch: 'b', transactions: 3, transfers: 0, account: null, months: ['2026-10'], statements: [{ id: 's1', name: 'a.pdf' }], pending: 0, failed: [] } })
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
     const dialog = await screen.findByRole('dialog')
@@ -484,6 +485,9 @@ describe('What This month says after an action', () => {
     expect(mockApi.delete).not.toHaveBeenCalled()
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(mockApi.delete).toHaveBeenCalledWith('/statements/s1'))
+    // It may have been waiting to be categorised.
+    await waitFor(() => expect(jobCtx.watchJobs).toHaveBeenCalledTimes(1))
+    delete jobCtx.watchJobs
   })
 
   it('names every month added and every file left out', async () => {

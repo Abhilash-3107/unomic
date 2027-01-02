@@ -9,7 +9,8 @@ import { useCategorising } from '../lib/useCategorising.js'
 import { count } from '../lib/plural.js'
 
 // What is said about categorising wherever the person is: once when it is done, until it is
-// closed (the person may be away from the screen), with what to do next, and to a screen reader how far it is, a few times on the way.
+// closed or overtaken (the person may be away from the screen), with what to do next, and to a
+// screen reader how far it is, a few times on the way.
 export default function CategorisingNews() {
   const run = useCategorising()
   const ended = useAnnotationJob()?.ended
@@ -19,6 +20,16 @@ export default function CategorisingNews() {
   const { pathname, state } = useLocation()
   const said = useRef(0)
   const toCome = entries.some(e => e.status === 'ready' || e.status === 'uploading')
+
+  // The message about the last run makes way for the next one, and "done" for Check itself.
+  // What went wrong has a key of its own, as opening Check does not answer it.
+  const running = run !== null
+  useEffect(() => {
+    if (!running) return
+    toast.clear('categorising')
+    toast.clear('categorising-stopped')
+  }, [running, toast])
+  useEffect(() => { if (pathname === '/check') toast.clear('categorising') }, [pathname, toast])
 
   useEffect(() => {
     if (!ended?.shown || ended.id === said.current) return
@@ -30,12 +41,12 @@ export default function CategorisingNews() {
     const open = (label, to) => ({ label, onClick: () => navigate(to) })
     if (ended.failed) {
       toast('Categorising stopped before it was done. Use Categorise again on Statements.', 'error',
-        { duration: 0, key: 'categorising', action: pathname === '/statements' ? undefined : open('Open Statements', '/statements') })
+        { duration: 0, key: 'categorising-stopped', action: pathname === '/statements' ? undefined : open('Open Statements', '/statements') })
       return
     }
     if (ended.stopped) {
       toast('Your AI model stopped answering, so what it had not reached was left for you.', 'info',
-        { duration: 0, key: 'categorising', action: open('Check the model', '/settings/categorising') })
+        { duration: 0, key: 'categorising-stopped', action: open('Check the model', '/settings/categorising') })
       return
     }
     api.get('/annotations/review-queue/counts').catch(() => null).then(counts => {

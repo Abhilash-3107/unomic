@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
+import { useNavigate } from 'react-router-dom'
 import { MemoryRouter } from '../test/router.jsx'
 
 const { jobCtx, queue, toast, api } = vi.hoisted(() => ({
-  jobCtx: { run: null, ended: null }, queue: { entries: [] }, toast: vi.fn(), api: { get: vi.fn() },
+  jobCtx: { run: null, ended: null }, queue: { entries: [] }, toast: Object.assign(vi.fn(), { clear: vi.fn() }), api: { get: vi.fn() },
 }))
 vi.mock('../contexts/AnnotationJobContext.jsx', () => ({ useAnnotationJob: () => jobCtx }))
 vi.mock('../contexts/AddQueueContext.jsx', () => ({ useAddQueue: () => queue }))
@@ -68,6 +69,26 @@ describe('CategorisingNews', () => {
     queue.entries = entries
     await endedOn(path, ended, state)
     expect(toast).not.toHaveBeenCalled()
+  })
+
+  it('takes the last message away once the next run is at work', async () => {
+    const { rerender } = await endedOn('/transactions')
+    toast.clear.mockClear()
+    jobCtx.run = { done: 1, total: 30, left: null, slow: false, behind: null, shown: false }
+    rerender(at('/transactions'))
+    expect(toast.clear).not.toHaveBeenCalled()
+    jobCtx.run = { ...jobCtx.run, shown: true }
+    rerender(at('/transactions'))
+    expect(toast.clear.mock.calls).toEqual([['categorising'], ['categorising-stopped']])
+  })
+
+  it('takes "done" away when Check is opened, and keeps what went wrong', async () => {
+    let go
+    const Go = () => { go = useNavigate(); return null }
+    render(<MemoryRouter initialEntries={['/people']}><Go /><CategorisingNews /></MemoryRouter>)
+    toast.clear.mockClear()
+    act(() => go('/check'))
+    expect(toast.clear.mock.calls).toEqual([['categorising']])
   })
 
   it('tells a screen reader a few times how far it is', async () => {

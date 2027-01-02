@@ -3,16 +3,19 @@ import { renderHook, act } from '@testing-library/react'
 
 // The server as this tab sees it: the jobs at work or in line, the one at work first.
 // A test moves it on between polls. `gone` is a server that does not answer.
-const { server, api } = vi.hoisted(() => {
+const { server, real: errors, api } = vi.hoisted(() => {
   const server = { jobs: [], ended: {}, gone: false, calls: 0 }
   const answer = value => (server.gone ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve(value()))
+  const real = {}
   return {
-    server,
+    server, real,
     api: {
       get: vi.fn(path => {
         if (path === '/annotations/jobs?active=1') { server.calls++; return answer(() => server.jobs.map(j => ({ ...j }))) }
         const id = path.split('/').at(-1)
-        return answer(() => ({ ...(server.jobs.find(j => j.id === id) ?? server.ended[id]) }))
+        const found = server.jobs.find(j => j.id === id) ?? server.ended[id]
+        if (!found && !server.gone) return Promise.reject(Object.assign(new real.ApiError(404, 'This run is no longer there.')))
+        return answer(() => ({ ...found }))
       }),
       post: vi.fn(),
     },
@@ -21,11 +24,13 @@ const { server, api } = vi.hoisted(() => {
 vi.mock('../lib/api.js', async importOriginal => {
   const real = await importOriginal()
   Object.assign(real.api, api)
+  errors.ApiError = real.ApiError
   return real
 })
 
 import { AnnotationJobProvider, useAnnotationJob } from './AnnotationJobContext.jsx'
 import { JobBusyError } from '../lib/api.js'
+import { announceUndone } from '../lib/undone.js'
 
 const wrapper = ({ children }) => <AnnotationJobProvider>{children}</AnnotationJobProvider>
 const job = (id, extra = {}) => ({ id, kind: 'annotate', status: 'running', processed: 0, total: 0, statement_id: `s-${id}`, ...extra })
@@ -186,6 +191,58 @@ describe('AnnotationJobProvider', () => {
     end('a', { result: { total_processed: 17 } })
     await second()
     await expect(run).resolves.toEqual({ total_processed: 17 })
+  })
+
+  it('no longer counts a statement deleted while it waits', async () => {
+    server.jobs = [job('a', { processed: 5, total: 20 }), job('b', { status: 'queued', total: 30 })]
+    const { now } = await watching()
+    await second(3)
+    expect(now().run).toMatchObject({ done: 5, total: 50 })
+    server.jobs.pop()
+    act(() => { now().watchJobs() })
+    await second()
+    expect(now().run).toMatchObject({ done: 5, total: 20 })
+    end('a')
+    await second(2)
+    expect(now().ended).toMatchObject({ shown: true, failed: false })
+  })
+
+  it('ends without a word when every statement that waited behind a download is deleted', async () => {
+    server.jobs = [job('dl', { kind: 'model_download', processed: 1, total: 9 }), job('a', { status: 'queued', total: 31 })]
+    const { now } = await watching()
+    await second(4)
+    expect(now().run).toMatchObject({ behind: 'model_download', total: 31, shown: true })
+    server.jobs.pop()
+    act(() => announceUndone({ ids: ['c'], transactions: [] }))
+    await second(0)
+    expect(now().run).toBeNull()
+    await second(3)
+    expect(now().run).toBeNull()
+    end('dl')
+    await second(2)
+    expect(now()).toMatchObject({ job: null, run: null, ended: null })
+  })
+
+  it('ends without a word when the statement it follows is deleted before its turn', async () => {
+    server.jobs = [job('a', { status: 'queued', total: 31 })]
+    const { now } = await watching()
+    await second(4)
+    server.jobs = []
+    await second(2)
+    expect(now()).toMatchObject({ job: null, run: null, ended: null })
+  })
+
+  it('says while the app does not answer', async () => {
+    server.jobs = [job('a', { processed: 11, total: 31 })]
+    const { now } = await watching()
+    await second(3)
+    expect(now().away).toBe(false)
+    server.gone = true
+    await second(8)
+    expect(now().away).toBe(true)
+    server.gone = false
+    await second(5)
+    expect(now().away).toBe(false)
   })
 
   it('still says when a run could not be started at all', async () => {

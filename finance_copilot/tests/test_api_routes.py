@@ -1037,7 +1037,9 @@ class TestAnnotationJobs:
 
     def test_unknown_job_404(self, file_db_client):
         client, _ = file_db_client
-        assert client.get("/api/annotations/jobs/missing").status_code == 404
+        gone = client.get("/api/annotations/jobs/missing")
+        assert gone.status_code == 404
+        assert gone.json()["detail"] == "This run is no longer there."
 
     def test_get_job_reaps_orphan(self, file_db_client):
         """Polling a zombie 'running' job (worker died, server up) resolves it to

@@ -399,7 +399,7 @@ def get_annotation_job(job_id: str, conn: sqlite3.Connection = Depends(get_db)):
         conn.commit()
     row = conn.execute("SELECT * FROM annotation_jobs WHERE id = ?", (job_id,)).fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail="Job not found")
+        raise HTTPException(status_code=404, detail="This run is no longer there.")
     job = dict(row)
     if job.get("result"):
         job["result"] = json.loads(job["result"])

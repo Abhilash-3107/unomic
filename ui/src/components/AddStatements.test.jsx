@@ -422,6 +422,21 @@ describe('AddStatements', () => {
       jobCtx.run = null
       rerender(<AddQueueProvider><HashRouter><AddStatements /></HashRouter></AddQueueProvider>)
       expect(screen.getByText('Categorising 7 of 8')).toBeInTheDocument()
+      expect(screen.getByText('You can look around while this runs.')).toBeInTheDocument()
+    })
+
+    it('says that the app does not answer, with the last count and no time left', async () => {
+      jobCtx.run = running(14, 25, { left: 6 })
+      pollJob.mockReturnValue(new Promise(() => {}))
+      const { container, rerender } = renderUpload()
+      fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf()] } })
+      await screen.findByText(/^Categorising 14 of 25, /)
+      Object.assign(jobCtx, { run: null, away: true })
+      rerender(<AddQueueProvider><HashRouter><AddStatements /></HashRouter></AddQueueProvider>)
+      expect(screen.getByText('Categorising 14 of 25')).toBeInTheDocument()
+      expect(screen.getByText("Unomic isn't answering. This goes on when it is back.")).toBeInTheDocument()
+      expect(screen.queryByText(/look around/)).toBeNull()
+      jobCtx.away = false
     })
 
     it('lands on the month that holds most of the statement, saying what was added', async () => {
