@@ -524,6 +524,7 @@ Read. Defined in `actions/read_payments.py`, class `GetOverview`.
 - `db.queries.insights.summarize_insights`
 - `db.queries.insights.summarize_months`
 - `db.queries.people.get_person`
+- `db.queries.people.match_tokens`
 - `db.queries.transactions.payment_months`
 - `db.queries.transactions.summarize_transactions`
 
@@ -567,6 +568,7 @@ Read. Defined in `actions/read_payments.py`, class `SearchPayments`.
 - `db.queries.accounts.with_account`
 - `db.queries.payee.with_payee`
 - `db.queries.people.get_person`
+- `db.queries.people.match_tokens`
 - `db.queries.transactions.list_transactions`
 - `db.queries.transactions.payee_keys_matching`
 - `db.queries.transactions.summarize_transactions`
@@ -608,6 +610,7 @@ Read. Defined in `actions/read_payments.py`, class `SummarisePayments`.
 - `db.connection.fold`
 - `db.queries.payment_groups.group_payments`
 - `db.queries.people.get_person`
+- `db.queries.people.match_tokens`
 - `db.queries.transactions.payee_keys_matching`
 - `db.queries.transactions.summarize_transactions`
 
@@ -698,6 +701,7 @@ Read. Defined in `actions/read_payments.py`, class `ListRecurring`.
 - `db.connection.fold`
 - `db.queries.insights.summarize_insights`
 - `db.queries.people.get_person`
+- `db.queries.people.match_tokens`
 - `db.queries.transactions.payment_months`
 
 ### list_categories
@@ -922,6 +926,7 @@ Nothing.
 **Runs**
 
 - `db.queries.groups.people_with_standing`
+- `db.queries.people.payees_shown`
 
 ### get_person
 
@@ -956,6 +961,8 @@ Read. Defined in `actions/read_people.py`, class `GetPerson`.
 - `db.connection.fold`
 - `db.queries.groups.people_with_standing`
 - `db.queries.people.get_person`
+- `db.queries.people.match_tokens`
+- `db.queries.people.payees_shown`
 - `db.queries.transactions.payee_keys_matching`
 
 ### list_groups
@@ -1075,6 +1082,7 @@ Exactly [what every change answers](#what-every-change-answers).
 - `db.queries.months.refuse_closed_payments`
 - `db.queries.payee.with_payee`
 - `db.queries.people.get_person`
+- `db.queries.people.match_tokens`
 - `db.queries.transactions.list_transactions`
 
 **Runs after the change is made**
