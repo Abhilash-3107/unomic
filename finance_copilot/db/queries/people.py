@@ -4,8 +4,13 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
+from collections.abc import Callable, Iterator
+from functools import lru_cache
 
 import ulid
+
+from finance_copilot.parsers.description import parse_description
 
 # Relationships that mean "family" - payments to these people are labelled
 # Transfers › Family rather than the generic Transfers › Peer Transfer. Kept as a
@@ -23,6 +28,9 @@ _FAMILY_RELATIONSHIPS = frozenset(
 # insights exclude from spending. Only a fact the user states can make a payee
 # "self"; see annotate._gate_fact_categories.
 SELF_RELATIONSHIP = "self"
+
+# The shortest match that is not an address: 'ma' would find MAHESH, MANOJ and MAX Fashion.
+MIN_MATCH_LENGTH = 3
 
 
 def is_self_relationship(relationship: str | None) -> bool:
@@ -87,6 +95,17 @@ def list_people(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def matching_people(conn: sqlite3.Connection) -> list[dict]:
+    """The people with a match, in the order they are asked about a transaction: an
+    address, then the match with the most words, then the longest. The first that fits
+    decides, so "asha rao" is heard before "asha"."""
+    def says_least(person: dict) -> tuple:
+        match = person["upi"].strip()
+        return "@" not in match, -len(match.split()), -len(match)
+
+    return sorted((p for p in list_people(conn) if (p["upi"] or "").strip()), key=says_least)
+
+
 def search_people(conn: sqlite3.Connection, query: str) -> list[dict]:
     rows = conn.execute(
         "SELECT * FROM people WHERE name LIKE ? OR upi LIKE ? ORDER BY name LIMIT 20",
@@ -149,17 +168,50 @@ def person_token_matches(
 
     - VPA tokens (contain '@'): exact VPA equality when the txn has a VPA, else
       substring in the description (legacy rows ingested before VPA extraction).
-    - Name tokens: word-prefix match against the counterparty name segment
-      ('meena' matches 'MEENA VERMA'); word-boundary in the description for
-      non-UPI rows that have no counterparty_key.
+    - Name tokens: each word starts the next word of the counterparty name, in
+      order and from any word of it ('meena' and 'meena ver' match 'MEENA VERMA',
+      'verma meena' does not); the same in the description for non-UPI rows that
+      have no counterparty_key.
     """
     if "@" in token:
         if vpa:
             return vpa == token
         return token in desc
+    words, in_line = _of_token(token)
+    if not words:
+        return False
     if counterparty_key:
-        return any(word.startswith(token) for word in counterparty_key.lower().split())
-    return re.search(rf"\b{re.escape(token)}", desc) is not None
+        name = counterparty_key.lower().split()
+        return any(
+            all(printed.startswith(word) for printed, word in zip(name[i:], words, strict=False))
+            for i in range(len(name) - len(words) + 1)
+        )
+    return in_line(desc) is not None
+
+
+@lru_cache(maxsize=1000)
+def _of_token(token: str) -> tuple[list[str], Callable]:
+    """A name token's words, and the search for them in a line."""
+    words = token.split()
+    return words, re.compile(r"\b" + r"\w*[\W_]+".join(map(re.escape, words))).search
+
+
+def _matched(token: str, prepared: list[tuple]) -> Iterator[sqlite3.Row]:
+    """The rows one match finds, of (row, its line in small letters, its VPA). A name is
+    asked about once for each payee, however many transactions the payee has."""
+    by_payee: dict[str, bool] = {}
+    for row, desc, vpa in prepared:
+        key = row["counterparty_key"]
+        if not key or "@" in token:
+            found = person_token_matches(token, vpa, key, desc)
+        elif (found := by_payee.get(key)) is None:
+            found = by_payee[key] = person_token_matches(token, vpa, key, desc)
+        if found:
+            yield row
+
+
+def _prepared(rows: list[sqlite3.Row]) -> list[tuple]:
+    return [(r, (r["raw_description"] or "").lower(), _txn_vpa(r["upi_meta"])) for r in rows]
 
 
 def _txn_vpa(upi_meta) -> str | None:
@@ -170,6 +222,156 @@ def _txn_vpa(upi_meta) -> str | None:
         return (meta.get("vpa") or "").lower() or None
     except (json.JSONDecodeError, AttributeError):
         return None
+
+
+# Printed before a name, and no part of it. "Sri" is a first name too, so it is one only
+# when a whole name follows.
+_TITLES = frozenset({"mr", "mrs", "ms", "miss", "dr", "shri", "smt"})
+_TITLE_OR_NAME = "sri"
+# How much of a word the bank cut short has to be left for the name to be recognised.
+_CUT_LETTERS = 3
+
+
+def _without_title(words: list[str]) -> list[str]:
+    while words:
+        first = words[0].strip(".").casefold()
+        if first not in _TITLES and not (first == _TITLE_OR_NAME and len(words) > 2):
+            break
+        words = words[1:]
+    return words
+
+
+def _name_words(name: str | None) -> list[str]:
+    """The words of a name in small letters, without accents, dots, hyphens and a title
+    in front."""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", name or "") if not unicodedata.combining(c))
+    return _without_title(re.sub("[.-]", " ", plain.casefold()).split())
+
+
+def is_own_name(bank_name: str | None, payee: str | None) -> bool:
+    """Whether a payee is the user's own full name as the bank prints it, or that name cut
+    short at the end: then at least one whole word (an initial is none) and three letters
+    of a later one are left. Never one word, so never a first name or a surname alone, and
+    never a longer name. The caller only guesses from it: a namesake is possible."""
+    own, printed = _name_words(bank_name), _name_words(payee)
+    if len(own) < 2 or len(printed) < 2:
+        return False
+    if printed == own:
+        return True
+    if not " ".join(own).startswith(" ".join(printed)):
+        return False
+    told = [len(word) for word in printed if len(word) > 1]  # initials tell nobody apart
+    return len(told) >= 2 and told[-1] >= _CUT_LETTERS and len(printed[-1]) > 1
+
+
+def own_name_in_line(bank_name: str | None, raw_description: str | None) -> bool:
+    """is_own_name for a line with no payee key, which may name more than one party."""
+    from finance_copilot.db.queries.payee import is_way_of_paying
+
+    def is_user(words: list[str]) -> bool:
+        # "TO", "TRANSFER" and the like in front are no part of it, unless it begins so.
+        while words:
+            if is_own_name(bank_name, " ".join(words)):
+                return True
+            words = words[1:] if is_way_of_paying(words[0]) else []
+        return False
+
+    return bool(bank_name) and _with_the_user(raw_description, is_user) is not None
+
+
+def self_person_matches(
+    token: str, vpa: str | None, counterparty_key: str | None, desc: str, bank_name: str | None,
+) -> str | None:
+    """person_token_matches for a person who is the user: "sure", or why it is only a guess,
+    "name" or "number", or None. Self Transfers are left out of spending and income, so in a
+    line with no payee key a name has to be who the money is with: the account holder is
+    printed beside the other party on many a line. A match with a number in it, such as an
+    account's, is looked for in the whole line, and is sure when the line names nobody but
+    the user, by `bank_name`."""
+    from finance_copilot.db.queries.payee import line_parts
+
+    if not person_token_matches(token, vpa, counterparty_key, desc):
+        return None
+    if counterparty_key or "@" in token:
+        return "sure"
+    if re.search(r"\d{3}", token):
+        others = [words for words in line_parts(desc) if not is_own_name(bank_name, " ".join(words))]
+        return "number" if others else "sure"
+    return _with_the_user(desc, lambda words: person_token_matches(token, None, None, " ".join(words)))
+
+
+def _with_the_user(line: str | None, is_user: Callable[[list[str]], bool]) -> str | None:
+    """Whether the user is the first party a line names, and no one else is named after: a
+    name that follows another is only who received the money, and one that another follows
+    is only who sent it. "sure" when the line says nothing else; "name" when a bank's
+    written name or a single other word is there too, which may be the other party."""
+    from finance_copilot.db.queries.payee import (
+        is_way_of_paying,
+        may_be_someone,
+        printed_parts,
+        says_something,
+    )
+
+    parts = printed_parts(line)
+    parties = [words for words in parts if may_be_someone(words)]
+    if not parties or not is_user(parties[0]):
+        return None
+    others = [words for words in parts if words not in parties or not is_user(words)]
+    if any(words in parties and sum(not is_way_of_paying(word) for word in words) > 1 for words in others):
+        return None
+    return "name" if any(map(says_something, others)) else "sure"
+
+
+def _tidy(words: list[str]) -> str:
+    """Words as a name is written. One the bank printed in mixed letters stays as it is."""
+    return " ".join(w.capitalize() if w.isupper() or w.islower() else w for w in words)
+
+
+def _named_in(row: dict) -> tuple[str, str]:
+    """(name, match) of whoever a transaction is with, each empty when it names nobody."""
+    from finance_copilot.db.queries.payee import name_in_line
+
+    printed = parse_description(row["raw_description"]).counterparty if row["counterparty_key"] else None
+    printed = printed or row["counterparty_key"] or name_in_line(row["raw_description"]) or ""
+    vpa = _txn_vpa(row["upi_meta"])
+    if "@" in printed:
+        # Only the letters of an address can be a name.
+        words = re.findall(r"[^\W\d_]{2,}", printed.split("@")[0])
+        return _tidy(words), vpa or printed.lower()
+    words = _without_title(printed.split())
+    match = " ".join(words).lower()
+    # One word is many people's name, so their address says it better.
+    if vpa and len(words) < 2:
+        match = vpa
+    return _tidy(words), match
+
+
+def suggest_person(conn: sqlite3.Connection, transaction_id: str) -> dict | None:
+    """What to fill in when the user says who a transaction is with: {name, match,
+    existing, matches}. `existing` is the person who matches it already, or None, and
+    `matches` is how many transactions the match finds. None when there is no such
+    transaction; empty texts when its line names nobody."""
+    from finance_copilot.db.queries.payee import with_payee
+
+    found = conn.execute("SELECT * FROM transactions WHERE id = ?", (transaction_id,)).fetchone()
+    if found is None:
+        return None
+    [row] = with_payee(conn, [dict(found)])
+    desc, vpa = (row["raw_description"] or "").lower(), _txn_vpa(row["upi_meta"])
+
+    def fits(match: str) -> bool:
+        return person_token_matches(match.strip().lower(), vpa, row["counterparty_key"], desc)
+
+    name, match = _named_in(row)
+    if len(match) < MIN_MATCH_LENGTH or not fits(match):
+        match = ""
+    existing = next((p for p in matching_people(conn) if fits(p["upi"])), None)
+    return {
+        "name": (row["display_name"] or "").strip() or row["payee_name"] or name,
+        "match": match,
+        "existing": existing and {key: existing[key] for key in ("id", "name", "upi", "relationship")},
+        "matches": len(matched_transaction_ids(conn, match)),
+    }
 
 
 def matched_transaction_ids(conn: sqlite3.Connection, token: str) -> list[str]:
@@ -184,12 +386,7 @@ def matched_transaction_ids(conn: sqlite3.Connection, token: str) -> list[str]:
     rows = conn.execute(
         "SELECT id, raw_description, counterparty_key, upi_meta FROM transactions"
     ).fetchall()
-    matched = []
-    for r in rows:
-        desc = (r["raw_description"] or "").lower()
-        if person_token_matches(token, _txn_vpa(r["upi_meta"]), r["counterparty_key"], desc):
-            matched.append(r["id"])
-    return matched
+    return [r["id"] for r in _matched(token, _prepared(rows))]
 
 
 def people_transaction_stats(conn: sqlite3.Connection) -> dict[str, dict]:
@@ -201,8 +398,7 @@ def people_transaction_stats(conn: sqlite3.Connection) -> dict[str, dict]:
     token matches nothing, get zeroes.
     """
     people = list_people(conn)
-    # One scan of transactions, matched against every token, so the whole page is
-    # O(people x txns) in Python but a single DB round-trip.
+    # One scan of transactions, matched against every token: a single DB round-trip.
     rows = conn.execute(
         """
         SELECT t.id, t.raw_description, t.counterparty_key, t.upi_meta,
@@ -210,22 +406,15 @@ def people_transaction_stats(conn: sqlite3.Connection) -> dict[str, dict]:
         FROM transactions t
         """
     ).fetchall()
-    prepared = [
-        (r, (r["raw_description"] or "").lower(), _txn_vpa(r["upi_meta"]))
-        for r in rows
-    ]
+    prepared = _prepared(rows)
     stats: dict[str, dict] = {}
     for p in people:
         token = (p.get("upi") or "").strip().lower()
         acc = {"matched": 0, "sent": 0.0, "received": 0.0}
         if token:
-            for r, desc, vpa in prepared:
-                if person_token_matches(token, vpa, r["counterparty_key"], desc):
-                    acc["matched"] += 1
-                    if r["debit_credit"] == "debit":
-                        acc["sent"] += r["amount"]
-                    else:
-                        acc["received"] += r["amount"]
+            for r in _matched(token, prepared):
+                acc["matched"] += 1
+                acc["sent" if r["debit_credit"] == "debit" else "received"] += r["amount"]
         acc["sent"] = round(acc["sent"], 2)
         acc["received"] = round(acc["received"], 2)
         stats[p["id"]] = acc

@@ -8,11 +8,9 @@ import { milestone } from '../lib/categorising.js'
 import { useCategorising } from '../lib/useCategorising.js'
 import { count } from '../lib/plural.js'
 
-// Long enough to read and act on: it comes while the person is doing something else.
-const DONE_MS = 10_000
-
-// What is said about categorising wherever the person is: once when it is done, with what to do
-// next, and to a screen reader how far it is, a few times on the way.
+// What is said about categorising wherever the person is: once when it is done, until it is
+// closed or overtaken (the person may be away from the screen), with what to do next, and to a
+// screen reader how far it is, a few times on the way.
 export default function CategorisingNews() {
   const run = useCategorising()
   const ended = useAnnotationJob()?.ended
@@ -22,6 +20,16 @@ export default function CategorisingNews() {
   const { pathname, state } = useLocation()
   const said = useRef(0)
   const toCome = entries.some(e => e.status === 'ready' || e.status === 'uploading')
+
+  // The message about the last run makes way for the next one, and "done" for Check itself.
+  // What went wrong has a key of its own, as opening Check does not answer it.
+  const running = run !== null
+  useEffect(() => {
+    if (!running) return
+    toast.clear('categorising')
+    toast.clear('categorising-stopped')
+  }, [running, toast])
+  useEffect(() => { if (pathname === '/check') toast.clear('categorising') }, [pathname, toast])
 
   useEffect(() => {
     if (!ended?.shown || ended.id === said.current) return
@@ -33,12 +41,12 @@ export default function CategorisingNews() {
     const open = (label, to) => ({ label, onClick: () => navigate(to) })
     if (ended.failed) {
       toast('Categorising stopped before it was done. Use Categorise again on Statements.', 'error',
-        { duration: 0, key: 'categorising', action: pathname === '/statements' ? undefined : open('Open Statements', '/statements') })
+        { duration: 0, key: 'categorising-stopped', action: pathname === '/statements' ? undefined : open('Open Statements', '/statements') })
       return
     }
     if (ended.stopped) {
       toast('Your AI model stopped answering, so what it had not reached was left for you.', 'info',
-        { duration: 0, key: 'categorising', action: open('Check the model', '/settings/categorising') })
+        { duration: 0, key: 'categorising-stopped', action: open('Check the model', '/settings/categorising') })
       return
     }
     api.get('/annotations/review-queue/counts').catch(() => null).then(counts => {
@@ -47,7 +55,7 @@ export default function CategorisingNews() {
       // Check shows them, and the month has its own way there.
       const there = pathname === '/check' || pathname.startsWith('/month')
       toast(`Categorising is done.${next}`, 'success', {
-        duration: DONE_MS, key: 'categorising', action: left && !there ? open(left === 1 ? 'Check it' : 'Check them', '/check') : undefined,
+        duration: 0, key: 'categorising', action: left && !there ? open(left === 1 ? 'Check it' : 'Check them', '/check') : undefined,
       })
     })
   }, [ended, pathname, state, entries.length, toCome, toast, navigate])

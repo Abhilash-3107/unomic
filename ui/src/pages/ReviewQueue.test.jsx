@@ -317,6 +317,7 @@ describe('ReviewQueue keyboard shortcuts', () => {
     key('Enter')
     await backOnTheMonth()
     expect(mockApi.post).toHaveBeenCalledWith('/annotations/bulk-label', {
+      seen: expect.any(Array),
       transaction_ids: [100],
       label: { category: 'Transport', subcategory: null, tags: [] },
     })
@@ -407,6 +408,7 @@ describe('ReviewQueue keyboard shortcuts', () => {
     await user.keyboard('{Enter}')
     await backOnTheMonth()
     expect(mockApi.post).toHaveBeenCalledWith('/annotations/bulk-label', {
+      seen: expect.any(Array),
       transaction_ids: [100],
       label: { category: 'Food', subcategory: 'Groceries', tags: [] },
     })
@@ -511,6 +513,7 @@ describe('ReviewQueue keyboard shortcuts', () => {
     key('Enter')
     await backOnTheMonth()
     expect(mockApi.post).toHaveBeenCalledWith('/annotations/bulk-label', {
+      seen: expect.any(Array),
       transaction_ids: [100],
       label: { category: 'Food', subcategory: null, tags: ['lunch'] },
     })
@@ -533,6 +536,36 @@ describe('answering and undoing', () => {
     mockApi.post.mockResolvedValue({ restored: [100] })
     await act(async () => options.action.onClick())
     expect(mockApi.post).toHaveBeenLastCalledWith(...undoOf('tok-1'))
+  })
+
+  it('counts a tags edit alone as corrected, not confirmed', async () => {
+    const user = userEvent.setup()
+    mockApi.post.mockImplementation(path => {
+      if (path === '/annotations/review-queue/skip') { snoozed = 1; return Promise.resolve({ change_id: 's' }) }
+      return Promise.resolve({ reevaluated: [], change_id: 't' })
+    })
+    stubGet(n => (n === 0 ? [makeCard(), uber()] : []))
+    await renderQueue()
+    openChoices()
+    await user.click(screen.getByText(/Edit tags/))
+    await user.type(screen.getByPlaceholderText(/type and press enter/i), 'lunch{Enter}')
+    await user.click(screen.getByRole('button', { name: /^Save as Food/ }))
+    await heading('UBER')
+    key('s')
+    expect(await screen.findByText('0 confirmed · 1 corrected · 1 set aside')).toBeInTheDocument()
+  })
+
+  it('sends what the card showed, and reads the list again when that was answered elsewhere', async () => {
+    let asked = 0
+    stubGet(n => { asked = n + 1; return n === 0 ? [makeCard(), uber()] : [uber()] })
+    mockApi.post.mockRejectedValue(Object.assign(new Error('You have answered this elsewhere.'), { status: 409 }))
+    await renderQueue()
+    openChoices()
+    await userEvent.setup().keyboard('/transp{Enter}{Enter}')
+    expect(await heading('UBER')).toBeInTheDocument()
+    expect(asked).toBe(2)
+    expect(mockApi.post.mock.calls[0][1].seen).toEqual([{ transaction_id: 100, category: 'Food', subcategory: null, source: 'llm' }])
+    expect(lastToast().slice(0, 2)).toEqual(['You have answered this elsewhere.', 'info'])
   })
 
   it('Z undoes the last answer and the card comes back', async () => {
@@ -943,6 +976,7 @@ describe('ReviewQueue payee groups', () => {
 
     expect(await heading('UBER')).toBeInTheDocument()
     expect(mockApi.post).toHaveBeenCalledWith('/annotations/bulk-label', {
+      seen: expect.any(Array),
       transaction_ids: [110, 111], label: { category: 'Food', subcategory: null },
     })
   })
@@ -1071,6 +1105,7 @@ describe('ReviewQueue custom categories', () => {
     key('Enter')
     await backOnTheMonth()
     expect(mockApi.post).toHaveBeenCalledWith('/annotations/bulk-label', {
+      seen: expect.any(Array),
       transaction_ids: [100],
       label: { category: 'Pet Care', subcategory: null, tags: [] },
     })
@@ -1158,7 +1193,7 @@ describe('ReviewQueue unsorted payments', () => {
     stubGet([bare(100, 'SWIGGY')])
     await renderQueue()
     expect(screen.getByText('Categorising 42 of 180, about 6 minutes left')).toBeInTheDocument()
-    expect(screen.getByText(/This list is not final yet/)).toBeInTheDocument()
+    expect(screen.getByText('This list is not final yet.')).toBeInTheDocument()
     expect(screen.queryByText(/Categorising has not run/)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Categorise' })).not.toBeInTheDocument()
   })
@@ -1230,6 +1265,7 @@ describe('ReviewQueue unsorted payments', () => {
     await user.keyboard('{Enter}')
     await backOnTheMonth()
     expect(mockApi.post).toHaveBeenCalledWith('/annotations/bulk-label', {
+      seen: expect.any(Array),
       transaction_ids: [100],
       label: { category: 'Transport', subcategory: null, tags: [] },
     })
@@ -1255,6 +1291,7 @@ describe('ReviewQueue unsorted payments', () => {
     await user.keyboard('/trans{Enter}{Enter}')
     await backOnTheMonth()
     expect(mockApi.post).toHaveBeenCalledWith('/annotations/bulk-label', {
+      seen: expect.any(Array),
       transaction_ids: [100, 101],
       label: { category: 'Transport', subcategory: null, tags: [] },
     })
@@ -1921,7 +1958,7 @@ describe('going back and forward', () => {
     await heading('UBER')
     expect(mockApi.post).toHaveBeenLastCalledWith(
       '/annotations/bulk-label',
-      { transaction_ids: [100], label: { category: 'Transport', subcategory: null, tags: [] } },
+      { transaction_ids: [100], label: { category: 'Transport', subcategory: null, tags: [] }, seen: expect.any(Array) },
     )
     expectProgress(1, 3)
   })
@@ -2102,6 +2139,7 @@ describe('a card with nothing to suggest', () => {
     await user.type(screen.getByRole('combobox', { name: 'Choose a category' }), 'Transport{Enter}')
     await backOnTheMonth()
     expect(mockApi.post).toHaveBeenCalledWith('/annotations/bulk-label', {
+      seen: expect.any(Array),
       transaction_ids: [100], label: { category: 'Transport', subcategory: null, tags: [] },
     })
   })

@@ -404,6 +404,15 @@ describe('AddStatements', () => {
       nothing()
     })
 
+    it('says that categorising runs over a file that waits for an answer', async () => {
+      jobCtx.run = running(7, 40)
+      mockApi.upload.mockRejectedValue(Object.assign(new Error('Overlap'), { status: 422, body: { needs: ['overlap'], overlap: { rows_in_overlap: 8, unmatched: 8, account_label: 'Example savings' } } }))
+      const { container } = renderUpload()
+      fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf()] } })
+      await screen.findByRole('button', { name: 'Add it anyway' })
+      expect(screen.getByText('Categorising 7 of 40')).toBeInTheDocument()
+    })
+
     it('keeps the line in its place until the file says how it went', async () => {
       jobCtx.run = running(7, 8)
       pollJob.mockReturnValue(new Promise(() => {}))
@@ -412,7 +421,22 @@ describe('AddStatements', () => {
       await screen.findByText('Categorising 7 of 8')
       jobCtx.run = null
       rerender(<AddQueueProvider><HashRouter><AddStatements /></HashRouter></AddQueueProvider>)
-      expect(screen.getByText('Finishing up')).toBeInTheDocument()
+      expect(screen.getByText('Categorising 7 of 8')).toBeInTheDocument()
+      expect(screen.getByText('You can look around while this runs.')).toBeInTheDocument()
+    })
+
+    it('says that the app does not answer, with the last count and no time left', async () => {
+      jobCtx.run = running(14, 25, { left: 6 })
+      pollJob.mockReturnValue(new Promise(() => {}))
+      const { container, rerender } = renderUpload()
+      fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf()] } })
+      await screen.findByText(/^Categorising 14 of 25, /)
+      Object.assign(jobCtx, { run: null, away: true })
+      rerender(<AddQueueProvider><HashRouter><AddStatements /></HashRouter></AddQueueProvider>)
+      expect(screen.getByText('Categorising 14 of 25')).toBeInTheDocument()
+      expect(screen.getByText("Unomic isn't answering. This goes on when it is back.")).toBeInTheDocument()
+      expect(screen.queryByText(/look around/)).toBeNull()
+      jobCtx.away = false
     })
 
     it('lands on the month that holds most of the statement, saying what was added', async () => {
@@ -546,23 +570,21 @@ describe('AddStatements', () => {
     it('keeps going when one file fails, says why, and lets that file be retried', async () => {
       ledger.statements = ledgerRows(['s1', 8, 7], ['s2', 8, 7])
       mockApi.upload
-        .mockRejectedValueOnce(Object.assign(new Error('This PDF is password-protected. Enter its password and add it again.'), { status: 422 }))
+        .mockRejectedValueOnce(new Error('Failed to fetch'))
         .mockResolvedValueOnce(uploaded('s2'))
       const { container } = renderUpload()
-      fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [named('locked.pdf'), named('open.pdf')] } })
+      fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [named('dropped.pdf'), named('fine.pdf')] } })
 
-      expect(await screen.findByText(/Couldn't read this file\. This PDF is password-protected/)).toBeInTheDocument()
+      expect(await screen.findByText(/Couldn't read this file/)).toBeInTheDocument()
       expect(await screen.findByText('7 categorised, 1 needs you')).toBeInTheDocument()
       expect(mockApi.upload).toHaveBeenCalledTimes(2)
 
-      // Enter the password and try again: only the failed file goes up.
+      // Try again: only the failed file goes up.
       mockApi.upload.mockResolvedValueOnce(uploaded('s1'))
-      fireEvent.change(screen.getByPlaceholderText(/Password/), { target: { value: 'hunter2' } })
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
       await waitFor(() => expect(mockApi.upload).toHaveBeenCalledTimes(3))
       const retry = mockApi.upload.mock.calls[2][1]
-      expect(retry.get('file').name).toBe('locked.pdf')
-      expect(retry.get('password')).toBe('hunter2')
+      expect(retry.get('file').name).toBe('dropped.pdf')
       // Still the same upload to the server; the other file is one of its own.
       const ids = mockApi.upload.mock.calls.map(([, form]) => form.get('upload_id'))
       expect(ids[2]).toBeTruthy()
@@ -667,12 +689,12 @@ describe('AddStatements', () => {
     it('counts only what was categorised when categorising stops, and ends the reason once', async () => {
       pollJob.mockImplementation((_id, onProgress) => {
         onProgress({ status: 'running', processed: 1, total: 8 })
-        return Promise.reject(new Error("Unomic isn't answering."))
+        return Promise.reject(Object.assign(new Error('That run is gone.'), { status: 404 }))
       })
       const { container } = renderUpload()
       fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf()] } })
       expect(await screen.findByText(
-        "Categorising stopped (Unomic isn't answering). Use Categorise again on Statements.")).toBeInTheDocument()
+        'Categorising stopped (That run is gone). Use Categorise again on Statements.')).toBeInTheDocument()
       const steps = screen.getByRole('list', { name: 'Steps' })
       expect(steps).toHaveTextContent('1 of 8 done')
       expect(steps).not.toHaveTextContent('8 of 8 done')
@@ -701,8 +723,26 @@ describe('AddStatements', () => {
       expect(window.history.state?.usr ?? null).toBeNull()
     })
 
+    it('follows the same job again when the app stopped answering, and does not say it stopped', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        ledger.statements = ledgerRows(['s1', 8, 7])
+        pollJob.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(SORTED)
+        const { container } = renderUpload()
+        fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf()] } })
+        await waitFor(() => expect(pollJob).toHaveBeenCalledTimes(1))
+        await act(() => vi.advanceTimersByTimeAsync(1000))
+        expect(screen.queryByText(/Categorising stopped/)).toBeNull()
+        await act(() => vi.advanceTimersByTimeAsync(3000))
+        expect(pollJob.mock.calls.map(([id]) => id)).toEqual(['job-s1', 'job-s1'])
+        expect(await screen.findByText('7 categorised, 1 needs you')).toBeInTheDocument()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('reports a sorting job that failed, and keeps the statement', async () => {
-      pollJob.mockRejectedValue(new Error('Went stale without a worker'))
+      pollJob.mockRejectedValue(Object.assign(new Error('Went stale without a worker'), { status: 500 }))
       const { container } = renderUpload()
       fireEvent.change(container.querySelector('input[type=file]'), { target: { files: [pdf()] } })
       expect(await screen.findByText(/Categorising stopped/)).toBeInTheDocument()

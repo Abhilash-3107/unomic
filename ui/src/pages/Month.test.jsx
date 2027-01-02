@@ -465,6 +465,7 @@ describe('What This month says after an action', () => {
 
   it('offers to remove the file just added, after asking', async () => {
     mockApi.delete.mockResolvedValue(null)
+    jobCtx.watchJobs = vi.fn()
     after({ added: { batch: 'b', transactions: 3, transfers: 0, account: null, months: ['2026-10'], statements: [{ id: 's1', name: 'a.pdf' }], pending: 0, failed: [] } })
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
     const dialog = await screen.findByRole('dialog')
@@ -474,6 +475,9 @@ describe('What This month says after an action', () => {
     expect(mockApi.delete).not.toHaveBeenCalled()
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(mockApi.delete).toHaveBeenCalledWith('/statements/s1'))
+    // It may have been waiting to be categorised.
+    await waitFor(() => expect(jobCtx.watchJobs).toHaveBeenCalledTimes(1))
+    delete jobCtx.watchJobs
   })
 
   it('names every month added and every file left out', async () => {
@@ -528,6 +532,24 @@ describe('The month summary', () => {
     renderMonth('/month/2026-10/summary')
     const note = await screen.findByText(/in refunds and paybacks/)
     expect(note.closest('dd')).toBeNull()
+  })
+
+  it('says that the figures are not final while categorising runs', async () => {
+    Object.assign(jobCtx, { run: { done: 42, total: 180, left: 6, slow: false, behind: null, shown: true } })
+    try {
+      const { rerender } = renderMonth('/month/2026-10/summary')
+      expect(await screen.findByText('Not closed yet. Categorising is still running, so these figures are not final.')).toBeInTheDocument()
+      expect(screen.queryByText(/live figures/)).not.toBeInTheDocument()
+      // Once it is done they are read again.
+      const reads = () => mockApi.get.mock.calls.filter(([path]) => path.startsWith('/insights')).length
+      const before = reads()
+      jobCtx.run = null
+      rerender(tree('/month/2026-10/summary'))
+      expect(await screen.findByText('Not closed yet. These are live figures.')).toBeInTheDocument()
+      await waitFor(() => expect(reads()).toBeGreaterThan(before))
+    } finally {
+      jobCtx.run = null
+    }
   })
 
   it('says Not closed yet over live figures for an open month', async () => {

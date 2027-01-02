@@ -9,6 +9,9 @@ import { useToast } from '../contexts/ToastContext.jsx'
 // The one way anything is taken back: POST /changes/{id}/undo. The messages, Check, This
 // month and the list of changes all come through here.
 
+// How long a message with something more to decide stays.
+export const OFFER_MS = 15000
+
 // How many names are said before the rest are counted.
 const NAMED = 3
 
@@ -113,16 +116,17 @@ export function useUndo() {
  * `say('Saved', saved.change_id)`. `changes` is one id or several made by one step.
  * Options: `type`, `key` (see useToast), `done` (what an undo of it is called), `onUndo`
  * (a screen with more to do around the undo), `onlyIfChanged` (say nothing when the edit
- * changed nothing).
+ * changed nothing), `also` ({ label, onClick }: a second thing to do about it, and the
+ * message then stays longer), `onGone` (see useToast).
  */
 export function useChangeMessage() {
   const toast = useToast()
   const undo = useUndo()
-  return useCallback((message, changes, { type = 'success', key, done, onUndo, onlyIfChanged = false } = {}) => {
+  return useCallback((message, changes, { type = 'success', key, done, onUndo, onlyIfChanged = false, also, onGone } = {}) => {
     const ids = [changes].flat().filter(Boolean)
     if (!ids.length && onlyIfChanged) return
     const action = ids.length ? { label: 'Undo', onClick: onUndo ?? (() => undo(ids, { done })), changes: ids } : undefined
-    if (action || key) toast(message, type, { key, action })
+    if (action || key) toast(message, type, { key, action, ...(onGone && { onGone }), ...(also && { also, duration: OFFER_MS }) })
     else toast(message, type)
   }, [toast, undo])
 }

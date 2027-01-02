@@ -57,14 +57,13 @@ export function AveragePanel({ average, complete }) {
           </dl>
           <Shortfall moneyIn={average.money_in} moneyOut={average.money_out} />
           {share != null && share >= 0 && (
-            <div className="mb-6 mt-6">
+            <div className="mt-6">
               <Big><Percent value={share} /></Big>
               <p className="mt-2 text-muted">of what came in was not spent. That includes what you invested or saved.</p>
             </div>
           )}
         </>
       )}
-      <p className="mt-4 text-sm text-muted">Choose a month or a category to look closer.</p>
     </Section>
   )
 }

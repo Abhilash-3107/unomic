@@ -4,7 +4,12 @@ from __future__ import annotations
 import sqlite3
 
 from finance_copilot.db.queries.categories import resolve_category_ids
-from finance_copilot.db.queries.common import UNCATEGORIZED, dump_string_list, unsorted_sql
+from finance_copilot.db.queries.common import (
+    UNCATEGORIZED,
+    dump_string_list,
+    own_name_guess_sql,
+    unsorted_sql,
+)
 from finance_copilot.db.queries.months import OUTSIDE_CLOSED_MONTHS_SQL
 from finance_copilot.db.queries.transfers import unpair_if_relabelled
 from finance_copilot.models.annotation import Annotation
@@ -225,6 +230,13 @@ def guess_condition(threshold: float, *, closed_months: bool = False) -> tuple[s
     `closed_months` takes in those a closed month keeps from the queue."""
     condition, params = _queue_condition(threshold, closed_months=closed_months)
     return f"({condition} AND NOT {unsorted_sql('a')})", params
+
+
+def confirmable_condition(threshold: float) -> tuple[str, tuple]:
+    """What "yes" answers in Check: a best guess, and a guess by the user's own name, which
+    no figure counts under its category before that answer."""
+    guess, params = guess_condition(threshold)
+    return f"({guess} OR ({own_name_guess_sql('a')} AND {OUTSIDE_CLOSED_MONTHS_SQL}))", params
 
 
 _REVIEW_ITEMS = """

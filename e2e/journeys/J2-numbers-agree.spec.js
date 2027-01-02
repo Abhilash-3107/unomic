@@ -5,7 +5,7 @@ import { test, expect } from '../fixtures.js'
 import { uploadNeftFixtures, uploadTransferFixtures } from '../lib/statement.js'
 import { loadLongLedger } from '../lib/longLedger.js'
 import {
-  PERIOD_WORDS, figureNear, firstRupees, open, openEveryTotal, rupeeFigures, sectionOf, skipToPayment, visibleSpend, waitForRows,
+  PERIOD_WORDS, figureNear, firstRupees, open, openEveryTotal, rupeeFigures, sectionOf, skipToPayment, visibleSpend, waitForRows, openDetails, lendToSomeone,
 } from '../lib/ui.js'
 
 // A figure that stands alone on its line, as an amount does in a list row.
@@ -283,8 +283,17 @@ test.describe('J2 numbers agree over a year on Money Map', () => {
     await page.goBack()
     await expect(page.getByRole('region', { name: 'An average month' })).toBeVisible()
 
-    await findings.filter({ hasText: 'repeats every month' }).click()
-    await expect(page.getByRole('region', { name: 'Repeats every month' })).toBeInViewport()
+    const repeating = findings.filter({ hasText: 'repeats every month' })
+    await repeating.click()
+    const repeats = page.getByRole('region', { name: 'Repeats every month' })
+    await expect(repeats).toBeInViewport()
+    // The finding's figure is the charges the list it opens holds.
+    const charges = []
+    for (const row of await repeats.locator('[data-part="spending"] [data-row="repeat"]').filter({ visible: true }).all()) {
+      charges.push(rupeeFigures(await row.innerText()).at(-1))
+    }
+    expect(charges.length, 'charges listed').toBeGreaterThanOrEqual(3)
+    expect(sum(charges)).toBe(firstRupees(await repeating.innerText()))
   })
 
   test('a finding takes the focus to its evidence', async ({ page }) => {
@@ -374,7 +383,9 @@ test.describe('J2 numbers agree', () => {
     await app.loadDemo()
   })
 
-  test('People says what each per-person figure counts and over what period', async ({ page }) => {
+  test('People says what each per-person figure counts and over what period', async ({ page, app }) => {
+    // Totals and their sentence are shown once something is owed.
+    await lendToSomeone(app)
     await open(page, '/people')
     await expect(page.getByRole('list', { name: 'People' }).getByRole('listitem').first()).toBeVisible()
     await expect(page.getByRole('main')).toContainText(PERIOD_WORDS, { useInnerText: true })
@@ -453,7 +464,6 @@ test.describe('J2 renaming', () => {
     await open(page, '/transactions')
     await waitForRows(page)
     await page.getByRole('row', { name: rowName }).first().click()
-    await expect(page.getByText('As printed on the statement')).toBeVisible()
     await page.getByRole('button', { name: 'Rename' }).click()
   }
 
@@ -470,6 +480,7 @@ test.describe('J2 renaming', () => {
     await expect(row).not.toContainText('AMIT.LANDLORD@OKSBI')
 
     await row.click()
+    await openDetails(page)
     await expect(page.getByText('As printed on the statement')).toBeVisible()
     await expect(page.getByText(/UPI\/AMIT\.LANDLORD@OKSBI\//)).toBeVisible()
     await page.getByRole('button', { name: 'Rename' }).click()
@@ -563,6 +574,7 @@ test.describe('J2 renaming', () => {
 
     await startRename(page, /Swiggy/)
     // Opening the note form closes the rename form, and starts from the note the row shows.
+    await openDetails(page)
     await page.getByRole('button', { name: 'Edit note' }).click()
     await expect(page.getByRole('textbox', { name: 'Name' })).toHaveCount(0)
     await expect(page.getByRole('textbox', { name: 'Your note' })).toHaveValue(upiNote)
@@ -570,6 +582,7 @@ test.describe('J2 renaming', () => {
     await page.keyboard.press('Enter')
     const panel = page.getByRole('dialog').filter({ hasText: 'As printed on the statement' })
     await expect(panel).toContainText('Your noteZebra crossing party')
+    await expect(panel.getByText('Zebra crossing party')).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(page.getByRole('row', { name: /Swiggy.*Zebra crossing party/ })).toHaveCount(1)
 
@@ -585,9 +598,11 @@ test.describe('J2 renaming', () => {
     await page.keyboard.press('Control+K')
     await page.getByRole('combobox', { name: 'Search' }).fill('zebra crossing')
     await page.getByRole('option', { name: /Swiggy/ }).click()
-    await expect(page.getByText('As printed on the statement')).toBeVisible()
-    await expect(panel).toContainText(swiggy.raw_description)
-    await expect(panel).toContainText('Zebra crossing party')
+    // Closed, "More" says it holds a note; open, it shows it.
+    await expect(panel.getByRole('button', { name: 'More Note' })).toBeVisible()
+    await openDetails(page)
+    await expect(panel.getByText(swiggy.raw_description)).toBeVisible()
+    await expect(panel.getByText('Zebra crossing party')).toBeVisible()
     await page.keyboard.press('Escape')
     await open(page, '/transactions?q=zebra')
     await waitForRows(page)
@@ -595,6 +610,7 @@ test.describe('J2 renaming', () => {
 
     // Clear it: the UPI note is back on the row, and the search no longer finds it.
     await page.getByRole('row', { name: /Zebra crossing party/ }).click()
+    await openDetails(page)
     await page.getByRole('button', { name: 'Edit note' }).click()
     await page.getByRole('button', { name: 'Clear note' }).click()
     await expect(page.getByRole('button', { name: 'Edit note' })).toBeVisible()

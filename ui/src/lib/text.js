@@ -19,3 +19,9 @@ export const capCharacters = (text, max) => {
   const chars = Array.from(text)
   return chars.length > max ? chars.slice(0, max).join('') : text
 }
+
+// The tags with what was typed added as one: commas dropped, never empty, never twice.
+export function withTag(tags, typed) {
+  const tag = typed.trim().replace(/,/g, '')
+  return tag && !tags.includes(tag) ? [...tags, tag] : tags
+}

@@ -19,6 +19,11 @@ describe('AnnotationProgress', () => {
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
 
+  it.each([['needs', 'Open to answer.'], ['locked', 'Open to answer.'], ['failed', 'Open to see why.']])('says what opening is for when a file is %s', (status, words) => {
+    render(<MemoryRouter><AnnotationProgress job={null} files={[{ status }]} /></MemoryRouter>)
+    expect(screen.getByRole('link', { name: /1 file needs you/ })).toHaveTextContent(words)
+  })
+
   it('counts every statement in line, with the time left, and links to the ledger', () => {
     jobCtx.run = running(40, 120, { left: 6 })
     render(show(ANNOTATE))
@@ -63,6 +68,12 @@ describe('AnnotationProgress', () => {
     jobCtx.run = running(0, 0)
     rerender(show(ANNOTATE))
     expect(screen.getByRole('progressbar', { name: 'Categorising your transactions' })).not.toHaveAttribute('aria-valuenow')
+  })
+
+  it('on a phone says how long is left in place of the count, once that is known', () => {
+    jobCtx.run = running(12, 40, { left: 6 })
+    const { container } = render(show(ANNOTATE, { slim: true }))
+    expect(container.querySelector('a')).toHaveTextContent(/^Categorising, about 6 minutes left$/)
   })
 
   it('on a phone is one line in the flow of the screen, with its count and a progress bar', () => {

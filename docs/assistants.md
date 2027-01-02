@@ -11,18 +11,18 @@ Both read through the same tools, and changes from either wait for your approval
 
 Solon answers questions about your transactions inside the app, and can prepare changes that wait for your approval.
 
-1. Choose a model in Settings > Categorising.
-2. Go to Settings > Assistant and press "Check this model".
-   The check asks 24 questions about made-up transactions, none of yours.
-   It passes at 21 right with no serious mistake, and an online provider charges a small amount for it.
-3. Once it passes, "Ask Solon" appears in the app.
+Choose a model in Settings > Categorising, then press "Ask Solon".
+A model that has not passed our check still answers, with a warning that its answers may be wrong.
+To check one, press "Check this model" in Settings > Assistant.
+It asks 24 questions about made-up transactions, none of yours, and passes at 21 right with no serious mistake.
+A cloud hosted provider charges a small amount for it.
 
 Today GPT-6 Luna passes, with 24 of 24 on 27 December 2026.
 Qwen 3.5 4B on your own computer did not pass on the Mac we tested: through Ollama it had 21 of 24, with one serious mistake.
-So with a model on your computer, the check will probably not pass for you today.
+So with a model on your computer, expect that warning for now.
 
-With an online model, the app asks you before the first question.
-It is then sent your question as you type it, and what it looks up to answer: your accounts with their bank and the dates your statements cover, your categories, groups and rules, people with their UPI address and relationship, and transactions with their names, dates, notes, tags and bank descriptions.
+With a cloud hosted model, the app asks you before the first question.
+It is then sent your name if you gave one, your question as you type it, and what it looks up to answer: your accounts with their bank and the dates your statements cover, your categories, groups and rules, people with their UPI address and relationship, and transactions with their names, dates, notes, tags and bank descriptions.
 Amounts are replaced with placeholders and filled in on your computer, unless you turn that off.
 Counts, dates, zeros and the share of your income you kept are not.
 A provider that tried could still work some amounts out.

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pdfplumber
 from pdfminer.pdfdocument import PDFPasswordIncorrect
+from pdfminer.pdfexceptions import PDFValueError
 
 from finance_copilot.db.connection import get_migrated_db, write_transaction
 from finance_copilot.db.queries.accounts import account_labels, label_for_statement, resolve_account
@@ -320,11 +321,15 @@ class _AllAlreadyIn(Exception):
 
 
 class PasswordRequiredError(ValueError):
-    """Raised when the PDF is encrypted and no password, or the wrong one, was given."""
+    """Raised when the PDF is encrypted and no password, or the wrong one, was given, or
+    one the reader refuses to try."""
 
-    def __init__(self, password_given: bool):
+    def __init__(self, password_given: bool, untried: bool = False):
         super().__init__(
-            "That password didn't unlock this PDF. Check it and try again."
+            "We couldn't try that password, because of a character in it. "
+            "Save a copy of the PDF without a password and add that."
+            if untried
+            else "That password didn't unlock this PDF. Check it and try again."
             if password_given
             else "This PDF is password-protected. Enter its password and upload again."
         )
@@ -342,8 +347,18 @@ def _check_unlocks(pdf_path: str, password: str | None) -> None:
     except Exception as exc:
         # pdfplumber wraps pdfminer's error as the first arg of PdfminerException.
         # Any other open failure is left to parser detection to report.
-        if any(isinstance(arg, PDFPasswordIncorrect) for arg in exc.args):
-            raise PasswordRequiredError(password_given=bool(password)) from exc
+        causes = exc.args
+
+        def failed_with(kind: type[Exception]) -> bool:
+            return any(isinstance(cause, kind) for cause in causes)
+
+        # `from None`: an error about a character carries the password.
+        if password and failed_with(PDFValueError):
+            # AES-256: the reader refuses some characters, and the password may be right.
+            raise PasswordRequiredError(password_given=True, untried=True) from None
+        # UnicodeError: a letter the older kinds of lock cannot hold, so it is wrong.
+        if failed_with(PDFPasswordIncorrect) or (password and failed_with(UnicodeError)):
+            raise PasswordRequiredError(password_given=bool(password)) from None
 
 
 # A statement can start a little before its first payment and end a little after

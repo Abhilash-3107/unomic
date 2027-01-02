@@ -6,7 +6,7 @@ import { count } from './plural.js'
 // How long without a transaction being decided before the model is called slow. A model
 // whose usual pace is slower than this is given four times that.
 const QUIET_MS = 20_000
-// The time left is said once this many transactions, over at least this long, kept one pace.
+// The time left is said once this many transactions went at the model's pace, over this long.
 const STEADY_COUNT = 5
 const STEADY_MS = 10_000
 // The pace is that of the latest moves, so it follows a model that warms up or slows down.
@@ -42,12 +42,8 @@ function paced(moves) {
   return moves.filter(m => m.ms / m.n >= usual / 5 && m.ms / m.n <= usual * 5)
 }
 
-function steady(moves) {
-  if (moves.reduce((t, m) => t + m.n, 0) < STEADY_COUNT || moves.reduce((t, m) => t + m.ms, 0) < STEADY_MS) return false
-  const half = Math.floor(moves.length / 2)
-  const [a, b] = [each(moves.slice(0, half)), each(moves.slice(half))]
-  return Math.max(a, b) <= 2 * Math.min(a, b)
-}
+const steady = moves =>
+  moves.reduce((t, m) => t + m.n, 0) >= STEADY_COUNT && moves.reduce((t, m) => t + m.ms, 0) >= STEADY_MS
 
 /**
  * What is known of the pace after one more look: `before` is what the last look gave (null on
@@ -68,7 +64,7 @@ export function observe(before, { done, total, now }) {
   const quiet = now - pace.movedAt
   const slow = quiet > Math.max(QUIET_MS, 4 * perItem)
   // Once the pace has been steady it stays known: a pause takes the time away only while it lasts.
-  const known = pace.known || (moves.length >= 2 && steady(moves))
+  const known = pace.known || steady(moves)
   let { left } = pace
   if (slow) left = null
   else if (known) {

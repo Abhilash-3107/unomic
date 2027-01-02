@@ -38,14 +38,15 @@ export default function AnnotationProgress({ job, files = [], slim = false }) {
   const running = job?.kind !== 'annotate' ? job : run && { kind: 'annotate', status: run.behind ? 'queued' : 'running', processed: run.done, total: run.total, left: shortLeft(run) }
   // Files of a drop still to be sent, and ones that are waiting on the person.
   const toCome = files.filter(f => f.status === 'ready' || f.status === 'uploading').length
-  const needYou = files.filter(f => f.status === 'needs' || (f.status === 'failed' && !f.seen)).length
+  const needYou = files.filter(f => f.status === 'needs' || f.status === 'locked' || (f.status === 'failed' && !f.seen)).length
   if (!running && !toCome && needYou) {
+    const asks = files.some(f => f.status === 'needs' || f.status === 'locked')
     const words = needYou === 1 ? '1 file needs you' : `${needYou} files need you`
     if (slim) return <Link to="/add" data-progress-line className={cx(LINE, 'text-warning')}>{words}</Link>
     return createPortal(
       <Link to="/add" className="fixed bottom-5 right-4 z-dropdown block w-80 max-w-[calc(100vw-2rem)] rounded-panel border border-warning bg-surface px-4 py-3.5 text-ink shadow-popover">
         {words}
-        <span className="block text-sm text-muted">Open to see why.</span>
+        <span className="block text-sm text-muted">{asks ? 'Open to answer.' : 'Open to see why.'}</span>
       </Link>,
       document.body,
     )
@@ -73,6 +74,16 @@ export default function AnnotationProgress({ job, files = [], slim = false }) {
   const bar = height => <ProgressBar label={title} done={processed} total={indeterminate ? 0 : total} className={height} />
 
   if (slim) {
+    // The time left says more than the count, and fits beside the short title.
+    const left = shown.kind === 'annotate' && !needs && !more && shown.left
+    if (left) {
+      return (
+        <Link to={to} data-progress-line className={LINE}>
+          <span className="min-w-0 flex-1 truncate">Categorising, {left}</span>
+          <span className="absolute inset-x-0 -top-px">{bar('h-0.5')}</span>
+        </Link>
+      )
+    }
     return (
       <Link to={to} data-progress-line className={LINE}>
         <span className="min-w-0 flex-1 truncate">{title}</span>

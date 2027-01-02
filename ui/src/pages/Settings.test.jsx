@@ -181,6 +181,29 @@ describe('Settings', () => {
     expect(screen.getByRole('button', { name: /Test connection/ })).toBeInTheDocument()
   })
 
+  it('keeps the long explanations closed until asked', async () => {
+    renderSettings('/settings/rules')
+    await screen.findByRole('heading', { name: 'Remembered payees' })
+    expect(screen.getByText('Payees you have categorised before. Their new transactions get the same category.')).toBeInTheDocument()
+    expect(screen.queryByText(/until almost all your choices agree/)).not.toBeInTheDocument()
+    const how = screen.getByRole('button', { name: 'How this works' })
+    expect(how.querySelector('svg')).toBeInTheDocument()
+    expect(how).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(how)
+    expect(screen.getByText(/until almost all your choices agree/)).toBeInTheDocument()
+    expect(screen.queryByLabelText(/When the transaction mentions/)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/Payments to people up to/)).not.toBeInTheDocument()
+  })
+
+  it('says developer mode in one sentence, with what it records closed', async () => {
+    renderSettings()
+    const developer = await screen.findByRole('switch', { name: 'Developer mode' })
+    expect(developer).toHaveAccessibleDescription("Shows how each transaction was categorised, and what was sent to the model for each of Solon's answers.")
+    expect(screen.queryByText(/turning it on also explains earlier ones/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'What it records' }))
+    expect(screen.getByText(/turning it on also explains earlier ones/)).toBeInTheDocument()
+  })
+
   it('labels learned rules by payee and marks money-in rules', async () => {
     mockApi.get.mockImplementation(path => {
       if (path === '/config') return Promise.resolve({ dev_mode: false, confidence_threshold: 0.85 })
@@ -221,6 +244,7 @@ describe('Settings', () => {
     mockApi.delete.mockResolvedValue({ change_id: null })
     renderSettings('/settings/rules')
     expect(await screen.findAllByRole('link', { name: 'Zomato' })).toHaveLength(3)
+    fireEvent.click(screen.getByRole('button', { name: 'How this works' }))
     expect(screen.getByText(/If it has more than one row, they all go; money in is kept apart/)).toBeInTheDocument()
     fireEvent.click(screen.getAllByRole('button', { name: 'Stop categorising Zomato on its own' })[0])
     await waitFor(() => expect(screen.getAllByRole('link', { name: 'Zomato' })).toHaveLength(1))
@@ -234,7 +258,7 @@ describe('Settings', () => {
     fireEvent.click(within(settingsNav()).getByRole('link', { name: 'Your data' }))
     expect(screen.getByTestId('where').textContent).toBe('/settings/data')
     expect(within(settingsNav()).getByRole('link', { name: 'Your data' })).toHaveAttribute('aria-current', 'page')
-    await screen.findByText('No restore points yet')
+    await screen.findByText(/^None yet\./)
   })
 })
 

@@ -180,6 +180,8 @@ export async function runAnnotationJob(body, onProgress, pollMs = 1000) {
     (started.statement_id ?? null) === (body.statement_id ?? null) &&
     !body.transaction_ids
   if (started.attached && !sameRun) throw new JobBusyError(started.kind)
+  // Known from here on, so that it can be found again if the server stops answering.
+  onProgress?.({ id: started.job_id, kind: 'annotate', status: 'queued' })
   return pollAnnotationJob(started.job_id, onProgress, pollMs)
 }
 

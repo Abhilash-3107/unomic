@@ -32,7 +32,7 @@ A checkout keeps its ledger in its own `data/` folder, apart from an installed c
 - [uv](https://docs.astral.sh/uv/)
 - Python 3.10+
 - Node.js 20+
-- [Ollama](https://ollama.com) (optional, for the default AI setup)
+- [Ollama](https://ollama.com) (optional, to run a model with it)
 
 To use Ollama, pull the default models:
 
@@ -81,7 +81,8 @@ CONFIDENCE_THRESHOLD=0.85
 LLM_TIMEOUT_S=60
 ```
 
-For password-protected statement PDFs, enter the password in the upload form: it is sent with the upload request, not stored.
+When a statement PDF is locked, the app asks for its password in a pop-up.
+The password is sent with the upload request and never stored.
 
 All values have sensible defaults in `finance_copilot/config.py`, so the `.env` file is optional unless you need to override them.
 Only a source checkout reads this file, from the repo root.

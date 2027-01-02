@@ -6,13 +6,14 @@ import { useChangeMessage } from '../lib/undo.js'
 import { useOnUndone } from '../lib/undone.js'
 import { NOT_AGAIN } from '../lib/words.js'
 import CategoryPicker from './CategoryPicker.jsx'
-import { Button, Card, EmptyState, Field, IconButton, InlineError, Input, Pill, Skeleton, Switch } from './ui'
+import { Button, Card, Field, IconButton, InlineError, Input, Pill, Skeleton, Switch } from './ui'
 import { cx } from './ui/cx.js'
 import { useLoad } from '../lib/useLoad.js'
 import { useBusyId } from '../lib/useBusyId.js'
 import { formatRupees } from './Amount.jsx'
 import { couldnt } from '../lib/errors.js'
 import { count } from '../lib/plural.js'
+import { useAddForm } from '../lib/useAddForm.js'
 
 const EMPTY = { max_amount: '500', category: '', subcategory: '' }
 
@@ -40,9 +41,12 @@ export default function ReviewPolicies() {
   const [saving, setSaving] = useState(false)
   const { busyId, run } = useBusyId()
   const listRef = useRef(null)
-  const limitRef = useRef(null)
+  const form = useAddForm(saving)
+  // Read after a save: a list that did not load, or has not yet, is read again instead.
+  const loaded = useRef(data)
+  loaded.current = data
   // Where focus goes once a removed policy's row is gone: the next policy's switch,
-  // or the add form when none is left. Never the page.
+  // or the way to add one when none is left. Never the page.
   const focusAfterRemove = useRef(null)
 
   useEffect(() => {
@@ -50,11 +54,13 @@ export default function ReviewPolicies() {
     if (!target) return
     focusAfterRemove.current = null
     const next = target.id && listRef.current?.querySelector(`[data-policy-switch="${target.id}"]`)
-    ;(next || limitRef.current)?.focus()
+    ;(next || form.fallback())?.focus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a changed list moves focus
   }, [data])
 
   const amount = Number(draft.max_amount)
   const ready = draft.category && amount > 0
+  const waiting = Object.keys(EMPTY).some(key => draft[key] !== EMPTY[key])
 
   async function save(e) {
     e.preventDefault()
@@ -64,8 +70,10 @@ export default function ReviewPolicies() {
       const created = await api.post('/policies', {
         max_amount: amount, category: draft.category, subcategory: draft.subcategory || null,
       })
-      setPolicies(ps => [...ps, created])
+      if (loaded.current) setPolicies(ps => [...ps, created])
+      else reload()
       setDraft(EMPTY)
+      form.saved()
       say(`Added the rule for small payments to people.${sortedMessage(created)}`, created.change_id, { type: created.reevaluation_failed ? 'info' : 'success' })
     } catch (err) {
       toast(couldnt('add the rule', err), 'error')
@@ -127,45 +135,51 @@ export default function ReviewPolicies() {
   return (
     <section aria-labelledby="policies-title">
       <h2 id="policies-title" className="mb-1 text-base font-medium text-ink">Rules for small payments to people</h2>
-      <p className="mb-3 max-w-xl text-sm text-muted">
-        One answer for transactions you'd otherwise categorise one at a time. Small payments
-        to people who aren't in your People list (a taxi driver, a street stall) get this
-        category automatically. Businesses, people you've added, and payees you've categorised
-        differently before are never affected.
-      </p>
+      <p className="mb-3 max-w-xl text-sm text-muted">Choose a category for small payments to people you have not added.</p>
 
-      <form onSubmit={save} className="mb-4 space-y-4 rounded-panel bg-surface p-4">
+      {!form.open && (
+        <Button ref={form.buttonRef} icon={Plus} className="mb-4" aria-label={waiting ? 'Finish your rule for small payments' : undefined} onClick={form.show}>
+          {waiting ? 'Finish your rule' : 'Add small payment rule'}
+        </Button>
+      )}
+      {form.open && (
+      <form ref={form.formRef} onSubmit={save} onKeyDown={form.onKeyDown} aria-label="New rule for small payments" className="mb-4 space-y-4 rounded-panel bg-surface p-4">
+        <p className="max-w-xl text-sm text-muted">
+          For people like a taxi driver or a street stall. Businesses, people you've added, and
+          payees you've categorised differently before are never affected.
+        </p>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Payments to people up to (₹)" required className="content-start">
             <Input
-              ref={limitRef}
+              ref={form.firstRef}
               type="number"
               min="1"
               inputMode="numeric"
               value={draft.max_amount}
+              readOnly={saving}
               onChange={e => setDraft(d => ({ ...d, max_amount: e.target.value }))}
             />
           </Field>
           <CategoryPicker
             category={draft.category}
             subcategory={draft.subcategory}
-            onChange={({ category, subcategory }) => setDraft(d => ({ ...d, category, subcategory }))}
+            onChange={({ category, subcategory }) => { if (!saving) setDraft(d => ({ ...d, category, subcategory })) }}
           />
         </div>
-        <div className="flex justify-end">
-          <Button type="submit" icon={Plus} disabled={!ready || saving}>
-            {saving ? 'Adding…' : 'Add rule'}
+        <div className="flex flex-wrap justify-end gap-3">
+          <Button variant="ghost" aria-disabled={saving || undefined} onClick={form.close}>Close</Button>
+          <Button type="submit" variant="primary" icon={Plus} disabled={!ready} loading={saving}>
+            {saving ? 'Adding…' : 'Add small payment rule'}
           </Button>
         </div>
       </form>
+      )}
 
       {error ? (
         <InlineError what="your rules for small payments" error={error} onRetry={reload} />
       ) : data == null ? (
         <Skeleton lines={2} label="Loading your rules for small payments" />
-      ) : policies.length === 0 ? (
-        <EmptyState title="No rule for small payments yet" />
-      ) : (
+      ) : policies.length === 0 ? null : (
         <Card padded={false} className="overflow-hidden">
           <ul ref={listRef} className="divide-y divide-rule">
             {policies.map(p => (
