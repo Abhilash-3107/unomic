@@ -156,6 +156,11 @@ class Action:
         return getattr(self.handler, "chat_only", False)
 
     @property
+    def app_only(self) -> bool:
+        """An answer to a question on the app's own screens, so no assistant has it."""
+        return getattr(self.handler, "app_only", False)
+
+    @property
     def can_leave_out(self) -> bool:
         return getattr(self.handler, "leave_out", None) is not None
 

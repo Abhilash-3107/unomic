@@ -37,7 +37,7 @@ function DevSource({ txn, ann }) {
 }
 
 // The category, and where it can be changed, the button that opens the small box for it. Its
-// area reaches past the words, and on a touch screen over the whole height of the line.
+// area reaches past the words, and on a touch screen down into the space under the line, never up over the name.
 function Category({ txn, ann, choose }) {
   const pill = <CategoryPill txn={txn} ann={ann} />
   if (!choose || choose.fixed(txn)) return pill
@@ -48,7 +48,7 @@ function Category({ txn, ann, choose }) {
       aria-haspopup="dialog"
       aria-expanded={choose.openId === txn.id}
       onClick={event => choose.onChoose(txn, event.currentTarget)}
-      className="relative -mx-2 -mb-0.5 -mt-0.5 inline-flex min-w-0 max-w-[calc(100%+1rem)] rounded-control px-2 py-0.5 text-left hover:bg-hover aria-expanded:bg-hover pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-bottom-2 pointer-coarse:after:-top-3"
+      className="relative -mx-2 -mb-0.5 -mt-0.5 inline-flex min-w-0 max-w-[calc(100%+1rem)] rounded-control px-2 py-0.5 text-left hover:bg-hover aria-expanded:bg-hover pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-bottom-2 pointer-coarse:after:top-0"
     >
       {pill}
       <span className="sr-only">, change category</span>

@@ -26,7 +26,7 @@ from finance_copilot.changes.store import PAIRED, Entry
 from finance_copilot.db.queries.accounts import account_labels
 from finance_copilot.db.queries.common import parse_string_list
 from finance_copilot.db.queries.payee import payee_labels
-from finance_copilot.db.queries.people import matched_transaction_ids
+from finance_copilot.db.queries.people import match_tokens, matched_transaction_ids
 from finance_copilot.db.queries.user_rules import matching_ids
 
 Subjects = frozenset[tuple[str, str]]  # (kind, id)
@@ -99,7 +99,7 @@ def _subjects(conn: sqlite3.Connection, entries: list[Entry]) -> Subjects | None
                 known.add(before["name"])
             if table in ("user_rules", "people"):
                 # Match text: everything it sorted and will sort, closed months and all.
-                for text in {_match_text(table, r) for r in (before, after)} - {""}:
+                for text in {text for r in (before, after) for text in _match_texts(table, r)}:
                     matched = matching_ids(conn, text, closed_too=True) if table == "user_rules" \
                         else matched_transaction_ids(conn, text)
                     if not matched:
@@ -119,8 +119,8 @@ def _subjects(conn: sqlite3.Connection, entries: list[Entry]) -> Subjects | None
     return frozenset({("payee", key) for key in payees} | things) or None
 
 
-def _match_text(table: str, row: dict) -> str:
-    return row["pattern"] if table == "user_rules" else (row.get("upi") or "").strip()
+def _match_texts(table: str, row: dict) -> list[str]:
+    return [row["pattern"]] if table == "user_rules" else match_tokens(row)
 
 
 def _stored(subjects: Subjects) -> str:

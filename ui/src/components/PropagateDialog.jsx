@@ -39,7 +39,7 @@ export default function PropagateDialog({ propagate, onApply, onDismiss, applyin
       )}
     >
       <p className="mb-3 text-sm text-muted">
-        These look like the same payee and were categorised for you. Untick any that are different.
+        These look like the same payee{items.some(it => it.own) ? '.' : ' and were categorised for you.'} Untick any that are different.
       </p>
       <div className="grid gap-3">
         {items.map(it => (
@@ -51,7 +51,7 @@ export default function PropagateDialog({ propagate, onApply, onDismiss, applyin
               <span className="block min-w-0">
                 <span className="block truncate text-ink">{it.payee}</span>
                 <span className="text-sm text-muted">
-                  {dayjs(it.txn_date).format('DD MMM')} · <Amount value={it.amount} debitCredit={it.debit_credit} /> · currently {it.category}
+                  {dayjs(it.txn_date).format('DD MMM')} · <Amount value={it.amount} debitCredit={it.debit_credit} /> · currently {it.category}{it.own && ', your own answer'}
                   {devMode && it.similarity != null && ` · ${Math.round(it.similarity * 100)}% similar`}
                 </span>
               </span>

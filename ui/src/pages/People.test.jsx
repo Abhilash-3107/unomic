@@ -387,6 +387,16 @@ describe('People', () => {
     expect(await screen.findByText('Transactions Page')).toBeInTheDocument()
   })
 
+  it('says which payee someone is known by, and leads to their transactions without a match', async () => {
+    mockApi.get.mockResolvedValue([{ ...PEOPLE[0], upi: null, payees: ['meena verma'] }])
+    renderPeople()
+    await open('Meena')
+    fireEvent.click(screen.getByRole('button', { name: 'Matching and relationship' }))
+    expect(screen.getByText('meena verma')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'View 3 transactions' }))
+    expect(await screen.findByText('Transactions Page')).toBeInTheDocument()
+  })
+
   it('opens the add-person modal instead of an inline form', async () => {
     renderPeople()
     await waitFor(() => expect(screen.getByText('Meena')).toBeInTheDocument())

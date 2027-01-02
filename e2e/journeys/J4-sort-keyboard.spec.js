@@ -1305,9 +1305,11 @@ test.describe('J4 Who is this?', () => {
     // Nothing lies over the answers, and the row is still there.
     await expect(page.getByText(/^Categorised /)).toHaveCount(0)
     await expect(category).toBeVisible()
-    await question(page).getByRole('button', { name: 'family' }).click()
+    // Family says what they are already: one answer is left.
+    await expect(question(page).getByRole('button', { name: 'Friend' })).toHaveCount(0)
+    await question(page).getByRole('button', { name: 'Add as family' }).click()
     expect(await pointerClicks(), 'clicks for the category and the person').toBe(3)
-    await expect(page.getByText(/is in People as family, and \d+ other transactions? (was|were) updated\./)).toBeVisible()
+    await expect(page.getByText(/is in People as family\. \d+ transactions? (is|are) now Family\./)).toBeVisible()
     expect(page.url()).toContain('/transactions')
     for (const t of (await app.api.get('/transactions?limit=500&include=annotation')).filter((t) => t.counterparty_key === first.counterparty_key)) {
       expect([t.category, t.subcategory]).toEqual(['Transfers', 'Family'])
@@ -1315,6 +1317,22 @@ test.describe('J4 Who is this?', () => {
     await page.getByRole('button', { name: 'Undo', exact: true }).first().click()
     await expect.poll(async () => (await app.api.get('/people')).some((p) => p.name === 'Rahul Mehta')).toBe(false)
     await expect.poll(() => ledger(app)).toEqual(before)
+  })
+
+  test('one answer ties that payee and no shop whose name begins the same', async ({ page, app }) => {
+    const [first] = await strangerIn(app)
+    const before = await ledger(app)
+    await open(page, `/transactions?month=${first.txn_date.slice(0, 7)}`)
+    await page.locator(`[data-category-of="${first.id}"]`).click()
+    await choices(page).getByRole('option', { name: 'Transfers > Peer Transfer', exact: true }).last().click()
+    await question(page).getByLabel('Name').fill('Rahul')
+    await question(page).getByRole('button', { name: 'Landlord' }).click()
+    await expect(page.getByText(/^Rahul is in People as your landlord\. \d+ transactions? (is|are) now Peer Transfer\./)).toBeVisible()
+    const theirs = new Set((await app.api.get('/transactions?limit=500')).filter((t) => t.counterparty_key === first.counterparty_key).map((t) => t.id))
+    const others = (rows) => rows.filter((row) => !theirs.has(row.split(',')[0]))
+    expect(others(await ledger(app))).toEqual(others(before))
+    const person = (await app.api.get('/people')).find((p) => p.name === 'Rahul')
+    expect([person.upi, person.stats.matched]).toEqual([null, theirs.size])
   })
 
   test('the question is skipped with one press and not asked again about the same payee', async ({ page, app }) => {

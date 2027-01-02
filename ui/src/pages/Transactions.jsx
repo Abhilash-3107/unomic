@@ -33,8 +33,9 @@ import { shortName } from '../lib/text.js'
 import { categoryName } from '../lib/categoryName.js'
 import { labelOf } from '../lib/categoryOptions.js'
 import { isRealCategory } from '../lib/checkGroups.js'
-import { differing, othersMessage } from '../lib/samePayee.js'
-import { findWho, leftUnanswered, saveWho } from '../lib/who.js'
+import { differing, giveToOthers, othersMessage } from '../lib/samePayee.js'
+import { findWho, isFamily, labelAfter, whoMessage } from '../lib/who.js'
+import { useWho } from '../lib/useWho.js'
 
 const PAGE_SIZE = 500
 // The most the server gives at once.
@@ -149,6 +150,8 @@ function putBack({ scroller, rows }) {
     return
   }
 }
+
+const PERSON_ID = /^[0-9A-Z]{26}$/
 
 export default function Transactions() {
   const toast = useToast()
@@ -593,8 +596,15 @@ export default function Transactions() {
     // cold link the chip reads what the server calls the payee once rows load.
     setPayeeFilter(payeeKeys.length ? { keys: payeeKeys, name: location.state?.payeeName ?? null } : null)
     // A person label may ride along in navigation state so the chip reads as a
-    // name; on a cold link we only have the token, which is a fine chip label.
-    setPersonFilter(person ? { token: person, name: location.state?.personName ?? person } : null)
+    // name; on a cold link a match typed in People reads as itself, and an id is looked up.
+    const personName = location.state?.personName ?? (PERSON_ID.test(person ?? '') ? null : person)
+    setPersonFilter(person ? { token: person, name: personName } : null)
+    if (person && !personName) {
+      api.get('/people').then(people => {
+        const name = people.find(p => p.id === person)?.name
+        setPersonFilter(now => (now?.token === person ? { ...now, name } : now))
+      }).catch(() => {})
+    }
     setSearch(q ?? '')
     setDebouncedSearch(q ?? '') // skip the debounce so the load isn't briefly unfiltered
     if (m && m !== periodMonth) setMonth(m)
@@ -837,10 +847,25 @@ export default function Transactions() {
   const [box, setBox] = useState(null)
   const boxed = box && transactions.find(t => t.id === box.id)
   const boxNow = useRef(null)
+  const here = useRef(true)
+  useEffect(() => {
+    here.current = true
+    return () => { here.current = false }
+  }, [])
   boxNow.current = box?.id ?? null
   // "Who is this?" about an answer just given: { found, txn, label, said, changes, annotationId },
   // asked in the box of that row while it is open (`inBox`), else in a dialog.
-  const [who, setWho] = useState(null)
+  const { who, ask: askWho, skip: skipWho, answer: answerWho, drop: dropWho } = useWho({
+    onSkip: w => {
+      closeBoxOf(w)
+      sayAnswer(w.txn, w.said, w.changes)
+      offerOthers(w)
+    },
+    onAnswer: answeredWho,
+    onFail: (w, e) => sayAnswer(w.txn, `${w.said}${w.said.endsWith('.') ? '' : '.'} ${couldnt('save who it is', e)}`, w.changes, { type: 'error' }),
+    onLeave: w => sayAnswer(w.txn, w.said, w.changes),
+  })
+  const closeBoxOf = w => { if (w.inBox) setBox(open => (open?.id === w.txn.id ? null : open)) }
   const [propagate, setPropagate] = useState(null) // { annotationId, label, items }
   const [applying, setApplying] = useState(false)
   // What was undone, so that no message offers more about it.
@@ -849,21 +874,14 @@ export default function Transactions() {
 
   const sayAnswer = (txn, message, changes, options) => say(message, changes, { key: `category ${txn.id}`, ...options })
 
-  // Its row went while it was asked: the category stands as it was saved.
-  const whoGone = useRef(null)
-  whoGone.current = () => {
-    if (!who?.inBox) return
-    sayAnswer(who.txn, who.said, who.changes)
-    setWho(null)
-  }
-
   // A row drawn in another way after its answer has another button; a row that left has none.
   useLayoutEffect(() => {
     if (!box || box.anchor.isConnected) return
     const anchor = document.querySelector(`[data-category-of="${CSS.escape(box.id)}"]`)
     setBox(anchor && { ...box, anchor })
-    if (!anchor) whoGone.current()
-  }, [box, transactions, annotationMap])
+    // The category stands as it was saved.
+    if (!anchor) dropWho()
+  }, [box, transactions, annotationMap, dropWho])
 
   // One closed month or pair keeps its category here; its panel says why, and takes a pair apart.
   const choose = {
@@ -873,9 +891,9 @@ export default function Transactions() {
   }
 
   // The payee's others that the app put in another category: offered, never changed unasked.
-  async function offerOthers({ txn, annotationId, label, said, changes }) {
+  async function offerOthers({ txn, annotationId, label, said, changes, own = false }) {
     if (!annotationId) return
-    const items = await differing(annotationId, { samePayee: true })
+    const items = await differing(annotationId, { samePayee: true, own })
     if (!items.length || changes.some(id => undone.current.has(id))) return
     sayAnswer(txn, `${said}${said.endsWith('.') ? '' : '.'} ${othersMessage(items.length)}`, changes, {
       also: { label: 'Change them too', onClick: () => setPropagate({ annotationId, items, label: labelOf(label) }) },
@@ -909,7 +927,7 @@ export default function Transactions() {
     const found = await asking
     // Before that question nothing is said: the message would lie over its answers.
     if (found && boxNow.current === txn.id) {
-      setWho({ ...answer, found, inBox: true })
+      askWho({ ...answer, found, transactionIds: [txn.id], inBox: true })
       return
     }
     sayAnswer(txn, said, changes)
@@ -922,38 +940,31 @@ export default function Transactions() {
     applySavedAnnotation(txnId, saved)
     if (!asks) return
     const label = { category: saved.category, subcategory: saved.subcategory || null }
-    const found = await findWho(txnId, label)
-    if (found) setWho({ found, txn, label, said, changes, annotationId: saved.id })
-    else sayAnswer(txn, said, changes)
+    askOrSay(await findWho(txnId, label), { txn, label, said, changes, annotationId: saved.id })
   }
 
-  function closeWho() {
-    if (who.inBox) setBox(null)
-    setWho(null)
+  function askOrSay(found, answer, options) {
+    if (found && here.current) askWho({ ...answer, found, transactionIds: [answer.txn.id] })
+    else sayAnswer(answer.txn, answer.said, answer.changes, options)
   }
 
-  function skipWho() {
-    leftUnanswered(who.found)
-    closeWho()
-    sayAnswer(who.txn, who.said, who.changes)
-    offerOthers(who)
-  }
-
-  async function answerWho(answered) {
-    const { found, txn, label, said, changes } = who
-    const saved = await saveWho({ found, label, transactionIds: [txn.id] }, answered)
-    closeWho()
-    const first = labelOf(saved.label) === labelOf(label) ? said : `Categorised ${shortName(txn.payee || txn.raw_description)} as ${labelOf(saved.label)}`
-    // One Undo takes back the category and the person, the last made first.
-    sayAnswer(txn, `${first}${first.endsWith('.') ? '' : '.'} ${saved.message}`, [...changes, ...saved.changes])
+  // One Undo takes back the category and who it is, the last made first.
+  async function answeredWho(w, res) {
+    closeBoxOf(w)
+    const said = whoMessage(res)
+    const changes = [...w.changes, res.change_id].filter(Boolean)
+    sayAnswer(w.txn, said, changes)
+    const label = labelAfter(res)
     // Any of their other transactions may say something else now.
+    await refreshPayments([w.txn.id])
     announceDecided()
+    if (label && !res.stayed.length) offerOthers({ ...w, label, said, changes, own: true })
   }
 
   async function applyPropagation(ids) {
     setApplying(true)
     try {
-      const res = await api.post(`/annotations/${propagate.annotationId}/apply-to-similar`, { transaction_ids: ids })
+      const res = await giveToOthers(propagate, ids)
       say(`Fixed ${count(res.applied, 'similar transaction')}`, res.change_id)
       announceDecided(ids)
     } catch (e) {
@@ -1001,13 +1012,19 @@ export default function Transactions() {
   // `noted` is a note the panel saved on the same press: one Undo takes back both.
   async function confirmGuess(txn, annotation, noted) {
     try {
+      const label = { category: annotation.category, subcategory: annotation.subcategory || null }
+      const asking = findWho(txn.id, label)
       const res = await api.post(`/annotations/${annotation.id}/confirm`, { category: annotation.category })
       // The answer can settle others that waited on it: they are read again with it.
       const ids = [txn.id, ...(res.reevaluated ?? []).map(r => r.transaction_id)]
       closePanel()
       await refreshPayments(ids)
       const also = noted ? ` and ${noted.done} your note` : ''
-      say(`Confirmed ${shortName(txn.payee || txn.raw_description)} as ${annotation.category}${also}`, [noted?.changeId, res.change_id], { done: 'Back to a best guess' })
+      askOrSay(await asking, {
+        txn, label, annotationId: annotation.id,
+        said: `Confirmed ${shortName(txn.payee || txn.raw_description)} as ${annotation.category}${also}`,
+        changes: [noted?.changeId, res.change_id].filter(Boolean),
+      }, { done: 'Back to a best guess' })
       return true
     } catch (e) {
       // 409: the category changed under the panel. Show what it is now.
@@ -1203,7 +1220,7 @@ export default function Transactions() {
       label: `Payee: ${payeeFilter.name ?? transactions.find(t => t.payee_all)?.payee_all ?? payeeFilter.keys[0]}`,
       clear: () => setPayeeFilter(null),
     },
-    personFilter && { key: 'person', label: `Person: ${personFilter.name}`, clear: () => setPersonFilter(null) },
+    personFilter && { key: 'person', label: personFilter.name ? `Person: ${personFilter.name}` : 'One person', clear: () => setPersonFilter(null) },
   ].filter(Boolean)
 
   // A removed chip takes its button with it: focus goes to the chip now in its place, or to
@@ -1394,7 +1411,7 @@ export default function Transactions() {
           value={boxed.waiting_on_pair ? null : annotationMap[boxed.id]}
           onPick={label => answerFromBox(boxed, label)}
           onClose={who?.inBox ? skipWho : () => setBox(null)}
-          question={who?.inBox && <WhoIsThis shield found={who.found} onAnswer={answerWho} onSkip={skipWho} />}
+          question={who?.inBox && <WhoIsThis shield found={who.found} family={isFamily(who.label)} onAnswer={answerWho} onSkip={skipWho} />}
         >
           {boxed.waiting_on_pair && !boxed.waiting_reason && (
             <Button variant="ghost" size="sm" className="-ml-3" onClick={() => navigate(checkPath(null, monthOf(boxed.txn_date)))}>
@@ -1405,7 +1422,7 @@ export default function Transactions() {
       )}
       {who && !who.inBox && (
         <Dialog open size="sm" title="Who is this?" onClose={skipWho}>
-          <WhoIsThis found={who.found} onAnswer={answerWho} onSkip={skipWho} />
+          <WhoIsThis found={who.found} family={isFamily(who.label)} onAnswer={answerWho} onSkip={skipWho} />
         </Dialog>
       )}
       {propagate && (

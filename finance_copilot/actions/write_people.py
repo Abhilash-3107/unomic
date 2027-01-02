@@ -12,14 +12,28 @@ from pydantic import BaseModel, Field
 from finance_copilot.actions.errors import ActionError
 from finance_copilot.actions.registry import ActionInput, action, in_summary
 from finance_copilot.actions.write_common import PatchInput, count
+from finance_copilot.actions.write_labels import (
+    SetCategory,
+    Taught,
+    after_undo,
+    taught_many,
+    teach,
+)
+from finance_copilot.db.queries.annotations import get_annotation_by_transaction
+from finance_copilot.db.queries.common import dump_string_list
+from finance_copilot.db.queries.months import ids_touching_closed
 from finance_copilot.db.queries.people import (
     MIN_MATCH_LENGTH,
     create_person,
     delete_person,
     find_duplicate_person,
     get_person,
+    give_payee,
+    payee_token,
+    relationship_category,
     update_person,
 )
+from finance_copilot.db.queries.who import called, person_payee, whos_there
 
 
 def _clean(
@@ -55,7 +69,7 @@ def _categorise(conn: sqlite3.Connection, before: dict | None, person_id: str, c
         f"{'This transaction' if n == 1 else f'These {n} transactions'} will {what}."
         for n, what in ((found.left_out, "no longer count as spending or income"),
                         (found.counted, "count as spending or income again")) if n)
-    return _Saved(person_id=person_id, updated=found.updated, consequence=change.consequence or None)
+    return _Saved(person_id=person_id, updated=len(found.updated), changed=found.updated, consequence=change.consequence or None)
 
 
 def _with(updated: int) -> str:
@@ -69,6 +83,7 @@ class _Person(BaseModel):
 
 class _Saved(_Person):
     updated: int = Field(0, description="How many transactions already there were categorised because of it")
+    changed: list[str] = Field(default_factory=list, exclude=True)  # their ids
     consequence: str | None = Field(None, description="What that does to the figures, when it changes them")
 
 
@@ -126,6 +141,92 @@ class UpdatePerson:
         else:
             change.summary = f"Changed {in_summary(was)} in People{_with(saved.updated)}"
         return saved
+
+
+def _is(label: dict | None, category: str, subcategory: str | None) -> bool:
+    return label is not None and (label["category"], label["subcategory"]) == (category, subcategory)
+
+
+@action(name="name_payee", effect="write", summary="Say who a payee is; guesses on their transactions follow",
+        tier="change", destructive=False, idempotent=True)
+class NamePayee:
+    """The answer to "Who is this?", asked of transactions just put under transfers to people.
+
+    Who it is, the payee they are known by from now on, and the category that fits them are
+    one change. Of the transactions answered for, only a Peer Transfer becomes Family: any
+    other category was chosen on purpose, or elsewhere since."""
+    app_only = True
+
+    class Input(ActionInput):
+        transaction_ids: list[str] = Field(min_length=1)
+        name: str
+        relationship: str | None = None  # None: as it is in People
+
+    class Output(Taught):
+        person_id: str
+        moved: list[str]  # the transactions that have the person's category by this answer
+        stayed: list[dict]  # of those answered for, the ones with another, and which
+        consequence: str | None = None
+
+    after_undo = staticmethod(after_undo)
+
+    @staticmethod
+    def apply(conn, inp, change) -> NamePayee.Output:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT t.* FROM json_each(?) j JOIN transactions t ON t.id = j.value GROUP BY t.id ORDER BY MIN(j.key)",
+            (dump_string_list(inp.transaction_ids),))]
+        if not rows:
+            raise ActionError("not_found", "Transaction not found")
+        ids = [r["id"] for r in rows]
+        if person_payee(rows[0]) is None:
+            raise ActionError("invalid_input", "Nothing in this transaction says who it is with.")
+        name = " ".join(inp.name.split())
+        if not name:
+            raise ActionError("invalid_input", "Give the person a name.")
+
+        # Someone else who has the name typed, else whoever the payee was taken for.
+        known = called(conn, name) or whos_there(conn, rows[0])
+        relationship = inp.relationship or (known and known["relationship"])
+        if known and relationship == "family" and relationship_category(known["relationship"])[1] == "Family":
+            relationship = known["relationship"]  # a sister is family already, and said better
+        if known:
+            if name.casefold() == known["name"].casefold():
+                name = known["name"]  # as it is written in People
+            person_id = known["id"]
+            update_person(conn, person_id, name, known["upi"], relationship)
+        else:
+            person_id = create_person(conn, name, None, relationship)["id"]
+        for token in dict.fromkeys(payee_token(r) for r in rows):
+            if token is not None:
+                give_payee(conn, person_id, token)
+
+        category, subcategory = relationship_category(relationship)
+        frozen = ids_touching_closed(conn, ids)
+        relabel = [
+            t for t in ids if subcategory == "Family" and t not in frozen
+            and _is(get_annotation_by_transaction(conn, t), "Transfers", "Peer Transfer")]
+        if relabel:
+            SetCategory.answer(conn, relabel, {"category": category, "subcategory": subcategory}, change)
+        saved = _categorise(conn, known, person_id, change)
+        labels = {t: get_annotation_by_transaction(conn, t) for t in dict.fromkeys([*ids, *saved.changed])}
+        moved = [t for t, label in labels.items() if _is(label, category, subcategory)]
+        others, shown = _with(len(set(saved.changed) - set(ids))), in_summary(name)
+        if known is None:
+            change.summary = f"Added {shown} to People{others}"
+        elif known["name"] != name:
+            change.summary = f"Renamed {in_summary(known['name'])} to {shown}{others}"
+        else:
+            change.summary = f"Changed {shown} in People{others}"
+        return NamePayee.Output(
+            person_id=person_id, moved=moved, consequence=saved.consequence,
+            stayed=[{
+                "transaction_id": t, "category": labels[t] and labels[t]["category"],
+                "subcategory": labels[t] and labels[t]["subcategory"],
+            } for t in ids if t not in moved])
+
+    @staticmethod
+    def follow_up(conn, inp, out, change) -> None:
+        teach(conn, out, change, taught_many(inp.transaction_ids, change))
 
 
 @action(name="delete_person", effect="write", summary="Delete a person; groups keep the name",

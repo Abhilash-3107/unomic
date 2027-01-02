@@ -14,7 +14,12 @@ from finance_copilot.db.queries.accounts import account_labels
 from finance_copilot.db.queries.common import effective_category_sql
 from finance_copilot.db.queries.insights import _merge_merchant_keys
 from finance_copilot.db.queries.payee import payee_groups
-from finance_copilot.db.queries.people import _txn_vpa, list_people, person_token_matches
+from finance_copilot.db.queries.people import (
+    list_people,
+    match_tokens,
+    person_token_matches,
+    txn_vpa,
+)
 from finance_copilot.db.queries.transactions import _filter_conditions
 
 GROUPINGS = ("category", "payee", "month", "account", "person")
@@ -69,14 +74,14 @@ def _groups_of(conn: sqlite3.Connection, group_by: str, rows: list[sqlite3.Row])
         labels = account_labels(conn)
         return [[(r["account_id"], labels.get(r["account_id"], "Other statements"))] for r in rows]
     if group_by == "person":
-        people = [(p, (p["upi"] or "").strip().lower()) for p in list_people(conn)]
-        people = [(p, token) for p, token in people if token]
+        people = [(p, match_tokens(p)) for p in list_people(conn)]
+        people = [(p, tokens) for p, tokens in people if tokens]
         out = []
         for r in rows:
-            line, vpa = (r["raw_description"] or "").lower(), _txn_vpa(r["upi_meta"])
+            line, vpa = (r["raw_description"] or "").lower(), txn_vpa(r["upi_meta"])
             out.append([
-                (p["id"], p["name"]) for p, token in people
-                if person_token_matches(token, vpa, r["counterparty_key"], line)
+                (p["id"], p["name"]) for p, tokens in people
+                if any(person_token_matches(token, vpa, r["counterparty_key"], line) for token in tokens)
             ] or [(None, NO_PERSON)])
         return out
     if group_by == "payee":

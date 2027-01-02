@@ -3,14 +3,15 @@ from __future__ import annotations
 
 import sqlite3
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from fastapi import APIRouter, BackgroundTasks, Depends
+from pydantic import BaseModel, Field
 
-from finance_copilot.actions.write_common import still_there
+from finance_copilot.actions.write_common import after_response, still_there
 from finance_copilot.api.deps import get_db
 from finance_copilot.changes.engine import apply_now
 from finance_copilot.db.queries.groups import people_with_standing
-from finance_copilot.db.queries.people import get_person, relationship_category, suggest_person
+from finance_copilot.db.queries.people import get_person, payees_shown, relationship_category
+from finance_copilot.db.queries.who import suggest_person
 
 router = APIRouter()
 
@@ -50,11 +51,31 @@ def list_all(q: str = "", conn: sqlite3.Connection = Depends(get_db)):
 
 
 @router.get("/suggest")
-def suggest(transaction_id: str, name: str | None = None, conn: sqlite3.Connection = Depends(get_db)):
-    """A name and a match for whoever this transaction is with (empty texts when its line
-    names nobody), the person who matches it already or null, how many transactions the
-    match finds, and someone else in People with that name (or with `name`, as typed) or null."""
-    return still_there(suggest_person(conn, transaction_id, name), "Transaction")
+def suggest(transaction_id: str, conn: sqlite3.Connection = Depends(get_db)):
+    """Whether to ask who this transaction is with, and what to fill in: `payee` is null when
+    there is nobody to ask about (cash, a charge, a business). Then a name, the person it is
+    recognised as with already or null, and someone else in People with that name or null."""
+    return still_there(suggest_person(conn, transaction_id), "Transaction")
+
+
+class Who(BaseModel):
+    transaction_ids: list[str] = Field(min_length=1)
+    name: str
+    relationship: str | None = None
+
+
+@router.post("/who")
+def who(body: Who, background_tasks: BackgroundTasks, conn: sqlite3.Connection = Depends(get_db)):
+    """The answer to "Who is this?": the person, the payee they are known by and the category
+    that fits, as one change. `label` is that category, `moved` the transactions that have it
+    by this answer, and `stayed` those answered for that kept another, each with what it has."""
+    with after_response(background_tasks.add_task):
+        out, change_id = apply_now(conn, "name_payee", body.model_dump())
+    person = still_there(get_person(conn, out.person_id), "Person")
+    return {
+        "person": {key: person[key] for key in ("id", "name", "relationship")}, "label": _label(person),
+        "moved": out.moved, "stayed": out.stayed, "consequence": out.consequence, "change_id": change_id,
+    }
 
 
 class PersonUpdate(BaseModel):
@@ -71,7 +92,7 @@ def update(person_id: str, body: PersonUpdate, conn: sqlite3.Connection = Depend
     out, change_id = apply_now(conn, "update_person", {"person_id": person_id, **body.model_dump(exclude_unset=True)})
     person = still_there(get_person(conn, person_id), "Person")
     return {
-        **person, "change_id": change_id, "updated": out.updated, "consequence": out.consequence,
+        **person, "payees": payees_shown(person), "change_id": change_id, "updated": out.updated, "consequence": out.consequence,
         "label": _label(person),
     }
 

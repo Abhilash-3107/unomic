@@ -8,6 +8,7 @@ import RemoveSampleData from './RemoveSampleData.jsx'
 import RestorePoints from './RestorePoints.jsx'
 import { useDemoData } from '../contexts/DemoDataContext.jsx'
 import { couldnt } from '../lib/errors.js'
+import { forgetAsked } from '../lib/who.js'
 import { count } from '../lib/plural.js'
 
 // Data management (4.14): export (CSV/JSON), full DB backup and restore, and
@@ -77,6 +78,7 @@ export default function DataSettings() {
     setBusy('delete')
     try {
       const answer = await api.post('/data/delete-all', { delete_saved_copies: deleteCopies })
+      forgetAsked()
       // What was asked to be gone and is not: said in one message that stays until closed.
       const problems = []
       if (deleteCopies && answer.traces_left) {

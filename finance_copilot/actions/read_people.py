@@ -25,6 +25,7 @@ from finance_copilot.db.queries.groups import (
     people_with_standing,
 )
 from finance_copilot.db.queries.payee import with_payee
+from finance_copilot.db.queries.people import match_tokens, payees_shown
 
 _BALANCE = "What they owe the user. Negative: the user owes them"
 
@@ -48,7 +49,7 @@ class PersonRow(BaseModel):
 
 def _person_row(p: dict) -> PersonRow:
     return PersonRow(
-        id=p["id"], name=p["name"], relationship=p["relationship"], match=p["upi"], balance=p["balance"],
+        id=p["id"], name=p["name"], relationship=p["relationship"], match=", ".join([*payees_shown(p), *([p["upi"]] if p["upi"] else [])]) or None, balance=p["balance"],
         payments=p["stats"]["matched"], sent=p["stats"]["sent"], received=p["stats"]["received"],
     )
 
@@ -100,7 +101,7 @@ class GetPerson:
             for g in person["balance_by_group"]
         ]
         link = "#/people"
-        if (person["upi"] or "").strip():
+        if match_tokens(person):
             link, _ = ledger_link(conn, TransactionFilter(person=person["id"]))
         return GetPerson.Output(facts=PersonFacts(**_person_row(person).model_dump()), **capped(rows), link=link)
 

@@ -39,13 +39,13 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from finance_copilot.config import settings
-from finance_copilot.parsers.bank_identity import is_branch_code, without_banks
 from finance_copilot.parsers.description import (
     SHAPE_UNRECOGNIZED,
     channel_of,
     parse_description,
     without_channel,
 )
+from finance_copilot.parsers.line import BETWEEN_WORDS, CASH_OR_CHEQUE, DATES, names_someone
 
 # Long enough for any real name, short enough that a paste of a whole bank
 # line is a mistake the form can refuse.
@@ -163,100 +163,25 @@ def _merchants_of(conn: sqlite3.Connection, transaction_ids: list[str]) -> dict[
     return merchants
 
 
-# Words a bank prints about the way of paying. A line, or a merchant, made of nothing else
-# names nobody, so it groups nothing.
-_WAY_OF_PAYING = frozenset("""
-    ACCOUNT AC ACH ATM AUTO AUTOPAY BACS BANK BANKING BILL BY CARD CASH CHECK CHECKING CHEQUE CHQ CLEARING
-    CONTACTLESS CR CREDIT CURRENT DD DEBIT DEPOSIT DIRECT DR ECOM ECS FASTER FROM IB IMPS INSTANT INTERNAL
-    INWARD MANDATE MASTERCARD MERCHANT MOBILE NA NACH NEFT NETBANKING NONE NULL OF ON ONLINE ORDER OUTWARD OWN
-    PAID PAY PAYMENT PERSON POS PURCHASE RECEIVED RECURRING REF REFERENCE RTGS SALE SAVINGS SELF SENT SEPA
-    STANDING THE TO TRANSACTION TRANSFER TRF TFR TXN UNKNOWN UPI VIA VISA WIRE WITHDRAWAL XFER
-    INDIVIDUAL N/A P2A P2M P2P
-""".split())
-# Cash and cheques have no payee to group by, wherever the machine or the branch is.
-_CASH_OR_CHEQUE = re.compile(
-    r"(?<![A-Z])(ATM|ATW|NWD|CASHPOINT|CASH[ -]?(WITHDRAWAL|WDL|WD|DEPOSIT)|GELDAUTOMAT|BARGELD[A-Z]*|"
-    r"RETRAIT|CAJERO|CHEQUE|CHQ|CHECK\s*#?\s*\d+)(?![A-Z])", re.IGNORECASE)
-_MONTH = (r"(?:JAN(?:UARY)?|FEB(?:RUARY)?|MAR(?:CH)?|APR(?:IL)?|MAY|JUNE?|JULY?|AUG(?:UST)?|SEP(?:T(?:EMBER)?)?|"
-          r"OCT(?:OBER)?|NOV(?:EMBER)?|DEC(?:EMBER)?)")
-_DATES = re.compile(
-    r"\b\d{1,4}[./-]\d{1,2}[./-]\d{1,4}\b|\b\d{1,2}/\d{1,2}\b|\b\d{1,2}:\d{2}(?::\d{2})?\b|"
-    rf"\b\d{{1,2}}[ -]?{_MONTH}(?:[ -]?\d{{2,4}})?\b|\b{_MONTH}[ -]?\d{{1,4}}\b", re.IGNORECASE)
-_BETWEEN_WORDS = re.compile(r"[\s/|\\,;:#*_()\[\]-]+")
-
-
-def _names_someone(words: list[str]) -> bool:
-    return any(
-        len(word) > 1 and any(c.isalpha() for c in word) and word.upper().strip(".") not in _WAY_OF_PAYING
-        for word in words
-    )
-
-
 @lru_cache(maxsize=100_000)
 def _printed_line(raw_description: str | None) -> tuple[bool, str | None]:
     """(whether the line is cash or a cheque, the printed payee without what changes from
     one payment to the next: dates, and every word with three or more digits in it, which
     is a reference, a card, account or store number). No name left is None."""
-    if _CASH_OR_CHEQUE.search(raw_description or ""):
+    if CASH_OR_CHEQUE.search(raw_description or ""):
         return True, None
-    text = _DATES.sub(" ", printed_payee(raw_description))
+    text = DATES.sub(" ", printed_payee(raw_description))
     words = [
-        w for w in _BETWEEN_WORDS.split(text)
+        w for w in BETWEEN_WORDS.split(text)
         if sum(c.isdigit() for c in w) < 3 and w.strip(".Xx") and w.upper() not in ("REF", "REFERENCE", "ID")
     ]
-    return False, " ".join(words) if _names_someone(words) else None
-
-
-_BETWEEN_PARTS = re.compile(r"[/|:,;*-]")
-
-
-def is_way_of_paying(word: str) -> bool:
-    return word.upper().strip(".") in _WAY_OF_PAYING
-
-
-def printed_parts(raw_description: str | None) -> list[list[str]]:
-    """The words of each part of a line with no payee key, in order: a bank prints who it is
-    from and with, the banks and a note between marks. Dates and references are left out.
-    There is none for cash or a cheque."""
-    raw = raw_description or ""
-    if _CASH_OR_CHEQUE.search(raw):
-        return []
-    return [[w for w in part.split() if sum(c.isdigit() for c in w) < 3]
-            for part in _BETWEEN_PARTS.split(_DATES.sub(" ", raw))]
-
-
-def may_be_someone(words: list[str]) -> bool:
-    """Whether a part is more than a bank, a way of paying or a reference, however short."""
-    return _names_someone(without_banks(words))
-
-
-def line_parts(raw_description: str | None) -> list[list[str]]:
-    """The printed_parts that may be somebody."""
-    return [words for words in printed_parts(raw_description) if may_be_someone(words)]
-
-
-def says_something(words: list[str]) -> bool:
-    """Whether a part holds any word but a way of paying, a reference or a branch code: a
-    bank's written name does."""
-    return _names_someone([w for w in words if not is_branch_code(w)])
-
-
-def name_in_line(raw_description: str | None) -> str | None:
-    """Who a line with no payee key is with, as printed: the first it names, without the
-    words about the way of paying around it. None when it names nobody."""
-    for words in line_parts(raw_description):
-        while is_way_of_paying(words[0]):
-            words = words[1:]
-        while is_way_of_paying(words[-1]):
-            words = words[:-1]
-        return " ".join(words)
-    return None
+    return False, " ".join(words) if names_someone(words) else None
 
 
 def _merchant_name(merchant: str | None) -> str | None:
     """A merchant that names somebody, spaces collapsed, else None."""
     words = (merchant or "").split()
-    return " ".join(words) if _names_someone([p for w in words for p in _BETWEEN_WORDS.split(w)]) else None
+    return " ".join(words) if names_someone([p for w in words for p in BETWEEN_WORDS.split(w)]) else None
 
 
 def _most_common(names: Counter) -> str:

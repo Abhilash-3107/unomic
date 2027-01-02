@@ -1,6 +1,6 @@
 import { api } from './api.js'
 import { labelOf } from './categoryOptions.js'
-import { couldnt } from './errors.js'
+import { inTime } from './inTime.js'
 import { count } from './plural.js'
 import { readStored, writeStored } from './storage.js'
 import { shortName } from './text.js'
@@ -9,12 +9,12 @@ import { shortName } from './text.js'
 
 const PEOPLE_LABELS = ['Peer Transfer', 'Family']
 export const asksWho = label => label?.category === 'Transfers' && PEOPLE_LABELS.includes(label.subcategory)
+export const isFamily = label => asksWho(label) && label.subcategory === 'Family'
 
 // The payees it was asked about and left unanswered, for this browser. Kept as numbers worked
-// out from the name, so that no name stays behind here when the data is deleted.
+// out from the payee, so that no name stays behind here.
 const ASKED_KEY = 'fc_who_asked'
 const ASKED_MAX = 1000
-const payeeOf = found => found.match || found.transactionId
 function numberOf(text) {
   let [a, b] = [0xdeadbeef, 0x41c6ce57]
   for (const char of text) {
@@ -24,35 +24,34 @@ function numberOf(text) {
   return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`
 }
 const askedBefore = () => (readStored(ASKED_KEY) ?? '').split(' ').filter(Boolean)
-export function leftUnanswered(found) {
+export function leftUnanswered({ payee }) {
   const asked = askedBefore()
-  const payee = numberOf(payeeOf(found))
-  if (!asked.includes(payee)) writeStored(ASKED_KEY, [...asked, payee].slice(-ASKED_MAX).join(' '))
+  const number = numberOf(payee)
+  if (!asked.includes(number)) writeStored(ASKED_KEY, [...asked, number].slice(-ASKED_MAX).join(' '))
 }
-
-const suggest = (transactionId, name) => api.get(`/people/suggest?${new URLSearchParams({
-  transaction_id: transactionId, ...(name && { name }),
-})}`)
-
-/** Someone else in People with the name typed, or null. */
-export const findNamesake = (found, name) => suggest(found.transactionId, name).then(r => r?.namesake ?? null)
+/** After "Delete all data". */
+export const forgetAsked = () => writeStored(ASKED_KEY, null)
 
 /**
- * What to ask about a transaction just put in `label`, or null when there is nothing to ask:
- * it is no transfer to a person, the payee is known already, or it was asked before. Only an
- * offer hangs on it, so a failure is null too.
+ * What to ask about a transaction just put in `label`: { payee, name, existing, namesake },
+ * or null when there is nothing to ask. It is no transfer to a person, its line names nobody,
+ * the payee is known already, or it was asked before. Only an offer hangs on it, so a failure,
+ * or an answer that is too long in coming, is null too.
  */
 export async function findWho(transactionId, label) {
   if (!asksWho(label)) return null
-  try {
-    const found = await suggest(transactionId)
-    if (typeof found?.match !== 'string' || found.existing?.relationship) return null
-    const who = { ...found, transactionId }
-    return askedBefore().includes(numberOf(payeeOf(who))) ? null : who
-  } catch {
-    return null
-  }
+  const found = await inTime(api.get(`/people/suggest?${new URLSearchParams({ transaction_id: transactionId })}`))
+  if (!found?.payee || found.existing?.relationship) return null
+  return askedBefore().includes(numberOf(found.payee)) ? null : found
 }
+
+/** Save the answer: who it is, and the category that fits them, as one change. */
+export const nameWho = (transactionIds, { name, relationship }) =>
+  api.post('/people/who', { transaction_ids: transactionIds, name, relationship })
+
+/** What the person filter of Transactions takes: their id when they are known by payees, else
+ * the match typed in People; null when nothing finds them. */
+export const personToken = person => (person.payees?.length ? person.id : person.upi || null)
 
 /** "as a friend", "as your landlord"; nothing for no one in particular. */
 export function asWords(relationship) {
@@ -61,44 +60,19 @@ export function asWords(relationship) {
   return ` as ${['friend', 'colleague'].includes(relationship) ? 'a' : 'your'} ${relationship}`
 }
 
-/**
- * Save the answer: the person, and then the category that fits them on the transactions it was
- * asked about, which hold the person's own answer by now and so follow nobody. `person` is the
- * one in People it is, or null to add one. Rejects when the person could not be saved. Returns
- * { changes, label, message }: the changes in the order they were made, which is how an undo
- * wants them.
- */
-export async function saveWho({ found, label, transactionIds }, { person, name, relationship }) {
-  const saved = person
-    ? await api.patch(`/people/${person.id}`, {
-      relationship,
-      ...(person.id === found.existing?.id ? { name } : found.match && { upi: found.match }),
-    })
-    : await api.post('/people', { name, upi: found.match || null, relationship })
-  const changes = [saved.change_id]
-  const fits = saved.label ?? label
-  let [now, failed] = [label, '']
-  if (labelOf(fits) !== labelOf(label)) {
-    try {
-      const res = await api.post('/annotations/bulk-label', {
-        transaction_ids: transactionIds,
-        label: fits,
-        seen: transactionIds.map(id => ({
-          transaction_id: id, category: label.category, subcategory: label.subcategory, source: 'manual',
-        })),
-      })
-      changes.push(res.change_id)
-      now = fits
-    } catch (e) {
-      failed = ` ${couldnt(`change this to ${labelOf(fits)}`, e)}`
-    }
-  }
-  const n = saved.updated ?? 0
-  const others = n ? `, and ${count(n, 'other transaction')} ${n === 1 ? 'was' : 'were'} updated` : ''
-  return {
-    changes: changes.filter(Boolean),
-    label: now,
-    message: `${shortName(saved.name ?? name)} is in People${asWords(relationship)}${others}.`
-      + `${saved.consequence ? ` ${saved.consequence}` : ''}${failed}`,
-  }
+/** The category the transactions answered for have after an answer, or null with none. */
+export const labelAfter = res => (res.stayed.length ? (res.stayed[0].category ? res.stayed[0] : null) : res.label)
+
+/** What an answer did: who is in People, and how many transactions have their category now. */
+export function whoMessage({ person, label, moved, stayed, consequence }) {
+  const kept = stayed.length === 1 ? 'This transaction' : `${stayed.length} of these`
+  const now = labelAfter({ stayed, label })
+  return [
+    `${shortName(person.name)} is in People${asWords(person.relationship)}.`,
+    moved.length > 0 && `${count(moved.length, 'transaction')} ${moved.length === 1 ? 'is' : 'are'} now ${label.subcategory ?? label.category}.`,
+    stayed.length > 0 && (now
+      ? `${kept} ${stayed.length === 1 ? 'is' : 'are'} in ${labelOf(now)}.`
+      : `${kept} ${stayed.length === 1 ? 'has' : 'have'} no category.`),
+    consequence,
+  ].filter(Boolean).join(' ')
 }

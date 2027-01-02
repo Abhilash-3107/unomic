@@ -58,6 +58,7 @@ from finance_copilot.pipeline.embed import (
 from finance_copilot.pipeline.pairing import pair_transfers
 from finance_copilot.pipeline.review_queue import group_review_queue, take_whole_groups
 from finance_copilot.pipeline.sources import MACHINE_SOURCES as _MACHINE_SOURCES
+from finance_copilot.pipeline.sources import VERIFIED_SOURCES as _VERIFIED_SOURCES
 from finance_copilot.pipeline.suggestions import attach_suggestions
 
 logger = logging.getLogger(__name__)
@@ -608,12 +609,14 @@ def bulk_set_category(
 
 class ApplySimilarRequest(BaseModel):
     transaction_ids: list[str]
+    own: bool = False  # the person's earlier answers too
 
 
 @router.get("/{annotation_id}/similar")
 def similar_candidates(
     annotation_id: str,
     same_payee: bool = False,
+    own: bool = False,
     conn: sqlite3.Connection = Depends(get_db),
 ):
     """Machine-labeled neighbours of this annotation's transaction, for bulk fix-up.
@@ -622,7 +625,8 @@ def similar_candidates(
     machine-sourced annotation whose transaction is either ≥ apply_similar_floor
     cosine-similar or shares the same UPI counterparty identity. Human-sourced
     annotations are never offered for overwriting. `same_payee` keeps to transactions of
-    the payee in the same direction, and compares no text.
+    the payee in the same direction, and compares no text. With `own` the person's earlier
+    answers are listed too, each marked `own`, for a list they tick themselves.
     """
     ann = get_annotation(conn, annotation_id)
     if ann is None:
@@ -674,12 +678,14 @@ def similar_candidates(
     out = []
     frozen = ids_touching_closed(conn, [r["transaction_id"] for r in rows])
     for r in rows:
-        if r["source"] not in _MACHINE_SOURCES or r["transaction_id"] in frozen:
+        mine = r["source"] in _VERIFIED_SOURCES
+        if not (r["source"] in _MACHINE_SOURCES or (own and mine)) or r["transaction_id"] in frozen:
             continue
         if same_payee and r["debit_credit"] != txn["debit_credit"]:
             continue
         item = dict(r)
         item["similarity"] = candidate_ids.get(r["transaction_id"])
+        item["own"] = mine
         item["differs"] = (
             r["category"] != ann["category"] or r["subcategory"] != ann.get("subcategory")
         )
@@ -705,7 +711,8 @@ def apply_to_similar(
     """
     with after_response(background_tasks.add_task):
         out, change_id = apply_now(
-            conn, "apply_to_similar", {"annotation_id": annotation_id, "transaction_ids": body.transaction_ids})
+            conn, "apply_to_similar", {
+                "annotation_id": annotation_id, "transaction_ids": body.transaction_ids, "own": body.own})
     return {"applied": out.applied, "skipped": out.skipped, "change_id": change_id}
 
 

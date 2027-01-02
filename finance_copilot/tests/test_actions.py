@@ -105,7 +105,7 @@ class TestRegistry:
         assert surface == {
             "add_note": ("write", ["note", "transaction_id"]),
             "ask_about_transactions": ("read", ["transaction_ids"]),
-            "apply_to_similar": ("write", ["annotation_id", "transaction_ids"]),
+            "apply_to_similar": ("write", ["annotation_id", "own", "transaction_ids"]),
             "confirm_guess": ("write", ["guesses_only", "items"]),
             "forget_payee": ("write", ["counterparty_key", "direction"]),
             "pair_movements": ("write", ["transaction_id", "with_transaction_id"]),
@@ -116,6 +116,7 @@ class TestRegistry:
             "unsnooze": ("write", []),
             "rename_transaction": ("write", ["name", "transaction_id"]),
             "add_person": ("write", ["name", "relationship", "upi"]),
+            "name_payee": ("write", ["name", "relationship", "transaction_ids"]),
             "add_to_group": ("write", ["group_id", "people", "role", "transaction_id", "txn_type"]),
             "apply_rule": ("write", ["rule_id", "skip_transaction_ids"]),
             "clear_statement_labels": ("write", ["statement_id"]),

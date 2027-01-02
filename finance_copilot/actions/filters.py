@@ -158,10 +158,11 @@ _MATCHES_NOTHING = "\x00@"
 
 
 def _match_text(conn: sqlite3.Connection, person_id: str) -> str | None:
+    """What the `person` filter takes for them: their match, or their id when they are known by payees."""
     person = get_person(conn, person_id)
     if person is None:
         raise ActionError("not_found", f"There is no person with the id {person_id!r}. list_people has them.")
-    return (person["upi"] or "").strip() or None
+    return person["id"] if person["payees"] else (person["upi"] or "").strip() or None
 
 
 def _known_names(conn: sqlite3.Connection, asked: list[str], column: str, level: str, always: str) -> list[str]:

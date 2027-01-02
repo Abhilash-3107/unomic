@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { asWords, findNamesake } from '../lib/who.js'
+import { asWords } from '../lib/who.js'
 import { couldnt } from '../lib/errors.js'
 import { appeared } from '../lib/strayPress.js'
 import { capCharacters } from '../lib/text.js'
@@ -8,7 +8,6 @@ import { Button, Field, Input } from './ui'
 
 const RELATIONSHIPS = ['friend', 'family', 'colleague', 'landlord', 'other']
 const MAX_NAME = 80
-const LOOK_UP_MS = 250
 const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
 // Over the page, under the box: a press beside the question only leaves it, as it would in a
@@ -26,19 +25,19 @@ function Shield({ onPress }) {
 
 /**
  * "Who is this?", for a payee just put under transfers to people. One press on what they are
- * answers, one press skips. Its title is the box's or the dialog's it stands in.
+ * answers, one press skips. After Family they have said what this is, so there is one button.
+ * Its title is the box's or the dialog's it stands in.
  *
  * - found: what findWho (lib/who.js) gave.
- * - onAnswer({ person, name, relationship }): saves it and returns a promise. `person` is who
- *   in People it is, or null for someone new. Rejected, the question says why and stays.
+ * - family: the category they chose is Family.
+ * - onAnswer({ name, relationship }): saves it and returns a promise. Rejected, the question
+ *   says why and stays.
  * - onSkip: also for a press beside it, with `shield`.
  * - shield: it stands in a box that is no dialog.
  */
-export default function WhoIsThis({ found, onAnswer, onSkip, shield = false }) {
-  const { existing } = found
+export default function WhoIsThis({ found, family = false, onAnswer, onSkip, shield = false }) {
+  const { existing, namesake } = found
   const [name, setName] = useState(existing?.name ?? found.name)
-  // Who in People has the name in the field: { name, person }.
-  const [looked, setLooked] = useState({ name: found.name, person: found.namesake })
   const [saving, setSaving] = useState(null)
   const [error, setError] = useState(null)
   const busy = useRef(false)
@@ -52,17 +51,8 @@ export default function WhoIsThis({ found, onAnswer, onSkip, shield = false }) {
   useEffect(() => { appeared(); return appeared }, [])
 
   const typed = name.trim()
-  useEffect(() => {
-    if (existing || !typed || same(typed, looked.name)) return undefined
-    let stale = false
-    const timer = setTimeout(() => {
-      findNamesake(found, typed).then(person => { if (!stale) setLooked({ name: typed, person }) }, () => {})
-    }, LOOK_UP_MS)
-    return () => { stale = true; clearTimeout(timer) }
-  }, [existing, typed, looked, found])
-
-  const namesake = !existing && same(typed, looked.name) ? looked.person : null
-  const known = existing ?? (namesake?.can_take_match ? namesake : null)
+  const known = existing ?? (namesake && same(typed, namesake.name) ? namesake : null)
+  const renames = existing && typed && !same(typed, existing.name)
   // What they are already may be none of these ("dad").
   const choices = known?.relationship && !RELATIONSHIPS.includes(known.relationship)
     ? [known.relationship, ...RELATIONSHIPS] : RELATIONSHIPS
@@ -78,14 +68,7 @@ export default function WhoIsThis({ found, onAnswer, onSkip, shield = false }) {
     setSaving(relationship)
     setError(null)
     try {
-      let person = known
-      // Pressed before the name just typed was looked up.
-      if (!existing && !same(typed, looked.name)) {
-        const other = await findNamesake(found, typed)
-        setLooked({ name: typed, person: other })
-        person = other?.can_take_match ? other : null
-      }
-      await onAnswer({ person, name: typed, relationship })
+      await onAnswer({ name: typed, relationship })
     } catch (e) {
       setError(couldnt('save that', e))
       busy.current = false
@@ -93,6 +76,17 @@ export default function WhoIsThis({ found, onAnswer, onSkip, shield = false }) {
     }
   }
   const skip = () => { if (!busy.current) onSkip() }
+  const answerButton = (relationship, words) => (
+    <Button
+      key={relationship}
+      size="sm"
+      loading={saving === relationship}
+      aria-disabled={saving ? true : undefined}
+      onClick={() => answer(relationship)}
+    >
+      {words}
+    </Button>
+  )
 
   return (
     <div ref={root} tabIndex={-1} role="group" aria-label="Who is this?" aria-busy={saving ? true : undefined} className="focus:outline-none">
@@ -107,23 +101,17 @@ export default function WhoIsThis({ found, onAnswer, onSkip, shield = false }) {
         />
       </Field>
       <p role="status" className="text-sm text-muted">
-        {known && <span className="mt-1.5 block">Already in People{asWords(known.relationship)}. Your answer goes to them.</span>}
-        {namesake && !known && <span className="mt-1.5 block">Someone else in People has this name, found by another match.</span>}
+        {renames
+          ? <span className="mt-1.5 block break-words">This renames {existing.name} in People.</span>
+          : known && <span className="mt-1.5 block">Already in People{asWords(known.relationship)}. Your answer goes to them.</span>}
       </p>
-      <div role="group" aria-label="What they are to you" className="mt-3 flex flex-wrap gap-2">
-        {choices.map(relationship => (
-          <Button
-            key={relationship}
-            size="sm"
-            loading={saving === relationship}
-            aria-disabled={saving ? true : undefined}
-            onClick={() => answer(relationship)}
-            className="capitalize"
-          >
-            {relationship}
-          </Button>
-        ))}
-      </div>
+      {family
+        ? <div className="mt-3">{answerButton('family', 'Add as family')}</div>
+        : (
+          <div role="group" aria-label="What they are to you" className="mt-3 flex flex-wrap gap-2">
+            {choices.map(relationship => answerButton(relationship, relationship[0].toUpperCase() + relationship.slice(1)))}
+          </div>
+        )}
       <Button
         size="sm"
         variant="ghost"

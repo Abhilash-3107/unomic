@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent, within, waitFor, act } from '@testing-library/react'
+import { cleanup, render, screen, fireEvent, within, waitFor, act } from '@testing-library/react'
 import { MemoryRouter } from '../test/router.jsx'
 
 const { mockApi } = vi.hoisted(() => ({ mockApi: { get: vi.fn(), post: vi.fn(), patch: vi.fn() } }))
@@ -564,9 +564,15 @@ describe('Who is this?', () => {
   const PEER = { category: 'Transfers', subcategory: 'Peer Transfer' }
   const FAMILY = { category: 'Transfers', subcategory: 'Family' }
   let posts
+  let answered
   beforeEach(() => {
+    toast.clear = vi.fn()
     localStorage.clear()
     posts = []
+    answered = body => Promise.resolve({
+      person: { id: 'p1', name: body.name, relationship: body.relationship }, label: body.relationship === 'family' ? FAMILY : PEER,
+      moved: [...body.transaction_ids, 'x1', 'x2'], stayed: [], consequence: null, change_id: 'person',
+    })
     const get = mockApi.get.getMockImplementation()
     mockApi.get.mockImplementation(path => {
       if (path === '/categories') {
@@ -574,7 +580,7 @@ describe('Who is this?', () => {
           { id: 1, name: 'Transfers', parent_id: null }, { id: 2, name: 'Peer Transfer', parent_id: 1 }, { id: 3, name: 'Family', parent_id: 1 },
         ])
       }
-      if (path.startsWith('/people/suggest')) return Promise.resolve({ name: 'Moreau', match: 'moreau', existing: null, matches: 3, namesake: null })
+      if (path.startsWith('/people/suggest')) return Promise.resolve({ payee: '=moreau', name: 'Moreau', existing: null, namesake: null })
       return get(path)
     })
     mockApi.post.mockImplementation((path, body) => {
@@ -583,7 +589,11 @@ describe('Who is this?', () => {
         queue = queue.filter(it => !body.transaction_ids.includes(it.transaction_id))
         return Promise.resolve({ updated: 1, reevaluated: [], change_id: `label ${body.label.subcategory}` })
       }
-      if (path === '/people') return Promise.resolve({ ...body, id: 'p1', change_id: 'person', updated: 2, consequence: null, label: body.relationship === 'family' ? FAMILY : PEER })
+      if (path === '/people/who') return answered(body)
+      if (path === '/annotations/confirm-guesses') {
+        queue = queue.filter(it => !body.items.some(i => i.transaction_id === it.transaction_id))
+        return Promise.resolve({ updated: body.items.length, reevaluated: [], change_id: 'yes' })
+      }
       return Promise.resolve({ restored: 1 })
     })
   })
@@ -607,6 +617,7 @@ describe('Who is this?', () => {
     expect(row('MOREAU')).toBeInTheDocument()
     // The message would lie over the answers, so it waits for the question.
     expect(toast).not.toHaveBeenCalled()
+    expect(toast.clear).toHaveBeenCalledWith()
     await press('Skip')
     expect(toast.mock.calls.at(-1)[0]).toMatch(/^Categorised as Transfers > Peer Transfer/)
     expect(toast.mock.calls.at(-1)[2].action.label).toBe('Undo')
@@ -615,17 +626,15 @@ describe('Who is this?', () => {
   it('answers with one press, and one Z takes back the category and the person, last made first', async () => {
     await renderCheck()
     await pick('MOREAU')
-    await press('family')
-    expect(posts.map(p => p[0])).toEqual(['/annotations/bulk-label', '/people', '/annotations/bulk-label'])
-    expect(posts[2][1]).toMatchObject({ transaction_ids: ['t5'], label: FAMILY })
+    await press('Family')
+    expect(posts.map(p => p[0])).toEqual(['/annotations/bulk-label', '/people/who'])
+    expect(posts[1][1]).toEqual({ transaction_ids: ['t5'], name: 'Moreau', relationship: 'family' })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.queryByRole('listitem', { name: 'MOREAU' })).not.toBeInTheDocument()
-    expect(toast.mock.calls.at(-1)[0]).toBe('Categorised as Transfers > Family. Moreau is in People as family, and 2 other transactions were updated.')
+    expect(toast.mock.calls.at(-1)[0]).toBe('Moreau is in People as family. 3 transactions are now Family.')
     await waitFor(() => expect(row('MYSTERY')).toHaveFocus())
     await act(async () => { fireEvent.keyDown(window, { key: 'z' }) })
-    expect(posts.slice(3).map(p => p[0])).toEqual([
-      '/changes/label Family/undo', '/changes/person/undo', '/changes/label Peer Transfer/undo',
-    ])
+    expect(posts.slice(2).map(p => p[0])).toEqual(['/changes/person/undo', '/changes/label Peer Transfer/undo'])
   })
 
   it('goes with one press of Skip, or beside it, and is not asked again', async () => {
@@ -656,10 +665,78 @@ describe('Who is this?', () => {
     await act(async () => { fireEvent.keyDown(window, { key: 'Enter' }) })
     expect(screen.getByRole('dialog', { name: 'Who is this?' })).toBeInTheDocument()
     expect(screen.queryByRole('group', { name: /Payment to/ })).not.toBeInTheDocument()
-    await press('friend')
-    expect(posts.map(p => p[0])).toEqual(['/annotations/bulk-label', '/people'])
+    await press('Friend')
+    expect(posts.map(p => p[0])).toEqual(['/annotations/bulk-label', '/people/who'])
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(toast.mock.calls.at(-1)[2].action.changes).toEqual(['label Peer Transfer', 'person'])
+  })
+
+  const guess = (category = 'Transfers', subcategory = 'Peer Transfer') => queue.map(it => (it.group_key?.startsWith('MOREAU') ? { ...it, category, subcategory } : it))
+
+  it('is asked after a single Yes too, with what was saved in the row, and never after Confirm many', async () => {
+    queue = sixAndMore()
+    queue = guess()
+    await renderCheck()
+    const item = row('MOREAU')
+    await act(async () => { fireEvent.click(within(item).getByRole('button', { name: 'Yes' })) })
+    expect(screen.getByRole('dialog', { name: 'Who is this?' })).toBeInTheDocument()
+    expect(row('MOREAU')).toHaveTextContent('Peer Transfer')
+    expect(row('MOREAU')).not.toHaveTextContent('?')
+    expect(within(row('MOREAU')).queryByRole('button', { name: 'Yes' })).not.toBeInTheDocument()
+    await press('Friend')
+    expect(posts.map(p => p[0])).toEqual(['/annotations/confirm-guesses', '/people/who'])
+    expect(toast.mock.calls.at(-1)[2].action.changes).toEqual(['yes', 'person'])
+    await waitFor(() => expect(row('MYSTERY')).toHaveFocus())
+    posts.length = 0
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Confirm \d/ })) })
+    expect(posts).toHaveLength(1)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('has one answer after Family', async () => {
+    await renderCheck()
+    const option = await within(await openBox('MOREAU')).findByRole('option', { name: 'Transfers > Family' })
+    await act(async () => { fireEvent.click(option) })
+    expect(within(screen.getByRole('dialog')).getAllByRole('button').map(b => b.textContent)).toEqual(['Add as family', 'Skip'])
+  })
+
+  it('stays while it saves, whatever asks it to close, and says why when it was not saved', async () => {
+    let refuse
+    answered = () => new Promise((_, reject) => { refuse = reject })
+    await renderCheck()
+    await pick('MOREAU')
+    await press('Friend')
+    const box = screen.getByRole('dialog', { name: 'Who is this?' })
+    fireEvent.keyDown(box, { key: 'Escape' })
+    fireEvent.click(document.querySelector('[data-who-shield]'))
+    expect(screen.getByRole('dialog', { name: 'Who is this?' })).toBeInTheDocument()
+    await act(async () => { refuse(new Error('down')) })
+    expect(within(screen.getByRole('dialog')).getByLabelText('Name')).toHaveAccessibleDescription(/Couldn't save that/)
+    expect(localStorage.getItem('fc_who_asked')).toBeNull()
+  })
+
+  it('gives the message with its Undo when the page is left with the question open', async () => {
+    await renderCheck()
+    await pick('MOREAU')
+    await act(async () => { cleanup() })
+    expect(toast.mock.calls.at(-1)[0]).toMatch(/^Categorised as Transfers > Peer Transfer/)
+    expect(toast.mock.calls.at(-1)[2].action.label).toBe('Undo')
+  })
+
+  it("offers the payee's others after an answer, the person's own earlier ones with them", async () => {
+    const get = mockApi.get.getMockImplementation()
+    const other = { transaction_id: 'x9', payee: 'MOREAU', txn_date: '2026-09-04', amount: 90, debit_credit: 'debit', category: 'Shopping', differs: true, own: true }
+    mockApi.get.mockImplementation(path => (path.includes('/similar') ? Promise.resolve(path.includes('own=true') ? [other] : []) : get(path)))
+    await renderCheck()
+    await pick('MOREAU')
+    await press('Friend')
+    await waitFor(() => expect(toast.mock.calls.at(-1)[0]).toMatch(/^Moreau is in People as a friend\. 3 transactions are now Peer Transfer\. 1 other .*in another category\.$/))
+    const { also, action } = toast.mock.calls.at(-1)[2]
+    expect(action.changes).toEqual(['label Peer Transfer', 'person'])
+    await act(async () => { also.onClick() })
+    expect(screen.getByText(/currently Shopping, your own answer/)).toBeInTheDocument()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Apply to 1 transaction' })) })
+    expect(posts.at(-1)[1]).toEqual({ transaction_ids: ['x9'], own: true })
   })
 })
 

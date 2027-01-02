@@ -1,6 +1,6 @@
 import { Fragment } from 'react'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
+import { cleanup, render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import { Routes, Route, useNavigate, useLocation } from 'react-router-dom'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from '../test/router.jsx'
@@ -48,6 +48,7 @@ import { PeriodProvider } from '../contexts/PeriodContext.jsx'
 import { AnnotationJobProvider } from '../contexts/AnnotationJobContext.jsx'
 import { MonthStatesProvider } from '../contexts/MonthStatesContext.jsx'
 import { DevModeOn } from '../test/devMode.jsx'
+import { announceDecided } from '../lib/undone.js'
 import Transactions from './Transactions.jsx'
 
 const KOTAK = { id: 'acc_k', account_label: 'Kotak savings', statement_count: 2 }
@@ -1292,7 +1293,7 @@ describe('the category of a row', () => {
       if (path === '/categories') return Promise.resolve(TREE)
       if (path === '/months') return Promise.resolve({ months: [{ month: '2026-10', state: 'closed' }], current: '2026-11' })
       if (path.includes('/similar')) return Promise.resolve(others)
-      if (path.startsWith('/people/suggest')) return Promise.resolve({ name: 'Payee', match: 'payee', existing: null, matches: 1, namesake: null })
+      if (path.startsWith('/people/suggest')) return Promise.resolve({ payee: '=payee', name: 'Payee', existing: null, namesake: null })
       if (/^\/transactions\/t\d$/.test(path)) return Promise.resolve(rows.find(t => path.endsWith(t.id)))
       if (path.startsWith('/transactions?')) return Promise.resolve(rows)
       return base(path)
@@ -1302,7 +1303,15 @@ describe('the category of a row', () => {
         rows = rows.map(t => (body.transaction_ids.includes(t.id) ? { ...t, ...body.label, source: 'manual', guess: false, waiting_on_pair: false } : t))
         return Promise.resolve({ updated: 1, reevaluated: [], change_id: `label ${body.label.subcategory ?? body.label.category}` })
       }
-      if (path === '/people') return Promise.resolve({ ...body, id: 'p', change_id: 'person', updated: 0, consequence: null, label: { category: 'Transfers', subcategory: 'Family' } })
+      if (path === '/people/who') {
+        const label = { category: 'Transfers', subcategory: body.relationship === 'family' ? 'Family' : 'Peer Transfer' }
+        rows = rows.map(t => (body.transaction_ids.includes(t.id) ? { ...t, ...label } : t))
+        return Promise.resolve({
+          person: { id: 'p', name: body.name, relationship: body.relationship }, label,
+          moved: body.transaction_ids, stayed: [], consequence: null, change_id: 'person',
+        })
+      }
+      if (path.endsWith('/confirm')) return Promise.resolve({ reevaluated: [], change_id: 'yes' })
       return Promise.resolve({ restored: 1, transactions: [] })
     })
   })
@@ -1392,14 +1401,14 @@ describe('the category of a row', () => {
     await pick(await open('t4'), 'Transfers > Peer Transfer')
     const box = screen.getByRole('dialog', { name: 'Who is this?' })
     expect(toastSpy).not.toHaveBeenCalled() // it would lie over the answers
-    await act(async () => { fireEvent.click(within(box).getByRole('button', { name: 'family' })) })
-    expect(posted()).toEqual(['/annotations/bulk-label', '/people', '/annotations/bulk-label'])
+    await act(async () => { fireEvent.click(within(box).getByRole('button', { name: 'Family' })) })
+    expect(posted()).toEqual(['/annotations/bulk-label', '/people/who'])
     const [message, , options] = toastSpy.mock.calls.at(-1)
-    expect(message).toBe('Categorised Payee t4 as Transfers > Family. Payee is in People as family.')
-    expect(options.action.changes).toEqual(['label Peer Transfer', 'person', 'label Family'])
+    expect(message).toBe('Payee is in People as family. 1 transaction is now Family.')
+    expect(options.action.changes).toEqual(['label Peer Transfer', 'person'])
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     await act(async () => { options.action.onClick() })
-    expect(posted().slice(3)).toEqual(['/changes/label Family/undo', '/changes/person/undo', '/changes/label Peer Transfer/undo'])
+    expect(posted().slice(2)).toEqual(['/changes/person/undo', '/changes/label Peer Transfer/undo'])
   })
 
   it('asks after a save in the panel too, and says what was saved once it is skipped', async () => {
@@ -1416,6 +1425,60 @@ describe('the category of a row', () => {
     await act(async () => { fireEvent.click(within(box).getByRole('button', { name: 'Skip' })) })
     expect(toastSpy.mock.calls[0][0]).toBe('Categorised Payee t1 as Transfers > Family')
     expect(toastSpy.mock.calls[0][2].action.changes).toEqual(['panel'])
+  })
+
+  it('asks after a Yes in the panel too', async () => {
+    rows[0] = { ...rows[0], category: 'Transfers', subcategory: 'Peer Transfer' }
+    renderPage(['/transactions?txn=t1'])
+    const yes = await screen.findByRole('button', { name: "Yes, that's right" })
+    await act(async () => { fireEvent.click(yes) })
+    const box = await screen.findByRole('dialog', { name: 'Who is this?' })
+    await act(async () => { fireEvent.click(within(box).getByRole('button', { name: 'Friend' })) })
+    expect(toastSpy.mock.calls.at(-1)[0]).toBe('Payee is in People as a friend. 1 transaction is now Peer Transfer.')
+    expect(toastSpy.mock.calls.at(-1)[2].action.changes).toEqual(['yes', 'person'])
+  })
+
+  it('says the category, with its Undo, when the page is left with the question open', async () => {
+    await show()
+    await pick(await open('t1'), 'Transfers > Peer Transfer')
+    expect(toastSpy).not.toHaveBeenCalled()
+    await act(async () => { cleanup() })
+    expect(toastSpy.mock.calls.at(-1)[0]).toBe('Categorised Payee t1 as Transfers > Peer Transfer')
+    expect(toastSpy.mock.calls.at(-1)[2].action.changes).toEqual(['label Peer Transfer'])
+  })
+
+  it('stays while it saves, whatever asks it to close, and says in it why it was not saved', async () => {
+    const post = mockApi.post.getMockImplementation()
+    let refuse
+    mockApi.post.mockImplementation((path, body) => (path === '/people/who' ? new Promise((_, reject) => { refuse = reject }) : post(path, body)))
+    await show()
+    await pick(await open('t1'), 'Transfers > Peer Transfer')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Friend' })) })
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Who is this?' }), { key: 'Escape' })
+    await act(async () => { refuse(new Error('down')) })
+    expect(screen.getByLabelText('Name')).toHaveAccessibleDescription(/Couldn't save that/)
+    expect(localStorage.getItem('fc_who_asked')).toBeNull()
+  })
+
+  it.each([true, false])('a late answer (saved: %s) leaves the box of another row alone, and is said', async saved => {
+    const post = mockApi.post.getMockImplementation()
+    let settle
+    mockApi.post.mockImplementation((path, body) => (path === '/people/who' ? new Promise((resolve, reject) => {
+      settle = () => (saved ? post(path, body).then(resolve) : reject(new Error('down')))
+    }) : post(path, body)))
+    await show()
+    await pick(await open('t1'), 'Transfers > Peer Transfer')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Friend' })) })
+    rows = rows.filter(t => t.id !== 't1') // deleted in another window
+    await act(async () => { announceDecided(['x']) })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(toastSpy).not.toHaveBeenCalled()
+    await open('t4')
+    await act(async () => { settle() })
+    expect(screen.getByRole('dialog', { name: /^Category for/ })).toBeInTheDocument()
+    const [message, , options] = toastSpy.mock.calls.at(-1)
+    expect(message).toMatch(saved ? /^Payee is in People as a friend/ : /^Categorised Payee t1 as Transfers > Peer Transfer\. Couldn't save who it is/)
+    expect(options.action.changes).toEqual(saved ? ['label Peer Transfer', 'person'] : ['label Peer Transfer'])
   })
 
   it('leaves a guess opened by a link with its one press answer', async () => {

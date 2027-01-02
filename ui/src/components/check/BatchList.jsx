@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import dayjs from 'dayjs'
 import Amount from '../Amount.jsx'
 import CategoryBox from '../CategoryBox.jsx'
@@ -13,14 +13,15 @@ const LONG_NAME = 24
 
 // The category a row agrees to, always whole: it is what Yes saves. On one line where it
 // fits, else the subcategory goes under it.
-function RowCategory({ category, subcategory }) {
+function RowCategory({ category, subcategory, saved }) {
+  const mark = saved ? '' : '?'
   return (
     <span className="min-w-0 flex-1 @min-[34rem]:text-right">
       <span className="inline-flex items-center gap-2 align-top">
         <CategoryIcon category={category} size={18} />
-        {category}{subcategory ? ' ›' : '?'}
+        {category}{subcategory ? ' ›' : mark}
       </span>
-      {subcategory && <>{' '}<span className="inline-block align-top">{subcategory}?</span></>}
+      {subcategory && <>{' '}<span className="inline-block align-top">{subcategory}{mark}</span></>}
     </span>
   )
 }
@@ -29,7 +30,7 @@ function RowCategory({ category, subcategory }) {
 // list and not of the window, which the menu and Ask Solon share. Where there is room the guess
 // has what the name can spare; on a phone the name has the width, and the guess stands with the answer under it (above it
 // on the narrowest, where the two do not fit side by side).
-function Row({ group, busy, disabled, locked, choosing, onAgree, onChoose }) {
+function Row({ group, saved, busy, disabled, locked, choosing, onAgree, onChoose }) {
   const [first] = group.items
   return (
     <li
@@ -51,12 +52,12 @@ function Row({ group, busy, disabled, locked, choosing, onAgree, onChoose }) {
         {group.reason && <p className="text-sm text-muted">{group.reason}</p>}
       </div>
       <p className="flex min-w-0 items-center font-medium text-accent @max-[18.5rem]:col-span-2 @min-[27rem]:@max-[34rem]:order-last">
-        {group.category
-          ? <RowCategory category={group.category} subcategory={first.subcategory} />
+        {saved || group.category
+          ? <RowCategory saved={Boolean(saved)} {...(saved ?? { category: group.category, subcategory: first.subcategory })} />
           : <span className="flex-1 text-muted @min-[34rem]:text-right">No category</span>}
       </p>
       <div className="flex shrink-0 items-center gap-1">
-        {group.canAgree && <Button onClick={onAgree} loading={busy} disabled={disabled}>Yes</Button>}
+        {group.canAgree && !saved && <Button onClick={onAgree} loading={busy} disabled={disabled}>Yes</Button>}
         <Button
           variant="ghost"
           onClick={event => { if (!locked) onChoose(group, event.currentTarget) }}
@@ -77,8 +78,8 @@ function Row({ group, busy, disabled, locked, choosing, onAgree, onChoose }) {
 // a small box at the row, where one pick answers for the payee (`onAnswer`); from it `onOpen`
 // leads to the full card. `onAnswer` returns a promise, refused with the reason. `onGone` hears
 // of a row that left, or became another question, while its box was open. `locked`: something is
-// being saved or undone. `question` ({ key, title, body, onClose }) is asked in the open box of
-// that row, which has been answered; `onAnswer` is given a way to see that the box is still open.
+// being saved or undone. `question` ({ key, label, title, body, onClose }) is asked in the box
+// of that row, which has been answered with `label`: a Yes opens the box for it; `onAnswer` is given a way to see that the box is still open.
 export default function BatchList({ groups, saving, locked, reveal, question, onConfirm, onAnswer, onOpen, onGone }) {
   const [all, setAll] = useState(false)
   // The row whose box is open, and the button that opened it.
@@ -105,6 +106,12 @@ export default function BatchList({ groups, saving, locked, reveal, question, on
   const openKey = useRef(null)
   openKey.current = choosing
   const asking = asked && question?.key === asked.key ? question : null
+  const askedFor = question?.key
+  useLayoutEffect(() => {
+    if (!askedFor || openKey.current === askedFor) return
+    anchor.current = document.querySelector(`[data-check-row="${CSS.escape(askedFor)}"] [aria-haspopup]`)
+    if (anchor.current) setChoosing(askedFor)
+  }, [askedFor])
   const sure = groups.filter(g => g.sure)
   const rest = groups.filter(g => !g.sure)
   const sureCount = sure.reduce((t, g) => t + g.items.length, 0)
@@ -117,6 +124,7 @@ export default function BatchList({ groups, saving, locked, reveal, question, on
         <Row
           key={g.key}
           group={g}
+          saved={question?.key === g.key ? question.label : null}
           busy={saving === g.key}
           disabled={saving !== null && saving !== g.key}
           onAgree={() => onConfirm(g.items, g.key)}

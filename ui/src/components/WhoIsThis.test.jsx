@@ -5,12 +5,13 @@ const { mockApi } = vi.hoisted(() => ({ mockApi: { get: vi.fn(), post: vi.fn(), 
 vi.mock('../lib/api.js', () => ({ api: mockApi }))
 
 import WhoIsThis from './WhoIsThis.jsx'
-import { findWho, leftUnanswered, saveWho } from '../lib/who.js'
+import { findWho, forgetAsked, leftUnanswered, personToken, whoMessage } from '../lib/who.js'
+import { LOOKUP_MS } from '../lib/inTime.js'
 
 const PEER = { category: 'Transfers', subcategory: 'Peer Transfer' }
 const FAMILY = { category: 'Transfers', subcategory: 'Family' }
-const NEW = { name: 'Tarini Kulkarni', match: 'tarini kulkarni', existing: null, matches: 4, namesake: null }
-const friend = { id: 'p1', name: 'Tarini Kulkarni', upi: null, relationship: 'friend', can_take_match: true }
+const NEW = { payee: '=tarini kulkarni', name: 'Tarini Kulkarni', existing: null, namesake: null }
+const friend = { id: 'p1', name: 'Tarini Kulkarni', relationship: 'friend' }
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -22,89 +23,66 @@ describe('what is asked', () => {
     ['a category that is no person', { category: 'Transfers', subcategory: 'Cash' }, NEW, false],
     ['someone new', PEER, NEW, true],
     ['family', FAMILY, NEW, true],
-    ['a payee known already', PEER, { ...NEW, existing: { id: 'p', name: 'T', relationship: 'friend' } }, false],
-    ['someone in People with nothing said of them', PEER, { ...NEW, existing: { id: 'p', name: 'T', relationship: null } }, true],
-    ['a line that names nobody', PEER, { ...NEW, name: '', match: '' }, true],
+    ['a payee known already', PEER, { ...NEW, existing: friend }, false],
+    ['someone in People with nothing said of them', PEER, { ...NEW, existing: { ...friend, relationship: null } }, true],
+    ['a payee with no name but its number', PEER, { ...NEW, payee: '=9000000001@ybl', name: '' }, true],
+    ['nobody there to ask about', PEER, { ...NEW, payee: null, name: '' }, false],
   ])('%s', async (_case, label, served, asked) => {
     mockApi.get.mockResolvedValue(served)
     expect(Boolean(await findWho('t1', label))).toBe(asked)
   })
 
-  it('asks once for a payee, and keeps no name in the browser', async () => {
+  it('asks once for a payee until all data is deleted, and keeps no name in the browser', async () => {
     mockApi.get.mockResolvedValue(NEW)
     leftUnanswered(await findWho('t1', PEER))
     expect(await findWho('t2', FAMILY)).toBeNull()
     expect(JSON.stringify({ ...localStorage }).toLowerCase()).not.toContain('tarini')
-    mockApi.get.mockResolvedValue({ ...NEW, match: 'omkar desai' })
+    mockApi.get.mockResolvedValue({ ...NEW, payee: '=omkar desai' })
     expect(await findWho('t3', PEER)).not.toBeNull()
+    forgetAsked()
+    mockApi.get.mockResolvedValue(NEW)
+    expect(await findWho('t1', PEER)).not.toBeNull()
   })
 
-  it('tells lines that name nobody apart by the transaction', async () => {
-    mockApi.get.mockResolvedValue({ ...NEW, match: '' })
-    leftUnanswered(await findWho('t1', PEER))
-    expect(await findWho('t1', PEER)).toBeNull()
-    expect(await findWho('t2', PEER)).not.toBeNull()
-  })
-
-  it('asks nothing when the server does not answer', async () => {
+  it('asks nothing when the server does not answer, or not in time', async () => {
     mockApi.get.mockRejectedValue(new Error('down'))
     expect(await findWho('t1', PEER)).toBeNull()
+    vi.useFakeTimers()
+    try {
+      mockApi.get.mockReturnValue(new Promise(() => {}))
+      const asking = findWho('t1', PEER)
+      await vi.advanceTimersByTimeAsync(LOOKUP_MS)
+      expect(await asking).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
-describe('saving the answer', () => {
-  const ask = (found, label = PEER) => ({ found: { ...found, transactionId: 't1' }, label, transactionIds: ['t1'] })
-  const saved = (relationship, label, more = {}) => ({
-    id: 'p1', name: 'Tarini Kulkarni', relationship, label, change_id: 'person', updated: 0, consequence: null, ...more,
-  })
+it('finds the transactions of a person by their id when they are known by payees', () => {
+  expect(personToken({ id: 'p1', upi: null, payees: ['kiran'] })).toBe('p1')
+  expect(personToken({ id: 'p1', upi: 'kiran', payees: [] })).toBe('kiran')
+  expect(personToken({ id: 'p1', upi: null })).toBeNull()
+})
 
-  it('adds the person, and leaves a category that fits alone', async () => {
-    mockApi.post.mockResolvedValue(saved('friend', PEER, { updated: 3 }))
-    const out = await saveWho(ask(NEW), { person: null, name: 'Tarini', relationship: 'friend' })
-    expect(mockApi.post.mock.calls).toEqual([['/people', { name: 'Tarini', upi: 'tarini kulkarni', relationship: 'friend' }]])
-    expect(out).toEqual({
-      changes: ['person'], label: PEER,
-      message: 'Tarini Kulkarni is in People as a friend, and 3 other transactions were updated.',
-    })
-  })
-
-  it('then puts the picked transaction where the relationship belongs, as the last change', async () => {
-    mockApi.post.mockImplementation(path => Promise.resolve(path === '/people' ? saved('family', FAMILY, { updated: 1 }) : { change_id: 'label' }))
-    const out = await saveWho(ask(NEW), { person: null, name: 'Tarini', relationship: 'family' })
-    expect(mockApi.post).toHaveBeenLastCalledWith('/annotations/bulk-label', {
-      transaction_ids: ['t1'], label: FAMILY, seen: [{ transaction_id: 't1', ...PEER, source: 'manual' }],
-    })
-    expect([out.changes, out.label]).toEqual([['person', 'label'], FAMILY])
-    expect(out.message).toBe('Tarini Kulkarni is in People as family, and 1 other transaction was updated.')
-  })
-
-  it('links someone who is there, with the match, and says what it does to the figures', async () => {
-    mockApi.patch.mockResolvedValue(saved('landlord', PEER, { updated: 2, consequence: 'These 2 transactions will count as spending or income again.' }))
-    const out = await saveWho(ask(NEW), { person: friend, name: 'tarini kulkarni', relationship: 'landlord' })
-    expect(mockApi.patch).toHaveBeenCalledWith('/people/p1', { relationship: 'landlord', upi: 'tarini kulkarni' })
-    expect(out.message).toBe('Tarini Kulkarni is in People as your landlord, and 2 other transactions were updated. '
-      + 'These 2 transactions will count as spending or income again.')
-  })
-
-  it('promises nothing and sends no match where the line has none', async () => {
-    mockApi.post.mockResolvedValue(saved('other', PEER))
-    const out = await saveWho(ask({ ...NEW, match: '' }), { person: null, name: 'Tarini', relationship: 'other' })
-    expect(mockApi.post.mock.calls[0][1].upi).toBeNull()
-    expect(out.message).toBe('Tarini Kulkarni is in People.')
-  })
-
-  it('keeps the person, and says so, when the category could not follow', async () => {
-    mockApi.post.mockImplementation(path => (path === '/people' ? Promise.resolve(saved('family', FAMILY)) : Promise.reject(Object.assign(new Error('July is closed.'), { status: 409 }))))
-    const out = await saveWho(ask(NEW), { person: null, name: 'Tarini', relationship: 'family' })
-    expect([out.changes, out.label]).toEqual([['person'], PEER])
-    expect(out.message).toContain("Couldn't change this to Transfers > Family. July is closed.")
-  })
+describe('what an answer did', () => {
+  const res = (more = {}) => ({ person: friend, label: PEER, moved: ['a', 'b', 'c', 'd'], stayed: [], consequence: null, ...more })
+  it.each([
+    ['all of them', res(), 'Tarini Kulkarni is in People as a friend. 4 transactions are now Peer Transfer.'],
+    ['one', res({ person: { ...friend, relationship: 'family' }, label: FAMILY, moved: ['a'] }), 'Tarini Kulkarni is in People as family. 1 transaction is now Family.'],
+    ['what it does to the figures', res({ person: { ...friend, relationship: 'other' }, moved: ['a'], consequence: 'This transaction will count as spending or income again.' }),
+      'Tarini Kulkarni is in People. 1 transaction is now Peer Transfer. This transaction will count as spending or income again.'],
+    ['one that was answered elsewhere', res({ label: FAMILY, moved: [], stayed: [{ transaction_id: 'a', category: 'Shopping', subcategory: null }] }),
+      'Tarini Kulkarni is in People as a friend. This transaction is in Shopping.'],
+    ['one with no category any more', res({ moved: [], stayed: [{ transaction_id: 'a', category: null, subcategory: null }] }),
+      'Tarini Kulkarni is in People as a friend. This transaction has no category.'],
+  ])('%s', (_case, answer, words) => expect(whoMessage(answer)).toBe(words))
 })
 
 describe('the question', () => {
   const show = (found, props = {}) => {
     const all = { onAnswer: vi.fn().mockResolvedValue(), onSkip: vi.fn(), ...props }
-    render(<WhoIsThis found={{ ...found, transactionId: 't1' }} {...all} />)
+    render(<WhoIsThis found={found} {...all} />)
     return all
   }
   const press = name => act(async () => { fireEvent.click(screen.getByRole('button', { name })) })
@@ -112,9 +90,9 @@ describe('the question', () => {
   it('has the name filled in, and answers with one press', async () => {
     const { onAnswer } = show(NEW)
     expect(screen.getByLabelText('Name')).toHaveValue('Tarini Kulkarni')
-    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['friend', 'family', 'colleague', 'landlord', 'other', 'Skip'])
-    await press('friend')
-    expect(onAnswer).toHaveBeenCalledWith({ person: null, name: 'Tarini Kulkarni', relationship: 'friend' })
+    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Friend', 'Family', 'Colleague', 'Landlord', 'Other', 'Skip'])
+    await press('Friend')
+    expect(onAnswer).toHaveBeenCalledWith({ name: 'Tarini Kulkarni', relationship: 'friend' })
   })
 
   it('holds the keyboard itself, so the Enter that picked cannot answer too', () => {
@@ -125,48 +103,47 @@ describe('the question', () => {
   it('takes no second press of a double click, and no press while it saves', async () => {
     fireEvent(document.body, new MouseEvent('pointerdown', { bubbles: true, clientX: 40, clientY: 40 })) // the press that picked the category
     const { onAnswer } = show(NEW, { onAnswer: vi.fn(() => new Promise(() => {})) })
-    const friendly = screen.getByRole('button', { name: 'friend' })
+    const friendly = screen.getByRole('button', { name: 'Friend' })
     fireEvent(friendly, new MouseEvent('pointerdown', { bubbles: true, clientX: 40, clientY: 40 }))
     fireEvent.click(friendly, { detail: 1 })
     expect(onAnswer).not.toHaveBeenCalled()
-    await press('friend')
-    await press('family')
+    await press('Friend')
+    await press('Family')
     await press('Skip')
     expect(onAnswer).toHaveBeenCalledTimes(1)
   })
 
-  it('links to someone of that name instead of adding a second one', async () => {
-    const { onAnswer } = show({ ...NEW, namesake: friend })
+  it('says that someone of that name is there already, until another name is typed', () => {
+    show({ ...NEW, namesake: friend })
     expect(screen.getByText('Already in People as a friend. Your answer goes to them.')).toBeInTheDocument()
-    await press('friend')
-    expect(onAnswer.mock.calls[0][0].person).toEqual(friend)
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Taru' } })
+    expect(screen.queryByText(/Already in People/)).not.toBeInTheDocument()
+    expect(mockApi.get).not.toHaveBeenCalled()
   })
 
-  it('finds someone by the name just typed, even pressed at once', async () => {
-    mockApi.get.mockResolvedValue({ ...NEW, namesake: { ...friend, name: 'Taru' } })
-    const { onAnswer } = show(NEW)
-    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'taru' } })
-    await press('friend')
-    expect(mockApi.get).toHaveBeenCalledWith('/people/suggest?transaction_id=t1&name=taru')
-    expect(onAnswer.mock.calls[0][0].person.name).toBe('Taru')
+  it('says when a new name renames someone in People', () => {
+    show({ ...NEW, existing: { ...friend, name: 'Tarini K', relationship: null } })
+    expect(screen.getByLabelText('Name')).toHaveValue('Tarini K')
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Tarini' } })
+    expect(screen.getByText('This renames Tarini K in People.')).toBeInTheDocument()
   })
 
-  it('says who else has the name when they cannot be the same entry, and adds another', async () => {
-    const { onAnswer } = show({ ...NEW, namesake: { ...friend, upi: 'tk@okaxis', can_take_match: false } })
-    expect(screen.getByText('Someone else in People has this name, found by another match.')).toBeInTheDocument()
-    await press('friend')
-    expect(onAnswer.mock.calls[0][0].person).toBeNull()
+  it('has one answer after Family', async () => {
+    const { onAnswer } = show(NEW, { family: true })
+    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Add as family', 'Skip'])
+    await press('Add as family')
+    expect(onAnswer).toHaveBeenCalledWith({ name: 'Tarini Kulkarni', relationship: 'family' })
   })
 
   it('offers what they are already, when it is none of the five', () => {
     show({ ...NEW, namesake: { ...friend, relationship: 'dad' } })
     expect(screen.getByText('Already in People as your dad. Your answer goes to them.')).toBeInTheDocument()
-    expect(screen.getAllByRole('button')[0]).toHaveTextContent('dad')
+    expect(screen.getAllByRole('button')[0]).toHaveTextContent('Dad')
   })
 
   it('asks for a name where the line has none', async () => {
     const { onAnswer } = show({ ...NEW, name: '', match: '' })
-    await press('friend')
+    await press('Friend')
     expect(onAnswer).not.toHaveBeenCalled()
     expect(screen.getByLabelText('Name')).toHaveFocus()
     expect(screen.getByText('Type their name first.')).toBeInTheDocument()
@@ -174,9 +151,9 @@ describe('the question', () => {
 
   it('says why it was not saved, and takes another answer', async () => {
     const { onAnswer } = show(NEW, { onAnswer: vi.fn().mockRejectedValueOnce(Object.assign(new Error('You already have Tarini.'), { status: 409 })).mockResolvedValue() })
-    await press('friend')
+    await press('Friend')
     await waitFor(() => expect(screen.getByText("Couldn't save that. You already have Tarini.")).toBeInTheDocument())
-    await press('friend')
+    await press('Friend')
     expect(onAnswer).toHaveBeenCalledTimes(2)
   })
 })

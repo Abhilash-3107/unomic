@@ -17,6 +17,7 @@ import { useMediaQuery } from '../lib/useMediaQuery.js'
 import { useLoad } from '../lib/useLoad.js'
 import { couldnt } from '../lib/errors.js'
 import { SEARCH_FROM } from '../lib/listSearch.js'
+import { personToken } from '../lib/who.js'
 import { shortName } from '../lib/text.js'
 
 // Curated relationship choices. Family ones (dad/mom/…) make this person's
@@ -153,6 +154,12 @@ function PersonDetail({ person, onPayments, onMatch, onRelationship, onDelete, o
             </Button>
             {settings && (
               <div className="mt-2 space-y-3">
+                {person.payees?.length > 0 && (
+                  <div>
+                    <p className="text-sm font-medium text-ink">Known by</p>
+                    <p className="break-words text-sm text-muted">{person.payees.join(', ')}</p>
+                  </div>
+                )}
                 <MatchField person={person} onSave={val => onMatch(person, val)} revertRef={revertRef} />
                 <Field label="Relationship">
                   <Select
@@ -215,7 +222,7 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
   // A search goes with its box, so a list that grows again is not found still filtered.
   useEffect(() => { if (!searchable) setSearch('') }, [searchable])
   const shown = wanted
-    ? people.filter(p => [p.name, p.upi].some(v => v?.toLowerCase().includes(wanted)))
+    ? people.filter(p => [p.name, p.upi, ...(p.payees ?? [])].some(v => v?.toLowerCase().includes(wanted)))
     : people
   const person = shown.find(p => p.id === chosenId) ?? (wide ? shown[0] : null) ?? null
   const owed = people.filter(p => !isSettled(p.balance) && p.balance > 0).reduce((sum, p) => sum + p.balance, 0)
@@ -317,11 +324,11 @@ function PeopleList({ onSubtitle, addOpen, onCloseAdd, addButton }) {
   // Click-through: filter the transaction list to this person's matched rows.
   // Carries the display name in navigation state so the chip reads as a name.
   function viewTransactions(p) {
-    if (!p.upi) {
+    if (!personToken(p)) {
       toast('Add a statement match first so we can find their transactions', 'info')
       return
     }
-    navigate(txnFilterPath({ person: p.upi }), { state: { personName: p.name } })
+    navigate(txnFilterPath({ person: personToken(p) }), { state: { personName: p.name } })
   }
 
   const detail = person && (
