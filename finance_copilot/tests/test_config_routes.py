@@ -184,6 +184,38 @@ class TestReach:
         assert "secret-1" not in found["detail"]
         assert get.call_args.args[0] == "https://one.example/v1/models"
 
+    @pytest.mark.parametrize(("name", "listed", "ok"), [
+        ("m", [{"id": "m"}], True),
+        ("m", [{"id": "models/m"}], True),
+        ("m", [{"id": "m-20261001"}], True),  # asked for without its date
+        ("m", [{"id": "m-2026-10-01"}], True),
+        ("m:free", [{"id": "m"}], True),
+        ("m", [{"id": "m-large"}, {"id": "other"}], False),
+        ("m", [], True),  # it lists none
+        ("m", ["odd"], True),
+    ])
+    def test_a_name_the_service_does_not_list(self, client_conn, monkeypatch, name, listed, ok):
+        found, _ = self.reach(client_conn[0], monkeypatch, self.says(200, {"data": listed}), llm_provider="openai",
+                              llm_base_url="https://one.example/v1", llm_api_key="secret-1", llm_model=name)
+        assert found["ok"] is ok
+        assert found["detail"] == ("" if ok else 'The service has no model named "m".')
+
+    def test_nor_is_a_name_judged_by_part_of_the_list(self, client_conn, monkeypatch):
+        found, _ = self.reach(client_conn[0], monkeypatch, self.says(200, {"data": [{"id": "x"}], "has_more": True}),
+                              llm_provider="openai", llm_base_url="https://one.example/v1", llm_model="m")
+        assert found["ok"] is True
+
+    @pytest.mark.parametrize("status", ["queued", "running"])
+    def test_a_download_under_way_is_no_problem(self, client_conn, monkeypatch, status):
+        client, conn = client_conn
+        conn.execute("INSERT INTO annotation_jobs (id, kind, status) VALUES ('j1', 'model_download', ?)", (status,))
+        conn.commit()
+        there = {"ok": True, "detail": "", "downloading": True}
+        with patch("finance_copilot.local_llm.extra_installed", return_value=True):
+            assert self.reach(client, monkeypatch, self.refused, llm_provider="local")[0] == there
+            # And to someone who is about to choose it.
+            assert client.post("/api/config/llm/test", json={"llm_provider": "local"}).json() == there
+
     def test_a_key_never_goes_to_an_address_that_is_not_secure(self, client_conn, monkeypatch):
         found, get = self.reach(client_conn[0], monkeypatch, self.says(200), llm_provider="openai",
                                 llm_base_url="http://one.example/v1", llm_api_key="secret-1")

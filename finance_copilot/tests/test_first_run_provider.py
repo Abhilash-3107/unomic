@@ -2,9 +2,11 @@
 ledger that had a model before loses it or is asked again."""
 from __future__ import annotations
 
+import json
 import sqlite3
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -145,14 +147,18 @@ class TestMatchingFollowsTheChoice:
             assert self.matching(conn, llm_provider="none", embedding_provider="local") == "none"
             assert self.matching(conn, llm_provider="openai", embedding_provider="none") == "local"
 
-    @pytest.mark.parametrize("by_hand", ["ollama", "none"])
-    def test_what_was_set_by_hand_stays(self, conn, by_hand):
+    @pytest.mark.parametrize("on", ["ollama", "local"])
+    def test_matching_that_is_on_is_left_alone(self, conn, on):
         with patch(FASTEMBED, return_value=True):
             self.matching(conn, llm_provider="ollama")
-            assert self.matching(conn, llm_provider="ollama", embedding_provider=by_hand) == by_hand
-            assert self.matching(conn, llm_provider="openai", embedding_provider=by_hand) == by_hand
-            assert self.matching(conn, llm_provider="none", embedding_provider=by_hand) == "none"
-            assert self.matching(conn, llm_provider="ollama", embedding_provider="none") == by_hand
+            assert self.matching(conn, llm_provider="ollama", embedding_provider=on) == on
+            assert self.matching(conn, llm_provider="openai", embedding_provider=on) == on
+
+    def test_a_model_chosen_while_it_is_off_turns_the_built_in_one_on(self, conn):
+        with patch(FASTEMBED, return_value=True):
+            self.matching(conn, llm_provider="ollama", embedding_provider="ollama")
+            assert self.matching(conn, llm_provider="ollama", embedding_provider="none") == "none"
+            assert self.matching(conn, llm_provider="openai", embedding_provider="none") == "local"
 
     def test_set_by_hand_while_there_is_no_model(self, conn):
         self.matching(conn, llm_provider="none")
@@ -160,7 +166,7 @@ class TestMatchingFollowsTheChoice:
         assert self.matching(conn, llm_provider="openai", embedding_provider="local") == "local"
 
 
-@pytest.mark.parametrize(("provider", "matching"), [("none", "ollama"), ("none", "local"), ("ollama", "none")])
+@pytest.mark.parametrize(("provider", "matching"), [("none", "ollama"), ("none", "local"), ("ollama", "ollama")])
 def test_an_existing_user_keeps_both_settings_until_they_change_the_model(conn, no_probe, provider, matching):
     conn.executemany("INSERT INTO app_settings (key, value) VALUES (?, ?)",
                      [("llm_provider", provider), ("embedding_provider", matching)])
@@ -345,12 +351,74 @@ class TestWhatIsAddedBeforeTheChoice:
         assert runner.run_one() is True
         assert self.status(client, job) == "completed"
 
+    KEYS = {"llm_provider": "openai", "llm_base_url": "https://one.example/v1", "llm_model": "m"}
+
+    def service(self, right="sk-the-right-one", lists=("m",)):
+        """An online service that knows one key, in place of every request the app sends."""
+        def answer(request):
+            sent = request.headers.get("authorization", "")
+            if sent != f"Bearer {right}":
+                return httpx.Response(401, json={"error": f"no such key: {sent}"}, request=request)
+            if request.url.path.endswith("/models"):
+                return httpx.Response(200, json={"data": [{"id": m} for m in lists]}, request=request)
+            label = {"category": "Shopping", "subcategory": None, "merchant": None, "tags": [], "confidence": 0.95}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(label)}}]}, request=request)
+
+        return patch("httpx.HTTPTransport.handle_request", side_effect=answer)
+
+    def test_a_wrong_key_is_only_tried_and_the_right_one_gets_the_statement(self, client, caplog):
+        caplog.set_level("DEBUG")
+        job, settings_before = self.add(), rows("SELECT * FROM app_settings")
+        with self.service(), patch(FASTEMBED, return_value=False):
+            found = client.post("/api/config/llm/test", json={**self.KEYS, "llm_api_key": "sk-a-wrong-one"}).json()
+            assert (found["ok"], found["key_refused"]) == (False, True)
+            assert self.status(client, job) == "queued"
+            assert rows("SELECT * FROM annotations") == []
+            assert rows("SELECT * FROM app_settings") == settings_before
+            assert (settings.llm_provider, settings.llm_api_key) == ("none", "")
+            assert "sk-a-wrong-one" not in caplog.text + json.dumps(found)
+
+            right = {**self.KEYS, "llm_api_key": "sk-the-right-one"}
+            assert client.post("/api/config/llm/test", json=right).json()["ok"] is True
+            assert self.status(client, job) == "queued"
+            client.put("/api/config/llm", json=right)
+        assert self.status(client, job) == "completed"
+        assert rows("SELECT source FROM annotations WHERE transaction_id = 'other'") == [("llm",)]
+        assert "sk-the-right-one" not in caplog.text
+
+    def test_a_key_that_only_categorising_needs_is_refused_too(self, client):
+        # Some services list their models to anyone.
+        def answer(request):
+            listed = request.url.path.endswith("/models")
+            return httpx.Response(200 if listed else 401, json={"data": []}, request=request)
+
+        with patch("httpx.HTTPTransport.handle_request", side_effect=answer):
+            found = client.post("/api/config/llm/test", json={**self.KEYS, "llm_api_key": "sk-a-wrong-one"}).json()
+        assert (found["ok"], found["key_refused"]) == (False, True)
+
+    def test_trying_another_address_does_not_send_it_the_saved_key(self, client):
+        client.put("/api/config/llm", json={**self.KEYS, "llm_api_key": "sk-the-right-one"})
+        with self.service() as sent:
+            assert client.post("/api/config/llm/test", json=self.KEYS).json()["ok"] is True
+            sent.reset_mock()
+            client.post("/api/config/llm/test", json={**self.KEYS, "llm_base_url": "https://two.example/v1"})
+        assert sent.call_args_list
+        assert not any("authorization" in call.args[0].headers for call in sent.call_args_list)
+
+    def test_what_cannot_be_saved_cannot_be_tried(self, client):
+        assert client.post("/api/config/llm/test", json={"llm_provider": "other"}).status_code == 422
+
     def test_does_not_stand_in_the_way_meanwhile(self, client):
         self.add()
         assert client.get("/api/annotations/jobs?active=1").json() == []
         backup = client.get("/api/data/backup").content
         assert client.post("/api/data/restore", files={"file": ("b.db", backup)}).status_code == 200
         assert client.post("/api/data/delete-all").status_code == 200
+
+    def test_rebuilding_matching_is_not_taken_for_it(self, client):
+        job = self.add()
+        started = client.post("/api/embeddings/reembed").json()
+        assert (started["kind"], started["job_id"] != job) == ("reembed", True)
 
     def test_asking_for_it_says_to_choose_first(self, client):
         self.add()

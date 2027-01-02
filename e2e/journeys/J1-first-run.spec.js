@@ -40,15 +40,20 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
     expect(sent).toEqual([{ name: 'Tara', bank_name: 'Tara Example Name' }])
     await expect(page.getByRole('radio')).toHaveCount(3)
     await expect(page.getByRole('radio', { checked: true })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Continue' }).focus()
     await page.keyboard.press('Enter')
-    await page.getByRole('radio', { name: /^On this computer/ }).focus()
-    await page.keyboard.press('Space')
+    // What is missing takes the keyboard: the first of the three. Down is the next.
+    await expect(page.getByRole('radio', { name: /^A cloud hosted model/ })).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(page.getByRole('radio', { name: /^On this computer/ })).toBeChecked()
     await page.getByRole('button', { name: 'Continue' }).focus()
     await page.keyboard.press('Enter')
 
     await expect(page).toHaveURL(/#\/add$/)
     await expect(page.getByText('Categorised by Qwen 3.5 4B, on this computer.')).toBeVisible()
     expect(asked(app.stub), 'what the model was asked before a statement').toEqual([])
+    // Nobody set up matching: the built-in one comes with the model, whatever Ollama has.
+    expect(await app.api.get('/config/llm')).toMatchObject({ llm_provider: 'ollama', embedding_provider: 'local' })
     const statement = await uploadFixture(app.api)
     expect((await sortedByServer(app.api, statement.id)).llm_annotated).toBeGreaterThan(0)
     // Asked once: the app opens on the month from now on.
@@ -77,7 +82,6 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
     await page.getByRole('button', { name: 'Try it with sample data' }).click()
     await expect(page).toHaveURL(/#\/month$/)
     await expect(page.getByRole('region', { name: 'In and out' })).toBeVisible()
-    await expect(page.getByText(/waiting to be categorised/)).toHaveCount(0)
     expect((await app.api.get('/config')).model_chosen).toBe(false)
     await page.goto('/#/add')
     await expect(page).toHaveURL(/#\/welcome$/)
@@ -91,19 +95,36 @@ test.describe('J1 a new ledger asks who you are and which AI to use', () => {
     await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
   })
 
-  test('a statement an assistant added waits for the choice, and starts once it is made', async ({ page, app }) => {
+  test('a statement an assistant added waits for a key that works, and is then categorised by the model', async ({ page, app }) => {
     await keepNames(page)
+    app.stub.service.key = 'sk-the-right-one'
     const statement = await uploadFixture(app.api)
-    await open(page, '/month')
-    await expect(page.getByText('Your statement is waiting to be categorised until you choose which AI to use.')).toBeVisible()
-    expect(await app.api.get(`/transactions?statement_id=${statement.id}&unannotated=true&limit=1000`)).toHaveLength(statement.transaction_count)
-    expect(asked(app.stub)).toEqual([])
-
-    await page.getByRole('link', { name: 'Choose' }).click()
-    await page.getByRole('radio', { name: /^On this computer/ }).click()
+    await page.goto('/#/month')
+    await expect(page).toHaveURL(/#\/welcome$/)
+    await page.getByRole('button', { name: 'Skip' }).click()
+    await page.getByRole('radio', { name: /^A cloud hosted model/ }).click()
+    await page.getByText('Other', { exact: true }).click()
+    await page.getByRole('textbox', { name: 'Endpoint' }).fill(`${app.stub.url}/v1`)
+    await page.getByRole('textbox', { name: 'API key' }).fill('sk-a-wrong-one')
+    await page.getByLabel('Model name').fill('qwen3.5:4b')
     await page.getByRole('button', { name: 'Continue' }).click()
-    expect((await sortedByServer(app.api, statement.id)).ai_active).toBe(true)
-    await expect(page.getByText(/waiting to be categorised/)).toHaveCount(0)
+    await expect(page.getByRole('alert').filter({ hasText: "This can't be used yet." })).toContainText('it did not accept the API key')
+    await expect(page.getByRole('button', { name: 'Go on anyway' })).toHaveCount(0)
+    expect((await app.api.get('/config')).model_chosen).toBe(false)
+    expect(await app.api.get(`/transactions?statement_id=${statement.id}&unannotated=true&limit=1000`)).toHaveLength(statement.transaction_count)
+
+    await page.getByRole('textbox', { name: 'API key' }).fill('sk-the-right-one')
+    await page.getByRole('button', { name: 'Continue' }).click()
+    await expect(page).toHaveURL(/#\/add$/)
+    expect((await sortedByServer(app.api, statement.id)).llm_annotated).toBeGreaterThan(0)
+  })
+
+  test('a second tab does not ask once the first has chosen', async ({ page, app }) => {
+    await keepNames(page)
+    await open(page, '/welcome')
+    await app.api.put('/config/llm', { llm_provider: 'none' })
+    await page.getByRole('button', { name: 'Skip' }).click()
+    await expect(page).toHaveURL(/#\/add$/)
   })
 })
 

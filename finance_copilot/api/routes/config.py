@@ -7,11 +7,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from finance_copilot.api.deps import get_db
-from finance_copilot.config import settings
+from finance_copilot.config import settings, trying
 from finance_copilot.db.queries.app_settings import (
+    apply_llm_config,
     get_confidence_threshold,
     get_dev_mode,
     get_llm_config,
+    llm_config_with,
     model_chosen,
     remove_llm_key,
     set_confidence_threshold,
@@ -110,21 +112,37 @@ def update_llm(body: LlmConfigPatch, conn: sqlite3.Connection = Depends(get_db))
 
 
 @router.post("/llm/test")
-def test_llm(conn: sqlite3.Connection = Depends(get_db)):
-    """Probe the currently-saved provider so the user can validate before relying on
-    it. Tests the persisted config (save first), reusing the live settings the PUT
-    applied."""
-    from finance_copilot.db.queries.app_settings import apply_llm_config
+def test_llm(body: LlmConfigPatch | None = None, conn: sqlite3.Connection = Depends(get_db)):
+    """Whether a model can be used. With no body, the saved one is probed. With the values
+    of a choice, those are, before anything is stored: saving the choice lets the statements
+    that waited for it start, so a wrong key has to be known by then. Values that are only
+    tried are not stored, logged or sent back."""
     from finance_copilot.pipeline.llm import test_connection
 
-    apply_llm_config(conn)  # ensure the singleton reflects what's stored
-    return test_connection()
+    values = body.model_dump(exclude_none=True) if body else {}
+    if not values:
+        apply_llm_config(conn)  # ensure the singleton reflects what's stored
+        return test_connection()
+    if problem := choice_problem(values):
+        raise HTTPException(status_code=422, detail=problem)
+    with trying(llm_config_with(conn, values)):
+        # A service is asked about a made-up transaction, which also proves the key.
+        return test_connection() if settings.llm_provider == "openai" else _reach(conn)
 
 
 @router.get("/llm/reach")
-def reach_llm():
+def reach_llm(conn: sqlite3.Connection = Depends(get_db)):
     """Whether the model in use answers, for the Add page to say so before a file goes in.
     Asks it nothing about a transaction, so it costs nothing."""
+    return _reach(conn)
+
+
+def _reach(conn: sqlite3.Connection) -> dict:
     from finance_copilot.pipeline.llm import reach
 
-    return reach()
+    found = reach()
+    if not found["ok"] and settings.llm_provider == "local" and conn.execute(
+            "SELECT 1 FROM annotation_jobs WHERE kind = 'model_download' AND status IN ('queued', 'running')").fetchone():
+        # Categorising waits for it (annotations.py, _run_next_queued_job).
+        return {"ok": True, "detail": "", "downloading": True}
+    return found

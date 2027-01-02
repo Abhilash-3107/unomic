@@ -14,6 +14,13 @@ export { TODAY }
 /** Name of the attachment that carries console and network problems to the reporter. */
 export const HYGIENE_ATTACHMENT = 'hygiene-violations'
 
+// As a new user has it: nothing in the environment says which model or matching to use. The
+// built-in matcher would fetch its model, so what is not on this computer cannot be reached.
+const NOTHING_CHOSEN = {
+  LLM_PROVIDER: '', EMBEDDING_PROVIDER: '', HF_HUB_OFFLINE: '1',
+  HTTPS_PROXY: 'http://127.0.0.1:1', https_proxy: 'http://127.0.0.1:1', HTTP_PROXY: 'http://127.0.0.1:1', http_proxy: 'http://127.0.0.1:1',
+}
+
 /** Let a page finish what it is loading. A page that never goes quiet (polling) is not an error. */
 async function settle(page) {
   if (page.isClosed()) return
@@ -46,7 +53,7 @@ export const test = base.extend({
       let server
       try {
         const started = Date.now()
-        server = await startServer(dataDir, stub?.url, { today: TODAY, env: firstRun ? { LLM_PROVIDER: '' } : {} })
+        server = await startServer(dataDir, stub?.url, { today: TODAY, env: firstRun ? NOTHING_CHOSEN : {} })
         testInfo.annotations.push({ type: 'server-start-ms', description: String(Date.now() - started) })
         const api = makeApi(server.url)
         if (stub && chatReady) {

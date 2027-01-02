@@ -14,8 +14,6 @@ _DEV_MODE_KEY = "dev_mode"
 _CONFIDENCE_THRESHOLD_KEY = "confidence_threshold"
 # On a ledger that was new when the app first opened it and has to be asked for its model.
 _WAITING_KEY = "model_choice_waiting"
-# The matching the person set themselves, which a change of model does not undo.
-_MATCHING_BY_HAND_KEY = "matching_by_hand"
 
 # BYOM: LLM provider config the user edits at runtime (Settings › Model),
 # stored here and applied onto the process-static `settings` so the pipeline reads
@@ -102,6 +100,19 @@ def remove_llm_key(conn: sqlite3.Connection) -> None:
     settings.llm_api_key = ""
 
 
+def llm_config_with(conn: sqlite3.Connection, values: dict) -> dict:
+    """The settings as they would be with `values`, key included and nothing stored. The saved
+    key belongs to the address it was saved for and does not go to another."""
+    from finance_copilot.model_config import origin
+
+    now = get_llm_config(conn, include_secret=True)
+    after = {**now, **{k: v for k, v in values.items() if v is not None}}
+    if not values.get("llm_api_key"):
+        moved = origin(after["llm_base_url"]) != origin(now["llm_base_url"])
+        after["llm_api_key"] = "" if moved else now["llm_api_key"]
+    return after
+
+
 def set_llm_config(conn: sqlite3.Connection, values: dict) -> None:
     """Persist LLM config overrides and apply them onto the live settings singleton.
 
@@ -109,9 +120,6 @@ def set_llm_config(conn: sqlite3.Connection, values: dict) -> None:
     (the UI sends it blank to mean 'leave the stored key untouched'); pass the
     sentinel '' via a dedicated clear action if you need to wipe it. Matching follows a
     change of provider (matching_after)."""
-    by_hand = values.get("embedding_provider")
-    if by_hand is not None and by_hand != get_llm_config(conn)["embedding_provider"]:
-        _set(conn, _MATCHING_BY_HAND_KEY, by_hand)
     values = {**values, **matching_after(conn, values)}
     for key in _LLM_KEYS:
         if key not in values or values[key] is None:
@@ -177,21 +185,19 @@ def _has_matching_model(models: list[str] | None) -> bool:
 
 def matching_after(conn: sqlite3.Connection, values: dict) -> dict:
     """What saving `values` does to matching, {} when nothing. No AI means no model at all,
-    so matching goes off with it. Choosing a model turns it on, unless it is on already or
-    the person has set it by hand. From one model to another it stays as it is."""
+    so matching goes off with it. A model chosen while it is off turns it on. Matching that
+    is on is left as it is, and so is one that `values` change themselves."""
     now = get_llm_config(conn)
     provider, given = values.get("llm_provider"), values.get("embedding_provider")
     if provider is None or given not in (None, now["embedding_provider"]):
         return {}
-    before = now["llm_provider"] if model_chosen(conn) else None
-    if provider == before:
+    if model_chosen(conn) and provider == now["llm_provider"]:
         return {}
     if provider == "none":
         return {"embedding_provider": "none"}
-    if before not in (None, "none") or (before == "none" and now["embedding_provider"] != "none"):
+    if now["embedding_provider"] != "none":
         return {}
-    chosen = _get(conn, _MATCHING_BY_HAND_KEY) or _from_env("embedding_provider") or _built_in_matching()
-    return {"embedding_provider": chosen}
+    return {"embedding_provider": _from_env("embedding_provider") or _built_in_matching()}
 
 
 def ensure_model_defaults(conn: sqlite3.Connection) -> None:

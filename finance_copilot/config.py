@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from pydantic import AliasChoices, Field, model_validator
@@ -51,6 +54,21 @@ def default_data_dir() -> Path:
     import platformdirs
 
     return Path(platformdirs.user_data_dir("FinanceCopilot", appauthor=False))
+
+
+# Model settings a person is trying before they are stored, seen only by the request that
+# tries them: a job running meanwhile goes on with the stored ones (`trying`).
+_tried: ContextVar[dict | None] = ContextVar("tried_settings", default=None)
+
+
+@contextmanager
+def trying(values: dict) -> Iterator[None]:
+    """Read `values` in place of the settings of the same name, in this context only."""
+    token = _tried.set(values)
+    try:
+        yield
+    finally:
+        _tried.reset(token)
 
 
 class Settings(BaseSettings):
@@ -242,6 +260,10 @@ class Settings(BaseSettings):
             self.data_dir = str(data_dir)
             self.db_path = str(data_dir / "finance.db")
         return self
+
+    def __getattribute__(self, name: str):
+        tried = _tried.get()
+        return tried[name] if tried and name in tried else super().__getattribute__(name)
 
 
 settings = Settings()

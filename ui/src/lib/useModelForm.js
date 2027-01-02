@@ -14,6 +14,8 @@ export function useModelForm(onEdit) {
   const drafts = useRef({})
   // Set by a save that lacked something, so the empty fields say so.
   const [incomplete, setIncomplete] = useState(false)
+  // How many saves lacked something: each takes the keyboard to the first of it (ModelChoice).
+  const [refused, setRefused] = useState(0)
   // Which of the two on this computer was last chosen, for going back to it.
   const lastHere = useRef('ollama')
 
@@ -86,15 +88,23 @@ export function useModelForm(onEdit) {
   }
   const errorFor = field => (incomplete && errors[field]) || undefined
 
+  // What belongs to the choice and nothing else, to be tried or stored.
+  function values() {
+    const { llm_provider, llm_base_url, llm_model, llm_api_key, ollama_url, ollama_model } = cfg
+    if (online) return { llm_provider, llm_base_url, llm_model, ...(llm_api_key && { llm_api_key }) }
+    return llm_provider === 'ollama' ? { llm_provider, ollama_url, ollama_model } : { llm_provider }
+  }
+
   // Whether it can be saved as it is; what is missing says so from then on.
   function complete() {
     const lacking = Object.values(errors).some(Boolean)
     setIncomplete(lacking)
+    if (lacking) setRefused(n => n + 1)
     return !lacking
   }
 
   return {
-    cfg, saved, choice, provider: cfg?.llm_provider, service, serviceId, typed, keySaved,
-    errorFor, load, stored, set, choose, pickService, pickModel, complete,
+    cfg, saved, choice, provider: cfg?.llm_provider, service, serviceId, typed, keySaved, refused,
+    errorFor, load, stored, set, choose, pickService, pickModel, complete, values,
   }
 }

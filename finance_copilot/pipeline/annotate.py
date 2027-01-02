@@ -25,6 +25,7 @@ from finance_copilot.db.queries.app_settings import get_confidence_threshold
 from finance_copilot.db.queries.categories import get_category_names_flat
 from finance_copilot.db.queries.common import TEACHES_SQL, dump_string_list, parse_string_list
 from finance_copilot.db.queries.embeddings import find_similar, stored_embedding
+from finance_copilot.db.queries.jobs import waiting_ids
 from finance_copilot.db.queries.learned_rules import (
     LabelStats,
     answers_about,
@@ -1597,7 +1598,8 @@ def reevaluate_machine_labels(
     stage = load_stage_context(conn)
     decisions: list[tuple[dict, AnnotationCreate | None, ReasoningTrace | None]] = []
     # A closed month's labels are frozen: whoever picked these ids, they are not re-decided.
-    frozen = ids_touching_closed(conn, list(transaction_ids))
+    # Nor is anything before the person has chosen which AI to use, or none.
+    frozen = ids_touching_closed(conn, list(transaction_ids)) | waiting_ids(conn, transaction_ids)
     for txn_id in transaction_ids:
         if txn_id in frozen:
             continue

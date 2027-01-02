@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { MemoryRouter } from '../test/router.jsx'
 
 const { mockApi } = vi.hoisted(() => ({ mockApi: { get: vi.fn() } }))
@@ -31,5 +31,15 @@ describe('ModelLine', () => {
   it('says that the model cannot be used, and why', async () => {
     await show({}, { ok: false, detail: "Ollama isn't running. Open it, then try again." })
     expect(await screen.findByRole('status')).toHaveTextContent("Qwen 3.5 4B can't be used right now. Ollama isn't running.")
+  })
+
+  it('says that it is downloading, and looks again until it is there', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    await show({ llm_provider: 'local' }, { ok: true, detail: '', downloading: true })
+    expect(await screen.findByRole('status')).toHaveTextContent('Qwen 3.5 4B is downloading. Your statement is categorised when it is ready.')
+    mockApi.get.mockResolvedValue({ ok: true, detail: '' })
+    await act(() => vi.advanceTimersByTimeAsync(5000))
+    expect(screen.getByText(/Categorised by/)).toBeInTheDocument()
+    vi.useRealTimers()
   })
 })

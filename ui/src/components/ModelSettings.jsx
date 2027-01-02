@@ -23,10 +23,12 @@ const MATCH_PROVIDERS = [
 
 // A sentence on what is sorting payments right now, from the saved settings
 // and what the server can reach. Plain words first; the controls come after it.
-function AiStatus({ saved, health, localReady }) {
+function AiStatus({ saved, health, localReady, chosen }) {
   let ok = false
   let text = null
-  if (saved.llm_provider === 'none') {
+  if (!chosen) {
+    text = 'Nothing is categorised until you choose.'
+  } else if (saved.llm_provider === 'none') {
     text = health?.ai_message || 'Only your rules and remembered payees are categorising. Add an AI model for the rest.'
   } else if (saved.llm_provider === 'ollama') {
     if (!health) return null
@@ -212,6 +214,12 @@ export default function ModelSettings() {
     setTesting(true)
     setResult(null)
     try {
+      // The first choice is tried as it is typed: saving it lets a statement that waited for
+      // it start.
+      if (!chosen) {
+        if (form.complete()) setResult(await api.post('/config/llm/test', form.values()))
+        return
+      }
       // Test hits the *saved* config, so persist first. If that failed, a probe
       // would validate the previous config and could show a misleading green.
       if (!(await save())) {
@@ -238,11 +246,13 @@ export default function ModelSettings() {
     <div className="space-y-6">
       <section aria-labelledby="ai-model-title">
         <h2 id="ai-model-title" className="mb-1 text-base font-medium text-ink">Which AI does the categorising</h2>
-        <p className="mb-3 max-w-xl text-sm text-muted">
-          Your rules and remembered payees categorise what they can. A model, if you connect
-          one, takes the rest. A new choice is used for statements you add from now on.
-        </p>
-        {saved && <div className="mb-3"><AiStatus saved={saved} health={health} localReady={localReady} /></div>}
+        {chosen && (
+          <p className="mb-3 max-w-xl text-sm text-muted">
+            Your rules and remembered payees categorise what they can. A model, if you connect
+            one, takes the rest. A new choice is used for statements you add from now on.
+          </p>
+        )}
+        {saved && <div className="mb-3"><AiStatus saved={saved} health={health} localReady={localReady} chosen={chosen} /></div>}
         <ModelChoice form={form} health={health} labelledBy="ai-model-title" />
       </section>
 

@@ -11,6 +11,13 @@ export default function ModelLine() {
   const [cfg, setCfg] = useState(null)
   const [reach, setReach] = useState(null)
 
+  const downloading = !!reach?.downloading
+  useEffect(() => {
+    if (!downloading) return undefined
+    const again = setInterval(() => api.get('/config/llm/reach').then(setReach, () => {}), 5000)
+    return () => clearInterval(again)
+  }, [downloading])
+
   useEffect(() => {
     let stale = false
     // A quiet read: with no answer there is nothing true to say.
@@ -27,6 +34,9 @@ export default function ModelLine() {
   const { name, where } = modelInUse(cfg)
   if (reach?.ok === false) {
     return <p role="status" className="text-sm text-warning">{name} can&apos;t be used right now. {reach.detail} {change}</p>
+  }
+  if (downloading) {
+    return <p role="status" className="text-sm text-muted"><span className="text-ink">{name}</span> is downloading. Your statement is categorised when it is ready. {change}</p>
   }
   return <p className="text-sm text-muted">Categorised by <span className="text-ink">{name}</span>, {where}. {change}</p>
 }

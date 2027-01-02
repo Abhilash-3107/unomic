@@ -1,22 +1,20 @@
 import { Navigate, useLocation } from 'react-router-dom'
-import { useLedger } from '../contexts/LedgerContext.jsx'
+import { useDemoData } from '../contexts/DemoDataContext.jsx'
 import { useModelChosen } from '../contexts/ModelChosenContext.jsx'
 
 // Where the app opens. Every other page can be opened before the first run is done: a backup
 // is restored in Settings.
-const ENTRANCES = ['/', '/month']
+const ENTRANCES = ['/', '/month', '/add']
 
-// Sends a new ledger to the first-run page, and every statement to be added until it is known
-// which AI, or none, categorises it.
+// Sends whoever has not chosen which AI categorises, or none, to the first-run page. With the
+// sample data loaded they can look around first, until they add a statement.
 export default function FirstRunGate({ children }) {
   const { pathname } = useLocation()
   const { chosen } = useModelChosen()
-  const { accounts, months, loading, error } = useLedger()
-  const adding = pathname === '/add'
-  if (chosen || !(adding || ENTRANCES.includes(pathname))) return children
-  if (chosen === null || (loading && !adding)) {
+  const { sample, known } = useDemoData()
+  if (chosen || !ENTRANCES.includes(pathname)) return children
+  if (chosen === null || !known) {
     return <div role="status" className="flex min-h-dvh items-center justify-center bg-ground text-sm text-muted">Loading…</div>
   }
-  const empty = !error && accounts.length === 0 && months.length === 0
-  return adding || empty ? <Navigate to="/welcome" replace /> : children
+  return sample && pathname !== '/add' ? children : <Navigate to="/welcome" replace />
 }

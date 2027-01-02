@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Route, Routes, useLocation } from 'react-router-dom'
 import { MemoryRouter } from '../test/router.jsx'
 
-const { mockApi, toast, ledger, watchJobs } = vi.hoisted(() => ({
+const { mockApi, toast, ledger, demo, watchJobs } = vi.hoisted(() => ({
+  demo: { sample: false, known: true, refresh: vi.fn() },
   watchJobs: vi.fn(),
   mockApi: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
   toast: vi.fn(),
@@ -14,12 +15,11 @@ vi.mock('../lib/api.js', () => ({ api: mockApi }))
 vi.mock('../contexts/ToastContext.jsx', () => ({ useToast: () => toast }))
 vi.mock('../contexts/LedgerContext.jsx', () => ({ useLedger: () => ledger }))
 vi.mock('../contexts/MonthStatesContext.jsx', () => ({ useMonthStates: () => ({ reload: vi.fn() }) }))
-vi.mock('../contexts/DemoDataContext.jsx', () => ({ useDemoData: () => ({ refresh: vi.fn() }) }))
+vi.mock('../contexts/DemoDataContext.jsx', () => ({ useDemoData: () => demo }))
 
 vi.mock('../contexts/AnnotationJobContext.jsx', () => ({ useAnnotationJob: () => ({ job: null, watchJobs }) }))
 
 import FirstRunGate from '../components/FirstRunGate.jsx'
-import WaitingForChoice from '../components/WaitingForChoice.jsx'
 import { ModelChosenProvider } from '../contexts/ModelChosenContext.jsx'
 import Welcome from './Welcome.jsx'
 
@@ -57,6 +57,7 @@ const open = async path => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  Object.assign(demo, { sample: false, known: true })
   Object.assign(ledger, { months: [], accounts: [], loading: false, error: null })
   serve()
 })
@@ -74,12 +75,10 @@ describe('who is sent to the first run', () => {
   })
 
   const STAYS = [
-    ['a choice was made, whatever the ledger holds', () => serve({ '/config': { model_chosen: true } })],
+    ['a choice was made', () => serve({ '/config': { model_chosen: true } })],
     ['the server does not say', () => serve({ '/config': {} })],
     ['the server does not answer', () => serve({ '/config': new Error('down') })],
-    ['there are transactions', () => { ledger.months = [{ month: '2026-10' }] }],
-    ['there is an account', () => { ledger.accounts = [{ id: 'a' }] }],
-    ['the ledger could not be read', () => { ledger.error = new Error('down') }],
+    ['the sample data is loaded', () => { demo.sample = true }],
   ]
   it.each(STAYS)('nobody when %s', async (_, given) => {
     given()
@@ -88,12 +87,24 @@ describe('who is sent to the first run', () => {
     expect(at()).toBe('/month')
   })
 
-  it('a statement to be added is, whatever the ledger holds, until a choice is made', async () => {
+  it('whoever has a statement an assistant added', async () => {
     ledger.months = [{ month: '2026-10' }]
+    await open('/month')
+    await waitFor(() => expect(at()).toBe('/welcome'))
+  })
+
+  it('whoever adds a statement beside the sample data', async () => {
+    demo.sample = true
     await open('/add')
     await waitFor(() => expect(at()).toBe('/welcome'))
-    fireEvent.click(screen.getByRole('link', { name: 'Not now' }))
+  })
+
+  it('nobody before it is known whether the sample data is loaded', async () => {
+    demo.known = false
+    render(<ModelChosenProvider><MemoryRouter initialEntries={['/month']}><Where /><FirstRunGate>the app</FirstRunGate></MemoryRouter></ModelChosenProvider>)
+    await waitFor(() => expect(mockApi.get).toHaveBeenCalledWith('/config'))
     expect(at()).toBe('/month')
+    expect(screen.getByText('Loading…')).toBeInTheDocument()
   })
 
   it('the page itself sends away someone who has chosen', async () => {
@@ -173,32 +184,94 @@ describe('which AI', () => {
     expect(screen.getByText('the app')).toBeInTheDocument()
   })
 
-  it('needs the key of a cloud hosted model, then tries it', async () => {
+  const GPT = { llm_provider: 'openai', llm_base_url: 'https://api.openai.com/v1', llm_model: 'gpt-6-luna' }
+  const withKey = async key => {
     await arrive()
-    pick(/^Use your own API key/)
+    pick(/^A cloud hosted model/)
+    fireEvent.click(screen.getByRole('radio', { name: 'GPT' }))
+    fireEvent.change(screen.getByLabelText('API key'), { target: { value: key } })
+    await act(async () => go())
+  }
+
+  it('takes the keyboard to what is missing', async () => {
+    await arrive()
+    go()
+    expect(within(choices()).getAllByRole('radio')[0]).toHaveFocus()
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose one to go on.')
+    pick(/^A cloud hosted model/)
+    go()
+    expect(screen.getByRole('radio', { name: 'Claude' })).toHaveFocus()
     fireEvent.click(screen.getByRole('radio', { name: 'GPT' }))
     go()
-    expect(screen.getByText('Enter your OpenAI API key.')).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText('API key'), { target: { value: 'sk-made-up' } })
-    go()
-    await waitFor(() => expect(at()).toBe('/add'))
-    expect(mockApi.put).toHaveBeenCalledWith('/config/llm', {
-      llm_provider: 'openai', llm_base_url: 'https://api.openai.com/v1', llm_model: 'gpt-6-luna', llm_api_key: 'sk-made-up',
-    })
-    expect(mockApi.post).toHaveBeenCalledWith('/config/llm/test')
+    expect(screen.getByLabelText('API key')).toHaveFocus()
+    expect(screen.getByLabelText('API key')).toHaveAccessibleDescription(/Enter your OpenAI API key\./)
+    expect(mockApi.post).not.toHaveBeenCalled()
   })
 
-  it('says on the page that a model cannot be used, and lets them fix it or go on', async () => {
-    serve({ '/config/llm/reach': { ok: false, detail: "Ollama isn't running. Open it, then try again." } })
+  it('tries the key before it stores it', async () => {
+    await withKey('sk-made-up')
+    await waitFor(() => expect(at()).toBe('/add'))
+    expect(mockApi.post).toHaveBeenCalledWith('/config/llm/test', { ...GPT, llm_api_key: 'sk-made-up' })
+    expect(mockApi.put).toHaveBeenCalledWith('/config/llm', { ...GPT, llm_api_key: 'sk-made-up' })
+    expect(mockApi.post.mock.invocationCallOrder[0]).toBeLessThan(mockApi.put.mock.invocationCallOrder[0])
+  })
+
+  it('stores nothing with a refused key, and offers no way past it', async () => {
+    mockApi.post.mockResolvedValue({ ok: false, detail: 'It did not accept the API key.', key_refused: true })
+    await withKey('sk-wrong')
+    expect(await screen.findByRole('alert')).toHaveTextContent("This can't be used yet. It did not accept the API key.")
+    expect(screen.queryByRole('button', { name: 'Go on anyway' })).not.toBeInTheDocument()
+    expect(mockApi.put).not.toHaveBeenCalled()
+    mockApi.post.mockResolvedValue({ ok: true, detail: '' })
+    fireEvent.change(screen.getByLabelText('API key'), { target: { value: 'sk-right' } })
+    go()
+    await waitFor(() => expect(at()).toBe('/add'))
+    expect(mockApi.put).toHaveBeenCalledTimes(1)
+  })
+
+  it('says that a model cannot be used, and what going on means', async () => {
+    mockApi.post.mockResolvedValue({ ok: false, detail: "Ollama isn't running. Open it, then try again." })
     await arrive()
     pick(/^On this computer/)
     go()
-    expect(await screen.findByRole('alert')).toHaveTextContent("This can't be used yet. Ollama isn't running.")
-    expect(at()).toBe('/welcome/ai')
+    const notice = await screen.findByRole('alert')
+    expect(notice).toHaveTextContent("This can't be used yet. Ollama isn't running.")
+    // on a line of its own: what the service says may end in a command to copy
+    expect(within(notice).getByText('If you go on now, a statement added before it works is categorised by rules only.')).toBeInTheDocument()
     go('Try again')
-    await waitFor(() => expect(mockApi.put).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(mockApi.post).toHaveBeenCalledTimes(2))
+    expect(mockApi.put).not.toHaveBeenCalled()
     fireEvent.click(await screen.findByRole('button', { name: 'Go on anyway' }))
-    expect(at()).toBe('/add')
+    await waitFor(() => expect(at()).toBe('/add'))
+    expect(mockApi.put).toHaveBeenCalledWith('/config/llm', expect.objectContaining({ llm_provider: 'ollama' }))
+  })
+
+  it('goes on while the built-in model is downloading', async () => {
+    mockApi.post.mockResolvedValue({ ok: true, detail: '', downloading: true })
+    serve({ '/local-llm/status': { extra_installed: true, model_present: false, size: 2.7 * 1024 ** 3, preflight: { ok: true } },
+      '/annotations/jobs?active=1': [{ id: 'j1', kind: 'model_download', status: 'running', processed: 30, total: 100 }] })
+    await arrive()
+    pick(/^On this computer/)
+    pick(/^Built-in download/)
+    // Started before a reload, and found again.
+    expect(await screen.findByText('Downloading model… 30%')).toBeInTheDocument()
+    go()
+    await waitFor(() => expect(at()).toBe('/add'))
+  })
+
+  it('says on the option that the built-in model needs an add-on first', async () => {
+    serve({ '/local-llm/status': { extra_installed: false, install_hint: { uvx: 'uvx x' } }, '/annotations/jobs?active=1': [] })
+    await arrive()
+    pick(/^On this computer/)
+    expect(await screen.findByRole('radio', { name: /^Built-in download Needs an add-on and a restart of Unomic first\./ })).toBeInTheDocument()
+  })
+
+  it('does not ask when another tab has chosen meanwhile', async () => {
+    await open('/welcome')
+    server['/config'] = { model_chosen: true }
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+    await waitFor(() => expect(at()).toBe('/add'))
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument()
   })
 
   it('does not offer to go on when the choice was not saved', async () => {
@@ -216,28 +289,6 @@ describe('which AI', () => {
     go()
     await waitFor(() => expect(at()).toBe('/add'))
     expect(watchJobs).toHaveBeenCalled()
-  })
-})
-
-describe('a statement that waits for the choice', () => {
-  const jobs = [{ kind: 'annotate', status: 'queued' }, { kind: 'annotate', status: 'completed' }]
-  const show = () => render(
-    <ModelChosenProvider><MemoryRouter><WaitingForChoice /></MemoryRouter></ModelChosenProvider>,
-  )
-
-  it('is said, with the way to choose', async () => {
-    serve({ '/annotations/jobs': jobs })
-    show()
-    expect(await screen.findByRole('status')).toHaveTextContent('Your statement is waiting to be categorised until you choose which AI to use.')
-    expect(screen.getByRole('link', { name: 'Choose' })).toHaveAttribute('href', '/welcome/ai')
-  })
-
-  it('is not said once chosen', async () => {
-    serve({ '/annotations/jobs': jobs, '/config': { model_chosen: true } })
-    show()
-    await waitFor(() => expect(mockApi.get).toHaveBeenCalledWith('/config'))
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
-    expect(mockApi.get).not.toHaveBeenCalledWith('/annotations/jobs')
   })
 })
 

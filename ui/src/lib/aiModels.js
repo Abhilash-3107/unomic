@@ -4,13 +4,13 @@ import { modelName } from './modelName.js'
 
 // Plain words first: where the model runs. Which model it is, is a choice inside that.
 export const PROVIDERS = [
-  { id: 'openai', label: 'Use your own API key', hint: 'A cloud hosted model, such as GPT or Claude.' },
+  { id: 'openai', label: 'A cloud hosted model', hint: 'Such as GPT or Claude, with your own API key.' },
   { id: 'computer', label: 'On this computer', hint: 'Private. Nothing leaves your computer.' },
   { id: 'none', label: 'No AI model', hint: 'Only built-in rules, your own rules and remembered payees are used.' },
 ]
 export const ON_THIS_COMPUTER = [
   { id: 'ollama', label: 'Ollama', hint: 'Uses a model you run with Ollama.' },
-  { id: 'local', label: 'Built-in download', hint: 'Downloads a model once (about 2.7GB), then works offline in the app.' },
+  { id: 'local', label: 'Built-in download', hint: 'Downloads a model once (about 2.7GB), then works offline in the app.', needsAddOn: 'Needs an add-on and a restart of Unomic first. Then it downloads a model once (about 2.7GB).' },
 ]
 export const runsHere = provider => ON_THIS_COMPUTER.some(p => p.id === provider)
 const named = ids => ids.map(id => ({ id, label: modelName(id) }))

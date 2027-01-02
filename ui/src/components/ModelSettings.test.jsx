@@ -38,7 +38,7 @@ const LOCAL = { extra_installed: true, model_present: true, quant: 'Q4', size: 2
 const READY = { ready: 36, total: 44, unavailable: null }
 const serve = ({ cfg = CONFIG, health = { ollama: 'ok' }, coverage = READY } = {}) =>
   mockApi.get.mockImplementation(path => Promise.resolve(
-    path === '/config/llm' ? cfg : path === '/health' ? health : path === '/embeddings/coverage' ? coverage : path === '/local-llm/status' ? LOCAL : {}
+    path === '/config/llm' ? cfg : path === '/health' ? health : path === '/embeddings/coverage' ? coverage : path === '/local-llm/status' ? LOCAL : path.startsWith('/annotations/jobs') ? [] : {}
   ))
 
 describe('ModelSettings', () => {
@@ -134,7 +134,7 @@ describe('ModelSettings', () => {
 
     it('offers three plain choices, with no add-on or address in them', async () => {
       await open({ llm_provider: 'none' })
-      expect(labels(main())).toEqual(['Use your own API key', 'On this computer', 'No AI model'])
+      expect(labels(main())).toEqual(['A cloud hosted model', 'On this computer', 'No AI model'])
       expect(main()).not.toHaveTextContent(/add-on|URL|Ollama/)
       expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
     })
@@ -163,7 +163,7 @@ describe('ModelSettings', () => {
     it('keeps the choice made inside when going to an API key and back', async () => {
       await open({ llm_provider: 'local' })
       await screen.findByText(/Model ready/)
-      fireEvent.click(within(main()).getByRole('radio', { name: /^Use your own API key/ }))
+      fireEvent.click(within(main()).getByRole('radio', { name: /^A cloud hosted model/ }))
       expect(screen.getByRole('group', { name: 'Provider' })).toBeInTheDocument()
       expect(screen.queryByRole('group', { name: 'On this computer' })).not.toBeInTheDocument()
       fireEvent.click(within(main()).getByRole('radio', { name: /^On this computer/ }))
@@ -200,6 +200,9 @@ describe('ModelSettings', () => {
       choices().getAllByRole('radio').forEach(r => expect(r).not.toBeChecked())
       fireEvent.click(screen.getByRole('button', { name: 'Save' }))
       expect(screen.getByText('Choose one to go on.')).toBeInTheDocument()
+      expect(choices().getAllByRole('radio')[0]).toHaveFocus()
+      expect(screen.getByRole('status')).toHaveTextContent('Nothing is categorised until you choose.')
+      expect(screen.queryByText(/are categorising|categorise what they can/)).not.toBeInTheDocument()
       expect(mockApi.put).not.toHaveBeenCalled()
       fireEvent.click(choices().getByRole('radio', { name: /^No AI model/ }))
       mockApi.put.mockResolvedValue({ ...CONFIG, llm_provider: 'none' })
@@ -207,9 +210,20 @@ describe('ModelSettings', () => {
       await waitFor(() => expect(setChosen).toHaveBeenCalledWith(true))
     })
 
+    it('tries the first choice without saving it', async () => {
+      aiChoice.now = { chosen: false, setChosen: vi.fn() }
+      await open({ ...CONFIG, llm_provider: 'none' })
+      mockApi.post.mockResolvedValue({ ok: false, detail: "Ollama isn't running." })
+      fireEvent.click(screen.getByRole('radio', { name: /^On this computer/ }))
+      fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
+      expect(await screen.findByText("Ollama isn't running.")).toBeInTheDocument()
+      expect(mockApi.post).toHaveBeenCalledWith('/config/llm/test', expect.objectContaining({ llm_provider: 'ollama' }))
+      expect(mockApi.put).not.toHaveBeenCalled()
+    })
+
     it('asks a new user whose key they have, and picks none for them', async () => {
       await open(CONFIG)
-      pick(/^Use your own API key/)
+      pick(/^A cloud hosted model/)
       const providers = within(screen.getByRole('group', { name: 'Provider' })).getAllByRole('radio')
       expect(providers.map(r => r.closest('label').textContent)).toEqual(['Claude', 'GPT', 'Other'])
       providers.forEach(r => expect(r).not.toBeChecked())
@@ -221,7 +235,7 @@ describe('ModelSettings', () => {
 
     it('needs only a key for Claude, and starts it on Haiku', async () => {
       await open(CONFIG)
-      pick(/^Use your own API key/)
+      pick(/^A cloud hosted model/)
       pick('Claude')
       expect(model()).toHaveDisplayValue('Claude Haiku 5.5')
       expect(within(model()).queryByText(/GPT/)).not.toBeInTheDocument()
@@ -273,7 +287,7 @@ describe('ModelSettings', () => {
       pick('Other')
       expect(screen.getByLabelText('Endpoint')).toHaveValue('https://openrouter.ai/api/v1')
       pick(/^No AI model/)
-      pick(/^Use your own API key/)
+      pick(/^A cloud hosted model/)
       expect(screen.getByRole('radio', { name: 'Other' })).toBeChecked()
       expect(screen.getByLabelText('Model name')).toHaveValue('some/model')
     })

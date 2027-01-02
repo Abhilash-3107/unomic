@@ -889,7 +889,30 @@ def _unreachable_detail(provider: str, error: Exception) -> str:
     return f"Couldn't reach the model at {url}: {cause}."
 
 
-def _sample_problem() -> str | None:
+def _key_refused(error: BaseException | None) -> dict:
+    """{"key_refused": True} when the service did not take the key: nothing will work until
+    there is another one."""
+    refused = isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (401, 403)
+    return {"key_refused": True} if refused else {}
+
+
+def _listed(response: httpx.Response, name: str) -> bool:
+    """Whether `name` is among the models a service answers with. True when that cannot be
+    told: it lists none, or only some. A name may leave out the folder ("models/") and the date it is
+    listed with, and add what is not ("name:free")."""
+    try:
+        data = response.json()
+        listed = [str(m["id"]) for m in data["data"]]
+    except (ValueError, KeyError, TypeError):
+        return True
+    if not name or not listed or data.get("has_more"):
+        return True
+    plain = {re.sub(r"-(\d{8}|\d{4}-\d{2}-\d{2})$", "", m) for m in listed}
+    known = {*listed, *plain, *(m.rpartition("/")[2] for m in {*listed, *plain})}
+    return name in known or name.partition(":")[0] in known
+
+
+def _sample_problem() -> dict | None:
     """Why the configured model cannot categorise, None when it can. Asks it about a made-up
     transaction: a key and an address can be right while the model refuses the request."""
     sample = {
@@ -899,8 +922,8 @@ def _sample_problem() -> str | None:
     try:
         found = annotate_transaction_llm(sample, ["Food & Dining", "Shopping", "Transport"], max_retries=0)
     except (LLMUnavailableError, LLMRequestRejected) as e:
-        return f"{e}."
-    return None if found else "its answer was not in the form the app needs."
+        return {"why": f"{e}.", **_key_refused(e.__cause__)}
+    return None if found else {"why": "its answer was not in the form the app needs."}
 
 
 def test_connection(timeout: float = 10.0) -> dict:
@@ -935,8 +958,8 @@ def test_connection(timeout: float = 10.0) -> dict:
             data = resp.json()
             models = [m.get("id") for m in data.get("data", []) if m.get("id")]
             if problem := _sample_problem():
-                detail = f"Connected, but {settings.llm_model or 'the model'} could not categorise a sample transaction: {problem}"
-                return {"ok": False, "detail": detail, "models": models[:50]}
+                detail = f"Connected, but {settings.llm_model or 'the model'} could not categorise a sample transaction: {problem.pop('why')}"
+                return {"ok": False, "detail": detail, "models": models[:50], **problem}
             detail = f"Connected. {settings.llm_model} categorised a sample transaction."
             return {"ok": True, "detail": detail, "models": models[:50]}
 
@@ -950,7 +973,7 @@ def test_connection(timeout: float = 10.0) -> dict:
             detail += f" Warning: '{settings.ollama_model}' is not pulled - run `ollama pull {settings.ollama_model}`."
         return {"ok": True, "detail": detail, "models": models}
     except (httpx.HTTPError, ValueError, KeyError) as e:
-        return {"ok": False, "detail": _unreachable_detail(provider, e)}
+        return {"ok": False, "detail": _unreachable_detail(provider, e), **_key_refused(e)}
 
 
 def reach(timeout: float = 4.0) -> dict:
@@ -978,6 +1001,8 @@ def reach(timeout: float = 4.0) -> dict:
             # A service need not list its models: only these say that it cannot be used.
             if resp.status_code in (401, 403) or resp.status_code >= 500:
                 resp.raise_for_status()
+            if resp.status_code == 200 and not _listed(resp, settings.llm_model):
+                return {"ok": False, "detail": f'The service has no model named "{settings.llm_model}".'}
             return {"ok": True, "detail": ""}
         resp = httpx.get(f"{settings.ollama_url}/api/tags", timeout=timeout)
         resp.raise_for_status()

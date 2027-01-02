@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api.js'
 import { useToast } from '../contexts/ToastContext.jsx'
 import { OLLAMA_ADDRESS, ON_THIS_COMPUTER, PROVIDERS, SERVICES, TYPED } from '../lib/aiModels.js'
@@ -12,13 +12,19 @@ const CODE = 'block overflow-x-auto rounded-control border border-border bg-grou
 // Local-AI management: shows exactly one of (install hint | download button |
 // download progress | ready + remove). The model artifact is managed by
 // /api/local-llm; inference switches on via the provider radio above.
-function LocalAICard() {
+function LocalAICard({ status, refresh }) {
   const toast = useToast()
-  const [status, setStatus] = useState(null)
   const [job, setJob] = useState(null)
 
-  const refresh = () => api.get('/local-llm/status').then(setStatus).catch(() => {})
-  useEffect(() => { refresh() }, [])
+  // A download started before the page was reloaded is still running.
+  useEffect(() => {
+    let stale = false
+    api.get('/annotations/jobs?active=1').then(jobs => {
+      const running = jobs.find(j => j.kind === 'model_download')
+      if (!stale && running) setJob(now => now ?? { ...running, job_id: running.id })
+    }, () => {})
+    return () => { stale = true }
+  }, [])
 
   // Poll the download job once a second until it resolves.
   useEffect(() => {
@@ -32,7 +38,7 @@ function LocalAICard() {
       } catch { /* transient poll error; keep trying */ }
     }, 1000)
     return () => clearInterval(t)
-  }, [job, toast])
+  }, [job, toast, refresh])
 
   async function startDownload() {
     try {
@@ -119,15 +125,29 @@ function LocalAICard() {
 // Which AI, and what it needs: the choices and the key, for Settings and the first run.
 // `form` is useModelForm's. `labelledBy` is the id of the heading that asks the question.
 export default function ModelChoice({ form, health, labelledBy }) {
-  const { cfg, saved, choice, provider, service, serviceId, typed, keySaved, errorFor, set, choose, pickService, pickModel } = form
+  const { cfg, saved, choice, provider, service, serviceId, typed, keySaved, refused, errorFor, set, choose, pickService, pickModel } = form
   const [addressOpened, setAddressOpened] = useState(false)
   // The usual Ollama address is nothing to read; another one, or an Ollama that does not
   // answer, is when the address matters.
   const showAddress = addressOpened
     || (!!saved.ollama_url && saved.ollama_url !== OLLAMA_ADDRESS)
     || health?.ollama === 'unavailable'
+  // Whether the built-in model can run here at all is said on its option.
+  const [local, setLocal] = useState(null)
+  const readLocal = useCallback(() => api.get('/local-llm/status').then(setLocal, () => {}), [])
+  const computer = choice === 'computer'
+  useEffect(() => { if (computer) readLocal() }, [computer, readLocal])
+
+  const group = useRef(null)
+  useEffect(() => {
+    if (!refused) return
+    const find = selector => group.current.querySelector(selector)
+    const first = find('[data-unanswered] input[type=radio]') ?? find('[aria-invalid="true"]')
+    first?.focus()
+  }, [refused])
+
   return (
-    <div role="group" aria-labelledby={labelledBy} aria-describedby={errorFor('choice') && 'choice-error'}>
+    <div ref={group} role="group" data-unanswered={errorFor('choice') ? '' : undefined} aria-labelledby={labelledBy} aria-describedby={errorFor('choice') && 'choice-error'}>
       {PROVIDERS.map(p => {
         const here = p.id === 'computer'
         const checked = choice === p.id
@@ -145,7 +165,7 @@ export default function ModelChoice({ form, health, labelledBy }) {
               <div className="border-b border-rule pb-4 pl-7 pt-3">
                 <div className="max-w-xl space-y-4">
                   <div>
-                    <div role="group" aria-labelledby="service-title" aria-describedby={errorFor('service') && 'service-error'}>
+                    <div role="group" data-unanswered={errorFor('service') ? '' : undefined} aria-labelledby="service-title" aria-describedby={errorFor('service') && 'service-error'}>
                       <p id="service-title" className="mb-1.5 text-sm font-medium text-ink">Provider</p>
                       <div className="flex flex-wrap gap-2">
                         {SERVICES.map(s => (
@@ -163,7 +183,7 @@ export default function ModelChoice({ form, health, labelledBy }) {
                         ))}
                       </div>
                     </div>
-                    {errorFor('service') && <p id="service-error" className="mt-1.5 text-sm text-negative">{errorFor('service')}</p>}
+                    {errorFor('service') && <p id="service-error" role="alert" className="mt-1.5 text-sm text-negative">{errorFor('service')}</p>}
                   </div>
                   {service && (
                     <>
@@ -231,7 +251,7 @@ export default function ModelChoice({ form, health, labelledBy }) {
                       onChange={() => set('llm_provider', kind.id)}
                       title={kind.label}
                     >
-                      {kind.hint}
+                      {local?.extra_installed === false && kind.needsAddOn ? kind.needsAddOn : kind.hint}
                     </ChoiceCard>
                   ))}
                 </div>
@@ -249,13 +269,13 @@ export default function ModelChoice({ form, health, labelledBy }) {
                     )}
                   </div>
                 )}
-                {provider === 'local' && <div className="mt-3 max-w-xl"><LocalAICard /></div>}
+                {provider === 'local' && <div className="mt-3 max-w-xl"><LocalAICard status={local} refresh={readLocal} /></div>}
               </div>
             )}
           </Fragment>
         )
       })}
-      {errorFor('choice') && <p id="choice-error" className="mt-3 text-sm text-negative">{errorFor('choice')}</p>}
+      {errorFor('choice') && <p id="choice-error" role="alert" className="mt-3 text-sm text-negative">{errorFor('choice')}</p>}
     </div>
   )
 }
