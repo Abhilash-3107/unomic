@@ -585,6 +585,80 @@ test.describe('J4 many waiting, by payee', () => {
     return posts
   }
 
+  const press = async (page) => { await page.mouse.down(); await page.mouse.up() }
+
+  for (const gap of [200, 350]) {
+    test(`three presses of Yes on one spot, ${gap} ms apart, answer three times`, async ({ page }) => {
+      await open(page, '/check')
+      const posts = answered(page)
+      const rows = list(page).getByRole('listitem')
+      // Three rows of one height: the next Yes comes under the pointer.
+      const spot = await rows.first().getByRole('button', { name: 'Yes', exact: true }).boundingBox()
+      const names = await rows.evaluateAll((items) => items.slice(0, 3).map((item) => item.getAttribute('aria-label')))
+      await page.mouse.move(spot.x + spot.width / 2, spot.y + spot.height / 2)
+      for (let i = 0; i < 3; i += 1) {
+        const before = posts.length
+        await press(page)
+        await page.waitForTimeout(gap)
+        expect(posts.length, `press ${i + 1}`).toBe(before + 1)
+      }
+      for (const name of names) await expect(list(page).getByRole('listitem', { name, exact: true })).toHaveCount(0)
+    })
+  }
+
+  test('a double click on Change opens the box, and answers nothing', async ({ page }) => {
+    for (const size of [{ width: 1366, height: 650 }, { width: 720, height: 450 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(size)
+      await open(page, '/check')
+      const posts = answered(page)
+      const button = list(page).getByRole('listitem').nth(2).getByRole('button', { name: /^(Change|Choose)$/ })
+      await button.scrollIntoViewIfNeeded()
+      const box = await button.boundingBox()
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      await press(page)
+      await page.waitForTimeout(200)
+      await press(page)
+      await page.waitForTimeout(400)
+      await expect(categoryBox(page), `open at ${size.width}`).toHaveCount(1)
+      expect(posts).toEqual([])
+      await page.reload()
+    }
+  })
+
+  test('the box is the small one on every row of a low window, whole and in sight', async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 650 })
+    await open(page, '/check')
+    const rows = list(page).getByRole('listitem')
+    for (let i = 0; i < await rows.count(); i += 1) {
+      await rows.nth(i).getByRole('button', { name: /^(Change|Choose)$/ }).click()
+      await expect(categoryBox(page)).toBeInViewport({ ratio: 1 })
+      const { width, height } = await categoryBox(page).boundingBox()
+      expect([width, height > 400], `row ${i}`).toEqual([320, true])
+      await page.keyboard.press('Escape')
+      await expect(categoryBox(page)).toHaveCount(0)
+    }
+  })
+
+  test('the last payee answered: the offer for its others waits, and the finish after it', async ({ page, app }) => {
+    const { waiting, earlier } = await chaiWalaIn(app)
+    // Six of one payee wait and nothing else does.
+    const others = (await app.api.get('/annotations/review-queue')).filter((i) => i.transaction_id !== waiting.transaction_id)
+    await app.api.post('/annotations/bulk-label', { transaction_ids: others.map((i) => i.transaction_id), label: { category: 'Shopping' } })
+    for (const t of earlier.slice(0, 5)) await answerFor(app, t, { category: 'Uncategorized', subcategory: null })
+    await open(page, '/check')
+    await expect(list(page).getByRole('listitem')).toHaveCount(1)
+    await list(page).getByRole('button', { name: /^(Change|Choose)$/ }).click()
+    await categoryBox(page).getByRole('option', { name: 'Shopping', exact: true }).last().click()
+    const offer = page.getByRole('status').getByRole('button', { name: 'Change them too' })
+    await expect(offer).toBeVisible()
+    await page.waitForTimeout(1500)
+    await expect(page).toHaveURL(/#\/check$/)
+    await offer.click()
+    const ask = page.getByRole('dialog', { name: 'Apply "Shopping" to similar transactions?' })
+    await ask.getByRole('button', { name: /^Apply to \d+ transactions$/ }).click()
+    await expect(page).toHaveURL(/#\/month/)
+  })
+
   for (const gap of [0, 90, 200, 350]) {
     test(`a double click on a category, ${gap} ms apart, answers once`, async ({ page }) => {
       await open(page, '/check')
@@ -604,11 +678,10 @@ test.describe('J4 many waiting, by payee', () => {
       })
       expect(spot, 'a category drawn over a Yes').not.toBeNull()
       await page.mouse.move(spot.x, spot.y)
-      for (const clickCount of [1, 2]) {
-        await page.mouse.down({ clickCount })
-        await page.mouse.up({ clickCount })
-        if (clickCount === 1) await page.waitForTimeout(gap)
-      }
+      // Each a first click to the page, as the taps of a slow double tap are.
+      await press(page)
+      await page.waitForTimeout(gap)
+      await press(page)
       await expect(categoryBox(page)).toHaveCount(0)
       await page.waitForTimeout(500)
       expect(posts).toEqual(['bulk-label'])

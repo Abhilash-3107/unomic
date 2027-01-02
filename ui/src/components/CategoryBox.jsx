@@ -3,7 +3,9 @@ import { createPortal } from 'react-dom'
 import { Check, Loader2 } from 'lucide-react'
 import { api } from '../lib/api.js'
 import { categoryOptions, labelOf, matchCategories } from '../lib/categoryOptions.js'
-import { couldnt } from '../lib/errors.js'
+import { useToast } from '../contexts/ToastContext.jsx'
+import { couldnt, errorReason } from '../lib/errors.js'
+import { appeared } from '../lib/strayPress.js'
 import { useLoad } from '../lib/useLoad.js'
 import { useMediaQuery } from '../lib/useMediaQuery.js'
 import CategoryIcon from './CategoryIcon.jsx'
@@ -11,7 +13,6 @@ import { Button, Drawer, InlineError, SearchInput } from './ui'
 
 const GAP = 4 // between the box and its button
 const MARGIN = 8 // kept clear of the window's edges
-const ENOUGH = 320 // less room than this on both sides, and it is a sheet
 const loadCategories = () => api.get('/categories')
 const sameLabel = (a, b) => a.category === b?.category && (a.subcategory || null) === (b?.subcategory || null)
 
@@ -127,7 +128,7 @@ function Choices({ suggestions, value, onPick, onAdd, saving, error: refused, on
         {typed && !loading && !error && choices.length === 0 && (
           <div className="px-3 py-2">
             <p role="status" className="break-words text-muted">No category matches &quot;{typed}&quot;.</p>
-            {onAdd && <Button size="sm" className="mt-3" onClick={() => onAdd(typed)}>Add a new category</Button>}
+            {onAdd && <Button size="sm" className="mt-3" disabled={saving} onClick={() => onAdd(typed)}>Add a new category</Button>}
           </div>
         )}
       </div>
@@ -135,30 +136,23 @@ function Choices({ suggestions, value, onPick, onAdd, saving, error: refused, on
   )
 }
 
-const roomBy = rect => ({ below: window.innerHeight - rect.bottom - GAP - MARGIN, above: rect.top - GAP - MARGIN })
-
-function cramped(anchor) {
-  const { below, above } = roomBy(anchor.getBoundingClientRect())
-  return Math.max(below, above) < ENOUGH
-}
-
 // Under or above `beside` (the row the anchor is in) where all of the box fits there, so what
-// the row says stays in sight; else under or above the anchor, where there is more room, and
-// always inside the window. An anchor in the right half of the window lines up with the right
-// edge, else with the left.
+// the row says stays in sight; else under or above the anchor; else, in a short window, over
+// them, for a list of two lines is no use. Always inside the window. An anchor in the right half
+// of the window lines up with the right edge, else with the left.
 function place(el, anchor, beside) {
   const button = anchor.getBoundingClientRect()
-  const row = beside?.getBoundingClientRect()
-  el.style.maxHeight = ''
-  const height = el.offsetHeight
-  const from = row && height <= Math.max(...Object.values(roomBy(row))) ? row : button
-  const { below, above } = roomBy(from)
-  const under = height <= below || below >= above
-  el.style.maxHeight = `${under ? below : above}px`
-  const left = button.left + button.width / 2 > window.innerWidth / 2 ? button.right - el.offsetWidth : button.left
-  const top = under ? from.bottom + GAP : from.top - GAP - el.offsetHeight
-  el.style.left = `${Math.max(MARGIN, Math.min(left, window.innerWidth - el.offsetWidth - MARGIN))}px`
-  el.style.top = `${Math.max(MARGIN, Math.min(top, window.innerHeight - el.offsetHeight - MARGIN))}px`
+  const room = window.innerHeight - 2 * MARGIN
+  el.style.maxHeight = `${room}px`
+  const { offsetHeight: height, offsetWidth: width } = el
+  const under = rect => rect.bottom + GAP
+  const above = rect => rect.top - GAP - height
+  const tops = [beside?.getBoundingClientRect(), button].filter(Boolean).flatMap(rect => [under(rect), above(rect)])
+  const fits = top => top >= MARGIN && top + height <= MARGIN + room
+  const top = tops.find(fits) ?? Math.max(MARGIN, Math.min(under(button), MARGIN + room - height))
+  const left = button.left + button.width / 2 > window.innerWidth / 2 ? button.right - width : button.left
+  el.style.left = `${Math.max(MARGIN, Math.min(left, window.innerWidth - width - MARGIN))}px`
+  el.style.top = `${top}px`
 }
 
 // Whether what scrolls around it still shows any of it: one under a banner is out of sight.
@@ -177,11 +171,13 @@ function inSight(anchor) {
 
 // Drawn at the end of the page, so nothing around the anchor cuts it off, and it goes with the
 // anchor when the page scrolls.
-function Popover({ anchor, beside, title, onClose, children }) {
+function Popover({ anchor, beside, title, onClose, onLeave, children }) {
   const titleId = useId()
   const box = useRef(null)
   const close = useRef(onClose)
   close.current = onClose
+  const leave = useRef(onLeave)
+  leave.current = onLeave
 
   // Every time, for what is in it may have changed its height.
   useLayoutEffect(() => { place(box.current, anchor, beside) })
@@ -189,7 +185,7 @@ function Popover({ anchor, beside, title, onClose, children }) {
   useLayoutEffect(() => {
     const el = box.current
     ;(el.querySelector('[data-autofocus]') ?? el).focus({ preventScroll: true })
-    const outside = event => { if (!el.contains(event.target) && !anchor.contains(event.target)) close.current() }
+    const outside = event => { if (!el.contains(event.target) && !anchor.contains(event.target)) leave.current() }
     const moved = event => {
       if (event.target instanceof Node && el.contains(event.target)) return
       if (inSight(anchor)) place(el, anchor, beside)
@@ -241,8 +237,7 @@ function Popover({ anchor, beside, title, onClose, children }) {
 
 /**
  * A small box to pick a category or subcategory in, at the thing it is about. One pick
- * answers: there is no Save. On a phone, or in a window with no room for it, it is a sheet
- * from the bottom.
+ * answers: there is no Save. On a phone it is a sheet from the bottom.
  *
  *   {open && <CategoryBox anchor={button} title="Category for Meadow Bakery" onPick={save} onClose={close} />}
  *
@@ -253,10 +248,12 @@ function Popover({ anchor, beside, title, onClose, children }) {
  * - suggestions: [{ category, subcategory, reason? }], listed first.
  * - value: { category, subcategory } it has now, marked in the list.
  * - onPick({ category, subcategory }): saves it, and returns a promise. Subcategory is null for
- *   a whole category. Until the promise settles the box is busy: it takes no other pick and does
- *   not close. Rejected, the box says why and takes another. Resolved, the page takes the box
- *   away, or leaves it up with something else to ask in `children`.
- * - onClose: Escape, a press or the keyboard going elsewhere, Close on the sheet.
+ *   a whole category. Until the promise settles the box is busy: it takes no other pick, and
+ *   `children` and `onAdd` are off. Rejected, the box says why and takes another pick; if it has
+ *   gone by then, a message says it. Resolved, the page takes the box away, or leaves it up with
+ *   something else to ask in `children`.
+ * - onClose: Escape, a press or the keyboard going elsewhere, Close on the sheet. While it saves
+ *   too: the save goes on, and the page says how it ended if it went well.
  * - onAdd(words): offered where no category matches what was typed.
  * - children: a slot under the choices, always in sight.
  */
@@ -266,18 +263,23 @@ export default function CategoryBox({
   const phone = useMediaQuery('(max-width: 639px)')
   // The on-screen keyboard would cover the list: there the search waits to be tapped.
   const touch = useMediaQuery('(pointer: coarse)')
-  const [tight, setTight] = useState(() => cramped(anchor))
-  const sheet = phone || tight
+  const toast = useToast()
   const [saving, setSaving] = useState(false)
   const [refused, setRefused] = useState(null)
   // Two presses can come before the first one is drawn.
   const busy = useRef(false)
 
+  // A press that closed it from outside has done what it was for: the next one counts too.
+  const left = useRef(false)
+  const here = useRef(false)
   useEffect(() => {
-    const resized = () => setTight(cramped(anchor))
-    window.addEventListener('resize', resized)
-    return () => window.removeEventListener('resize', resized)
-  }, [anchor])
+    here.current = true
+    appeared()
+    return () => {
+      here.current = false
+      if (!left.current) appeared()
+    }
+  }, [])
 
   // The keyboard was in the box, or is nowhere: it goes back to the anchor.
   useEffect(() => () => {
@@ -292,13 +294,14 @@ export default function CategoryBox({
     try {
       await onPick(label)
     } catch (e) {
-      setRefused(e)
+      if (here.current) setRefused(e)
+      else toast(`${title} was not saved. ${errorReason(e)}`.trim(), 'error', { duration: 0 })
     } finally {
       busy.current = false
       setSaving(false)
     }
   }
-  const close = () => { if (!busy.current) onClose() }
+  const held = children && <fieldset disabled={saving} className="w-full min-w-0">{children}</fieldset>
 
   const choices = (
     <Choices
@@ -311,21 +314,21 @@ export default function CategoryBox({
       onTyped={() => setRefused(null)}
       autoFocus={!touch}
       // The sheet cuts off what stands out of its body, as the ring round the search does.
-      className={sheet ? 'h-full pt-1' : ''}
-      listClassName={sheet ? 'flex-1' : 'h-72'}
+      className={phone ? 'h-full pt-1' : ''}
+      listClassName={phone ? 'flex-1' : 'h-72'}
     />
   )
-  if (sheet) {
+  if (phone) {
     return (
-      <Drawer open side="bottom" title={title} onClose={close} footer={children && <div className="w-full">{children}</div>} className="h-[85dvh]">
+      <Drawer open side="bottom" title={title} onClose={onClose} footer={held} className="h-[85dvh]">
         {choices}
       </Drawer>
     )
   }
   return (
-    <Popover anchor={anchor} beside={beside} title={title} onClose={close}>
+    <Popover anchor={anchor} beside={beside} title={title} onClose={onClose} onLeave={() => { left.current = true; onClose() }}>
       {choices}
-      {children && <div className="-mx-4 shrink-0 border-t border-rule px-4 pt-2">{children}</div>}
+      {held && <div className="-mx-4 shrink-0 border-t border-rule px-4 pt-2">{held}</div>}
     </Popover>
   )
 }

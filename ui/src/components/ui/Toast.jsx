@@ -65,7 +65,7 @@ function Toast({ toast, onDismiss, onAction }) {
       onMouseLeave={() => setHover(false)}
       onFocus={focused}
       onBlur={() => setFocus(false)}
-      className={`pointer-events-auto flex max-w-[min(32rem,calc(100vw-2rem))] items-center gap-3 rounded-panel bg-ink py-2 pl-4 pr-2 text-sm text-ground shadow-toast animate-fade ${also ? 'max-sm:flex-wrap' : ''}`}
+      className={`pointer-events-auto flex items-center gap-3 rounded-panel bg-ink py-2 pl-4 pr-2 text-sm text-ground shadow-toast animate-fade ${also ? 'max-w-[min(48rem,calc(100vw-2rem))] max-sm:flex-wrap' : 'max-w-[min(32rem,calc(100vw-2rem))]'}`}
     >
       {Icon && <Icon size={16} aria-hidden="true" className="shrink-0" />}
       <span id={messageId} className={`min-w-0 break-words ${also ? 'max-sm:flex-1' : ''}`}>{message}</span>

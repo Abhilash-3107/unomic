@@ -10,7 +10,7 @@ import { useToast } from '../contexts/ToastContext.jsx'
 // month and the list of changes all come through here.
 
 // How long a message with something more to decide stays.
-const OFFER_MS = 15000
+export const OFFER_MS = 15000
 
 // How many names are said before the rest are counted.
 const NAMED = 3
@@ -117,16 +117,16 @@ export function useUndo() {
  * Options: `type`, `key` (see useToast), `done` (what an undo of it is called), `onUndo`
  * (a screen with more to do around the undo), `onlyIfChanged` (say nothing when the edit
  * changed nothing), `also` ({ label, onClick }: a second thing to do about it, and the
- * message then stays longer).
+ * message then stays longer), `onGone` (see useToast).
  */
 export function useChangeMessage() {
   const toast = useToast()
   const undo = useUndo()
-  return useCallback((message, changes, { type = 'success', key, done, onUndo, onlyIfChanged = false, also } = {}) => {
+  return useCallback((message, changes, { type = 'success', key, done, onUndo, onlyIfChanged = false, also, onGone } = {}) => {
     const ids = [changes].flat().filter(Boolean)
     if (!ids.length && onlyIfChanged) return
     const action = ids.length ? { label: 'Undo', onClick: onUndo ?? (() => undo(ids, { done })), changes: ids } : undefined
-    if (action || key) toast(message, type, { key, action, ...(also && { also, duration: OFFER_MS }) })
+    if (action || key) toast(message, type, { key, action, ...(onGone && { onGone }), ...(also && { also, duration: OFFER_MS }) })
     else toast(message, type)
   }, [toast, undo])
 }

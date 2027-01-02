@@ -8,9 +8,6 @@ import { count } from '../../lib/plural.js'
 
 const SHOWN = 8
 
-// The second press of a double click may land on what the first one brought under the pointer.
-const once = act => event => { if (event.detail <= 1) act(event) }
-
 // The category a row agrees to, always whole: it is what Yes saves. The subcategory has a
 // line of its own.
 function RowCategory({ category, subcategory }) {
@@ -57,10 +54,10 @@ function Row({ group, busy, disabled, locked, choosing, onAgree, onChoose }) {
           : <span className="flex-1 text-muted @min-[34rem]:text-right">No category</span>}
       </p>
       <div className="flex shrink-0 items-center gap-1">
-        {group.canAgree && <Button onClick={once(onAgree)} loading={busy} disabled={disabled}>Yes</Button>}
+        {group.canAgree && <Button onClick={onAgree} loading={busy} disabled={disabled}>Yes</Button>}
         <Button
           variant="ghost"
-          onClick={once(event => { if (!locked) onChoose(group, event.currentTarget) })}
+          onClick={event => { if (!locked) onChoose(group, event.currentTarget) }}
           // Not `disabled`, which would drop the keyboard from it.
           aria-disabled={locked || undefined}
           aria-haspopup="dialog"
@@ -137,7 +134,7 @@ export default function BatchList({ groups, saving, locked, reveal, onConfirm, o
         {sureCount > 0 && (
           <Button
             variant="primary"
-            onClick={once(() => onConfirm(sure.flatMap(g => g.items), 'sure'))}
+            onClick={() => onConfirm(sure.flatMap(g => g.items), 'sure')}
             loading={saving === 'sure'}
             disabled={saving !== null && saving !== 'sure'}
           >
