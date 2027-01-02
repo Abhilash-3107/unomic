@@ -80,7 +80,7 @@ export default function Upload() {
   const { refresh: refreshDemoData } = useDemoData()
   // job is non-null while any run is tracked (here, another page, or
   // re-attached after a reload): one run at a time, so every Categorise again waits.
-  const { job, startAnnotation } = useAnnotationJob()
+  const { job, startAnnotation, watchJobs } = useAnnotationJob()
   // The app-wide accounts and months (the account filter and the period picker read
   // them): told when anything here changes a statement or its account's name.
   const { reload: reloadAppStatements } = useLedger()
@@ -153,6 +153,7 @@ export default function Upload() {
     if (!deleteTarget) return
     try {
       const gone = await api.delete(`/statements/${deleteTarget.id}`)
+      watchJobs()
       const files = chosen?.statements ?? []
       const at = files.findIndex(s => s.id === deleteTarget.id)
       focusAfterDelete.current = { gone: deleteTarget.id, next: (files[at + 1] ?? files[at - 1])?.id }

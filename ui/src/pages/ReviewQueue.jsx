@@ -12,6 +12,7 @@ import Amount, { formatRupees } from '../components/Amount.jsx'
 import SortCard from '../components/SortCard.jsx'
 import QueuePanel from '../components/QueuePanel.jsx'
 import Steps from '../components/Steps.jsx'
+import CategorisingLine from '../components/CategorisingLine.jsx'
 import BatchList from '../components/check/BatchList.jsx'
 import CheckSide from '../components/check/CheckSide.jsx'
 import { pickerTitle } from '../components/MonthPicker.jsx'
@@ -21,6 +22,7 @@ import { resetCategoryPickerCache } from '../components/CategoryPicker.jsx'
 import { labelOf } from '../lib/categoryOptions.js'
 import { count, joinWords } from '../lib/plural.js'
 import { isDialogOpen } from '../lib/useDialog.js'
+import { useCategorising } from '../lib/useCategorising.js'
 import { TEACH_ME_KEYS } from '../lib/shortcuts.js'
 import { couldnt } from '../lib/errors.js'
 import { useMediaQuery } from '../lib/useMediaQuery.js'
@@ -32,6 +34,9 @@ import { shortName } from '../lib/text.js'
 
 // Module-level category cache
 let _catCache = null
+
+// What categorising at work means for the list.
+const NOT_FINAL = 'This list is not final yet.'
 
 function PropagateDialog({ propagate, onApply, onDismiss, applying }) {
   const { label, items } = propagate
@@ -200,6 +205,7 @@ function Check({ month, picked }) {
   const inMonth = month ? `?month=${month}` : ''
   const monthPath = month ? `/month/${month}` : '/month'
   const { job, startAnnotation } = useAnnotationJob()
+  const categorising = useCategorising() !== null
   // What is still waiting, first card first. Answered and skipped cards leave it.
   const [queue, setQueue] = useState([])
   const [loading, setLoading] = useState(true)
@@ -1300,6 +1306,7 @@ function Check({ month, picked }) {
       <Page>
         {propagateDialog}
         <PageHeader title="Check" />
+        <CategorisingLine note={NOT_FINAL} className="mb-4" />
         {policyCard}
         <Card className="flex flex-col items-center gap-3 px-6 py-10 text-center">
           {!hasTransactions ? (
@@ -1402,6 +1409,7 @@ function Check({ month, picked }) {
         ]}
       />
       <div className="mt-6 max-nav:mt-3">
+        <CategorisingLine note={NOT_FINAL} className="mb-4" />
         {sideFailures.length > 0 && (
           <div className="mb-4">
             <InlineError
@@ -1412,15 +1420,13 @@ function Check({ month, picked }) {
           </div>
         )}
         {/* On the list the rows themselves say which have none; there it is only for the run. */}
-        {unannotatedLeft > 0 && (!listView || canSort || job != null || sorting) && (
+        {unannotatedLeft > 0 && !categorising && (!listView || canSort) && (
           <Card className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
             <p className="min-w-48 flex-1 text-ink">
-              {job != null || sorting
-                ? 'Categorising is running. What it settles leaves this list.'
-                : `Categorising has not run on ${unannotatedLeft} ${unannotatedLeft === 1 ? 'transaction' : 'transactions'} yet. Choose ${unannotatedLeft === 1 ? 'a category' : 'their categories'}${canSort ? `, or categorise ${unannotatedLeft === 1 ? 'it' : 'them'} now.` : '.'}`}
+              {`Categorising has not run on ${unannotatedLeft} ${unannotatedLeft === 1 ? 'transaction' : 'transactions'} yet. Choose ${unannotatedLeft === 1 ? 'a category' : 'their categories'}${canSort ? `, or categorise ${unannotatedLeft === 1 ? 'it' : 'them'} now.` : '.'}`}
             </p>
-            {canSort && job == null && !sorting && (
-              <Button icon={Sparkles} onClick={sortAutomatically}>Categorise</Button>
+            {canSort && (
+              <Button icon={Sparkles} onClick={sortAutomatically} loading={sorting} disabled={job != null}>Categorise</Button>
             )}
           </Card>
         )}

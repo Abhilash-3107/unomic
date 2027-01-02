@@ -180,6 +180,8 @@ export async function startStubModel() {
   // watch the statements queued behind it, then let them all through.
   let gate = null
   let openGate = () => {}
+  // How long each sorting answer takes, as a model on a small computer does.
+  let answerMs = 0
   const sureOfUncategorized = []
   // `script` answers each of Solon's calls; `hosted` makes Ollama say the model runs elsewhere.
   const chat = { script: CANNOT, hosted: false }
@@ -215,7 +217,10 @@ export async function startStubModel() {
     if (req.method === 'POST' && path === '/api/chat' && Array.isArray(body.tools)) {
       return streamed(res, body.model, await chat.script(asked(body)))
     }
-    if (req.method === 'POST' && (path === '/api/chat' || path === '/v1/chat/completions')) await gate
+    if (req.method === 'POST' && (path === '/api/chat' || path === '/v1/chat/completions')) {
+      await gate
+      if (answerMs) await new Promise((resolve) => setTimeout(resolve, answerMs))
+    }
     if (req.method === 'POST' && path === '/api/chat') {
       const content = JSON.stringify(answerFor(lastUserPrompt(body.messages), sureOfUncategorized))
       return send({ model: body.model, message: { role: 'assistant', content }, done: true })
@@ -251,6 +256,8 @@ export async function startStubModel() {
       openGate()
       gate = null
     },
+    /** From now on every sorting answer takes this long (0: at once again). */
+    slow: (ms) => { answerMs = ms },
     close: () => new Promise((resolve) => server.close(resolve)),
   }
 }
