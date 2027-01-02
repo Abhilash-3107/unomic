@@ -56,7 +56,7 @@ KEPT = ROOT / "finance_copilot" / "tests" / "fixtures" / "prompts"
 PROMPTS = (
     (
         "The chat",
-        "The system message is, in this order: `chat_intro`; the months, accounts and categories "
+        "The system message is, in this order: `chat_intro`; the person's name, when they have given one; the months, accounts and categories "
         "of the ledger (put together in `chat/prompt.py`); one paragraph of `conduct` and `chat_rules`; "
         "`chat_hidden_amounts` when amounts are hidden; and, for a model held to a grammar, the instructions and tool list "
         "further down. It is written from what held when the conversation started, and stays as "
@@ -65,15 +65,15 @@ PROMPTS = (
             ("chat_intro", "Opens the chat's system message (`chat/prompt.py`)."),
             ("conduct", "Told to every assistant: the chat, and programs connected over MCP (`assistant/conduct.py`)."),
             ("chat_rules", "Follows `conduct` in the chat (`chat/prompt.py`)."),
-            ("chat_greeting", "The whole system message when a conversation opens with only a greeting; no tools go "
-                              "with it (`chat/turn.py`)."),
+            ("chat_greeting", "The system message when a conversation opens with only a greeting, with the person's name "
+                              "when they have given one; no tools go with it (`chat/turn.py`)."),
             ("chat_note", "Opens the note in front of a question when something has changed (`chat/prompt.py`)."),
             ("chat_only_answers", "In that note, once a conversation is set to \"Only answers\"."),
             ("chat_changes_allowed", "In that note, once it is switched back."),
             (
                 "chat_hidden_amounts",
-                "Added when the model is an online one and \"Hide amounts from an online model\" is on, in a conversation "
-                "and in the model check (`chat/amounts.py`).",
+                "Added when the model is cloud hosted and \"Hide amounts from a cloud hosted model\" is on, in a "
+                "conversation and in the model check (`chat/amounts.py`).",
             ),
         ),
     ),
@@ -160,7 +160,7 @@ def examples() -> list[tuple[str, str]]:
 
 def _note() -> str:
     """A note that says everything it can."""
-    now = facts(_ledger(), TODAY, answers_only=True)
+    now = {**facts(_ledger(), TODAY, answers_only=True), "name": "Sam"}
     before = {"today": "2026-05-04", "months": ["2026-04", "2026-03"], "accounts": [],
               "categories": [["Old", ["Older"]], *now["categories"][1:]], "answers_only": False}
     return note(before, now)

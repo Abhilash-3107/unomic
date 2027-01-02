@@ -383,7 +383,7 @@ This is the main accuracy lever: retrieval stages are 96–100% accurate when th
 
 ## LLM Client, Providers, and Determinism
 
-The LLM call (`_call_llm`, `finance_copilot/pipeline/llm.py`) is shared by Stages 3 and 4 and sits behind one provider abstraction (`llm_provider`): `ollama` (default, native `/api/chat` with a grammar-constrained JSON schema and optional logprob confidence), `openai` (any OpenAI-compatible `/chat/completions` endpoint - LM Studio, vLLM, OpenRouter, OpenAI - via `llm_base_url`/`llm_api_key`/`llm_model`, using `response_format: json_schema`), or `none` (AI disabled: the pipeline degrades to rules + RAG-direct and routes the rest to review).
+The LLM call (`_call_llm`, `finance_copilot/pipeline/llm.py`) is shared by Stages 3 and 4 and sits behind one provider abstraction (`llm_provider`): `ollama` (native `/api/chat` with a grammar-constrained JSON schema and optional logprob confidence), `openai` (any OpenAI-compatible `/chat/completions` endpoint - LM Studio, vLLM, OpenRouter, OpenAI - via `llm_base_url`/`llm_api_key`/`llm_model`, using `response_format: json_schema`), or `none` (AI disabled: the pipeline degrades to rules + RAG-direct and routes the rest to review).
 
 Key parameters, all deliberate:
 - **`temperature: 0` + `seed: 42`** - annotation is a deterministic classification task. Beyond reproducibility, at the default temperature (~0.8) a small model intermittently emits malformed JSON in the free-text `reasoning` field (escaped/single quotes, stray braces, truncation), which fails schema validation, triggers retries, and silently degrades the label. With `temperature: 0` re-annotation is stable run-to-run (verified 19/19 stable, 0 validation errors via `scripts/diff_reannotate_april.py`).

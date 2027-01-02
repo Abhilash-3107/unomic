@@ -66,6 +66,22 @@ _TABLE_HEADING_RE = re.compile(
 )
 
 
+# What else a bank's own name is made of ("STATE BANK OF INDIA", "IDFC FIRST BANK LTD").
+_IN_BANK_NAMES = frozenset({"bank", "first", "india", "limited", "ltd", "of"})
+
+
+def is_branch_code(word: str) -> bool:
+    """The four letters a bank's branch codes begin with, where they are not its name."""
+    return word.upper() in _IFSC_PREFIXES and word.lower() not in _BANK_NAMES
+
+
+def without_banks(words: list[str]) -> list[str]:
+    """Words of a transaction's line but for the names of banks and the four letters their
+    branch codes begin with. A company named like one leaves words ("HDFC LIFE INSURANCE")."""
+    rest = _NAME_RE.sub(" ", " ".join(words)).split()
+    return [w for w in rest if w.strip(".").lower() not in _IN_BANK_NAMES and w.upper() not in _IFSC_PREFIXES]
+
+
 def header_above_table(page_text: str) -> str | None:
     """The text above the transaction table, or None when no table heading is found
     (then the header cannot be told from the payments)."""

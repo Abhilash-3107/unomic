@@ -59,6 +59,17 @@ describe('CommandPalette', () => {
     expect(screen.queryByText('Teach Me')).not.toBeInTheDocument()
   })
 
+  it('lists the Settings views only once something typed matches them', () => {
+    renderPalette()
+    openPalette()
+    expect(screen.getByRole('option', { name: 'Settings' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /^Settings - / })).not.toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText(/Search or jump/), { target: { value: 'setti' } })
+    expect(screen.getAllByRole('option', { name: /^Settings - / })).toHaveLength(7)
+    fireEvent.change(screen.getByPlaceholderText(/Search or jump/), { target: { value: 'appear' } })
+    expect(screen.getByRole('option', { name: 'Settings - Appearance' })).toBeInTheDocument()
+  })
+
   it('still finds a screen by the name it had', () => {
     renderPalette()
     openPalette()

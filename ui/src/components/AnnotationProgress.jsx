@@ -38,14 +38,15 @@ export default function AnnotationProgress({ job, files = [], slim = false }) {
   const running = job?.kind !== 'annotate' ? job : run && { kind: 'annotate', status: run.behind ? 'queued' : 'running', processed: run.done, total: run.total, left: shortLeft(run) }
   // Files of a drop still to be sent, and ones that are waiting on the person.
   const toCome = files.filter(f => f.status === 'ready' || f.status === 'uploading').length
-  const needYou = files.filter(f => f.status === 'needs' || (f.status === 'failed' && !f.seen)).length
+  const needYou = files.filter(f => f.status === 'needs' || f.status === 'locked' || (f.status === 'failed' && !f.seen)).length
   if (!running && !toCome && needYou) {
+    const asks = files.some(f => f.status === 'needs' || f.status === 'locked')
     const words = needYou === 1 ? '1 file needs you' : `${needYou} files need you`
     if (slim) return <Link to="/add" data-progress-line className={cx(LINE, 'text-warning')}>{words}</Link>
     return createPortal(
       <Link to="/add" className="fixed bottom-5 right-4 z-dropdown block w-80 max-w-[calc(100vw-2rem)] rounded-panel border border-warning bg-surface px-4 py-3.5 text-ink shadow-popover">
         {words}
-        <span className="block text-sm text-muted">Open to see why.</span>
+        <span className="block text-sm text-muted">{asks ? 'Open to answer.' : 'Open to see why.'}</span>
       </Link>,
       document.body,
     )

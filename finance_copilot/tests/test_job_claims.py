@@ -157,6 +157,10 @@ class TestProgress:
         seen = []
 
         def slow_model(*args, **kwargs):
+            # Nothing is held open while it thinks: anyone else can write.
+            conn.execute("PRAGMA busy_timeout = 0")
+            conn.execute("BEGIN IMMEDIATE")
+            conn.rollback()
             seen.append(tuple(conn.execute("SELECT processed, total FROM annotation_jobs WHERE id='w'").fetchone()))
             return None
 
@@ -164,6 +168,22 @@ class TestProgress:
                 patch("finance_copilot.pipeline.annotate.annotate_transaction_llm", side_effect=slow_model):
             _run_annotation_job("w", None, None)
         assert seen == [(3, 4)]
+
+    def test_progress_is_told_with_no_write_open_once_the_rules_are_done(self, ledger):
+        from finance_copilot.pipeline.annotate import auto_annotate
+
+        _, conn = ledger
+        conn.execute("INSERT INTO statements (id, bank_name, parser_version, statement_month) VALUES ('s', 'kotak', '1', '2026-10')")
+        for i, words in enumerate(["Netflix subscription", "Swiggy order", "zqx unknown vendor"]):
+            conn.execute(
+                "INSERT INTO transactions (id, statement_id, txn_date, raw_description, amount, debit_credit) "
+                "VALUES (?, 's', '2026-10-01', ?, ?, 'debit')", (f"t{i}", words, 100 + i),
+            )
+        conn.commit()
+        told = []
+        with patch("finance_copilot.pipeline.annotate.get_embedding_single", side_effect=Exception("off")):
+            auto_annotate(conn, progress_cb=lambda done, _: told.append((done, conn.in_transaction)))
+        assert told[:3] == [(1, False), (2, False), (2, False)]
 
 
 class TestRunnerRestart:

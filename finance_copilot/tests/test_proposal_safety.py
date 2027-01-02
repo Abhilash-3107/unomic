@@ -60,6 +60,9 @@ def fits(conn, name, data) -> bool:
 
 def test_a_persons_match_text_counts_the_payees_it_matches(conn):
     other = changes.apply_now(conn, "add_person", {"name": "Asha"})[0].person_id
+    # One that would categorise transactions too is about more than the person: it asks.
+    assert not fits(conn, "update_person", {"person_id": other, "upi": "dinner"})
+    changes.apply_now(conn, "set_category", put("t3"))  # the user's own answer, which stays
     assert fits(conn, "update_person", {"person_id": other, "upi": "dinner"})
     assert not fits(conn, "update_person", {"person_id": other, "upi": "shop", "relationship": "self"})
     person = changes.apply_now(conn, "add_person", {"name": "Me", "upi": "shop"})[0].person_id

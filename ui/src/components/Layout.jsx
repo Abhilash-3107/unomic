@@ -67,7 +67,7 @@ export default function Layout() {
         {/* On a phone it is a line between the page and the bar. */}
         <AnnotationProgress
           job={saidOnPage ? null : job}
-          files={adding ? [] : lineShown ? entries.filter(e => e.status === 'needs' || e.status === 'failed') : entries}
+          files={adding ? [] : lineShown ? entries.filter(e => ['needs', 'locked', 'failed'].includes(e.status)) : entries}
           slim={!sideMenu}
         />
         <CategorisingNews />

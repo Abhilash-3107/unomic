@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, AlertTriangle, FileText, FileUp, X } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../lib/api.js'
-import { IN_FLIGHT, addReport, useAddQueue } from '../contexts/AddQueueContext.jsx'
+import { addReport, useAddQueue } from '../contexts/AddQueueContext.jsx'
 import { useAnnotationJob } from '../contexts/AnnotationJobContext.jsx'
 import { useDemoData } from '../contexts/DemoDataContext.jsx'
 import { useLedger } from '../contexts/LedgerContext.jsx'
@@ -16,7 +16,7 @@ import ImportMapping from './ImportMapping.jsx'
 import LiveCategorising from './LiveCategorising.jsx'
 import NameField from './NameField.jsx'
 import Steps from './Steps.jsx'
-import { Button, Card, IconButton, Input, Page, PageHeader } from './ui'
+import { Button, Card, IconButton, Page, PageHeader } from './ui'
 import { cx } from './ui/cx.js'
 import { statementSpan } from '../lib/dates.js'
 import { monthName } from '../lib/months.js'
@@ -34,8 +34,9 @@ import { useCategorising } from '../lib/useCategorising.js'
 const LINK = 'rounded-control text-ink underline underline-offset-2 hover:text-muted'
 
 // One line per file in a drop: what went in, then how categorising is going (how far it is
-// stands once, above the list). The states are ready (chosen, not sent), uploading, sorting, sorted, needs (the file
-// asks a question) and failed (it did not go in: the reason is shown and it can be retried).
+// stands once, above the list). The states are ready (chosen, not sent), uploading, sorting,
+// sorted, needs (the file asks a question), locked (a PDF that waits for its password) and
+// failed (it did not go in: the reason is shown and it can be retried).
 function balanceLine(check) {
   if (!check || check.checked === 0) return 'No running balance in this file, so it could not be checked'
   return check.balanced
@@ -118,7 +119,7 @@ function AccountLine({ statement, label, onName, accountNamed }) {
   )
 }
 
-function FileRow({ entry, onRemove, accountLabel, accountNamed, onNameAccount, onAnswer, rowRef }) {
+function FileRow({ entry, onRemove, accountLabel, accountNamed, onNameAccount, onAnswer, onUnlock, rowRef }) {
   const { file, status, statement } = entry
   const added = statement && (
     <>
@@ -138,6 +139,14 @@ function FileRow({ entry, onRemove, accountLabel, accountNamed, onNameAccount, o
         <span className="break-all text-sm text-ink">{file.name}</span>
         {status === 'ready' && <p className="mt-0.5 text-sm text-muted">Waiting</p>}
         {status === 'uploading' && !entry.ask && <p className="mt-0.5 text-sm text-muted">Reading the statement…</p>}
+        {status === 'locked' && (
+          <p className="mt-0.5 text-sm text-muted">
+            Locked. It needs its password.{' '}
+            <button type="button" aria-label={`Enter the password for ${file.name}`} onClick={() => onUnlock(entry.id)} className={LINK}>
+              Enter it
+            </button>
+          </p>
+        )}
         {status === 'failed' && <p className="mt-0.5 text-sm text-negative">{entry.message}</p>}
         {entry.ask && (status === 'needs' || status === 'uploading') && (
           <ImportMapping
@@ -190,7 +199,7 @@ export default function AddStatements() {
   const { months = [], reload: reloadLedger } = useLedger()
   // The files of this drop, one entry each, and the ones refused up front. They are sent
   // by the queue, which outlives this page.
-  const { entries, refused, password, batch, setPassword, addFiles, removeEntry: dropEntry, retry, sendEntry, markSeen, tidy } = useAddQueue()
+  const { entries, refused, batch, addFiles, removeEntry: dropEntry, retry, sendEntry, markSeen, tidy, askPassword } = useAddQueue()
   const [accounts, setAccounts] = useState([])
   const [dragOver, setDragOver] = useState(false)
   const [seeding, setSeeding] = useState(false)
@@ -303,7 +312,8 @@ export default function AddStatements() {
   const statementIds = added.map(e => e.statement.id)
   const asking = entries.some(e => e.ask)
   const working = resumed ? true : !asking && entries.some(e => ['ready', 'uploading', 'sorting'].includes(e.status))
-  const settled = entries.length > 0 && !entries.some(e => IN_FLIGHT.includes(e.status))
+  // A file that waits for an answer does not hold up the way on for the others.
+  const settled = entries.length > 0 && !entries.some(e => ['ready', 'uploading', 'sorting'].includes(e.status))
   const sortedEntries = entries.filter(e => e.status === 'sorted')
   const needYou = sortedEntries.reduce((t, e) => t + (e.outcome?.needYou ?? 0), 0)
   const noModel = needYou > 0 && sortedEntries.some(e => e.result.ai_active === false)
@@ -377,7 +387,6 @@ export default function AddStatements() {
   const empty = entries.length === 0 && !resumed
   const failed = entries.filter(e => e.status === 'failed')
   const retryable = failed.filter(e => e.retry)
-  const lockable = retryable.some(e => /\.pdf$/i.test(e.file.name))
 
   return (
     <Page>
@@ -425,8 +434,9 @@ export default function AddStatements() {
                   accountNamed={namedAccounts.has(entry.statement?.account_id)}
                   onNameAccount={nameAccount}
                   onAnswer={answerEntry}
+                  onUnlock={askPassword}
                   rowRef={el => { if (el) rowRefs.current[entry.id] = el; else delete rowRefs.current[entry.id] }}
-                  onRemove={['failed', 'needs'].includes(entry.status) || (entry.status === 'ready' && entry.id !== waiting?.id)
+                  onRemove={['failed', 'needs', 'locked'].includes(entry.status) || (entry.status === 'ready' && entry.id !== waiting?.id)
                     ? () => removeEntry(entry.id)
                     : null}
                 />
@@ -436,21 +446,7 @@ export default function AddStatements() {
         )}
 
         {retryable.length > 0 && (
-          <div className="flex flex-wrap items-center gap-3">
-            {lockable && (
-              <div className="w-72 max-w-full">
-                <Input
-                  type="password"
-                  aria-label="Password (if a PDF is locked)"
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                  onKeyDown={e => { if (e.key === 'Enter') retry() }}
-                  placeholder="Password (if a PDF is locked)"
-                />
-              </div>
-            )}
-            <Button variant={added.length ? 'secondary' : 'primary'} onClick={retry}>Try again</Button>
-          </div>
+          <Button className="self-start" variant={added.length ? 'secondary' : 'primary'} onClick={retry}>Try again</Button>
         )}
 
         {settled && !quiet && added.length > 0 && (
@@ -527,7 +523,7 @@ export default function AddStatements() {
                 <li>Statements from any bank, when the PDF has a running-balance column. Not scans or photos.</li>
                 <li>Any date range, a mid-month download included. Transactions you already have are skipped, so statements can overlap.</li>
                 <li>Spreadsheets (CSV, XLSX, XLS) from any bank. A new layout asks what each column is, and the next file like it goes in by itself.</li>
-                <li>Password-protected PDFs: you are asked for the password if a file needs it.</li>
+                <li>Password-protected PDFs. You are asked for the password, which is never stored.</li>
               </ul>
             </details>
             {!hasData && <Button variant="ghost" className="max-sm:-ml-4" onClick={loadDemoData} loading={seeding}>Try it with sample data</Button>}

@@ -4,11 +4,13 @@ import { useAnnotationJob } from './AnnotationJobContext.jsx'
 import { useLedger } from './LedgerContext.jsx'
 import { couldnt, errorReason } from '../lib/errors.js'
 import { followJob } from '../lib/followJob.js'
+import PasswordDialog from '../components/PasswordDialog.jsx'
 
 // The files being added. They live above the pages, so a file that was chosen is sent
 // wherever the person goes meanwhile, and is either added or reported. States per file:
 // ready (chosen, not sent), uploading, sorting, sorted, needs (the file asks a question),
-// sortFailed and failed (it did not go in: the reason is kept).
+// locked (a PDF that waits for its password, asked for in a pop-up on any page), sortFailed
+// and failed (it did not go in: the reason is kept).
 
 const AddQueueContext = createContext(null)
 
@@ -17,7 +19,7 @@ const AddQueueContext = createContext(null)
 const isStatementFile = f => f.type === 'application/pdf' || /\.(pdf|csv|xlsx|xls)$/i.test(f.name)
 const NOT_A_STATEMENT = "isn't a PDF, CSV, XLSX or XLS file. Only those can be added."
 
-export const UNSENT = ['ready', 'uploading', 'needs']
+export const UNSENT = ['ready', 'uploading', 'needs', 'locked']
 export const IN_FLIGHT = [...UNSENT, 'sorting']
 
 const unremarkable = e => e.status === 'sorted' && !e.statement.warnings?.length && e.statement.balance_check?.balanced !== false
@@ -32,8 +34,8 @@ function mergeAnswer(before, next) {
 }
 
 // Sending the same file again only helps when the failure was not about the file:
-// the connection, the server, or a password that can now be given.
-const canRetry = e => !e?.status || e.status >= 500 || /password/i.test(e.message ?? '')
+// the connection or the server.
+const canRetry = e => !e?.status || e.status >= 500
 
 // What a set of files brought, for the note on the month.
 export function addReport(entries, refused = []) {
@@ -48,6 +50,7 @@ export function addReport(entries, refused = []) {
     statements: added.map(e => ({ id: e.statement.id, name: e.file.name })),
     pending: entries.filter(e => e.status === 'ready' || e.status === 'uploading').length,
     asking: entries.filter(e => e.status === 'needs').map(e => e.file.name),
+    locked: entries.filter(e => e.status === 'locked').map(e => e.file.name),
     failed: [
       ...entries.filter(e => e.status === 'failed').map(e => `${e.file.name} was not added. ${e.message}`),
       ...refused,
@@ -68,7 +71,11 @@ export function AddQueueProvider({ children }) {
   const { reload: reloadLedger } = useLedger()
   const [entries, setEntries] = useState([])
   const [refused, setRefused] = useState([])
-  const [password, setPassword] = useState('')
+  // The pop-up for a locked file, by entry id: the one asked for from its row, the one whose
+  // password is being tried, and the one it did not open ({ id, text }). Never the password.
+  const [asked, setAsked] = useState(null)
+  const [trying, setTrying] = useState(null)
+  const [wrong, setWrong] = useState(null)
   const [batch, setBatch] = useState(newBatch)
   const [sent, setSent] = useState(0)
   const nextId = useRef(0)
@@ -113,10 +120,12 @@ export function AddQueueProvider({ children }) {
   // the account, or "add it anyway"); the same file goes again with it. A file
   // the server cannot place yet comes back as a question (a 422 with `needs`),
   // which the row asks in place; anything else it says is the reason it failed.
-  async function sendEntry(entry, answer = null) {
+  // `password` opens a locked PDF. It goes with this one request and is written down
+  // nowhere. What the server says when the file stays locked is returned.
+  async function sendEntry(entry, answer = null, password = null) {
     // Every answer given for this file goes with each try: "Add it anyway" after the
     // column form still carries the columns and the account.
-    const given = answer ? mergeAnswer(entry.answer, answer) : null
+    const given = answer || entry.answer ? mergeAnswer(entry.answer, answer) : null
     patchEntry(entry.id, { status: 'uploading', message: null, answer: given, seen: false })
     try {
       const form = new FormData()
@@ -138,6 +147,10 @@ export function AddQueueProvider({ children }) {
         .catch(() => {})
       reloadLedger?.()
     } catch (e) {
+      if (e?.status === 422 && e.body?.needs?.includes('password')) {
+        patchEntry(entry.id, { status: 'locked', ask: null, tried: password !== null })
+        return e.body.detail
+      }
       if (e?.status === 422 && e.body?.needs) {
         // Asked again after an answer: the earlier one keeps what the person chose.
         patchEntry(entry.id, { status: 'needs', ask: e.body, message: null })
@@ -153,7 +166,36 @@ export function AddQueueProvider({ children }) {
         })
       }
     }
+    return null
   }
+
+  // A password given in the pop-up is tried on the file it was asked for and then on every
+  // other locked one. The pop-up stays while the first is being read; files that stay locked
+  // are asked about after that. The password lives as long as this call.
+  async function unlock(entry, password) {
+    const others = latest.current.entries.filter(e => e.status === 'locked' && e.id !== entry.id)
+    setAsked(entry.id)
+    setTrying(entry.id)
+    setWrong(null)
+    others.forEach(e => patchEntry(e.id, { status: 'uploading' }))
+    const done = () => setTrying(id => (id === entry.id ? null : id))
+    const stillLocked = await sendEntry(entry, null, password)
+    if (!stillLocked) done()
+    for (const other of others) await sendEntry(other, null, password)
+    if (stillLocked) {
+      setWrong({ id: entry.id, text: stillLocked })
+      done()
+    }
+  }
+
+  // Not now: every locked file waits on its row, which can ask again. So does the next
+  // visit to the Add page (`tidy`).
+  function setAside() {
+    setAsked(null)
+    setTrying(null)
+    setEntries(list => list.map(e => (e.status === 'locked' || e.id === trying ? { ...e, aside: true } : e)))
+  }
+  const askPassword = useCallback(id => { setWrong(null); setAsked(id) }, [])
 
   // Files go in by themselves, one after another, so a bad one does not lose the others.
   // The server starts categorising a statement the moment it lands.
@@ -185,6 +227,7 @@ export function AddQueueProvider({ children }) {
     setRefused([])
   }, [])
   const tidy = useCallback(() => {
+    setEntries(list => (list.some(e => e.aside) ? list.map(e => ({ ...e, aside: false })) : list))
     if (latest.current.entries.some(e => IN_FLIGHT.includes(e.status))) return
     // A new batch with it, so a note on a month does not count what is no longer here.
     setBatch(newBatch())
@@ -192,12 +235,29 @@ export function AddQueueProvider({ children }) {
   }, [])
 
   const value = useMemo(() => ({
-    entries, refused, password, batch, setPassword, addFiles, removeEntry, removeStatement, retry, markSeen, tidy,
-  }), [entries, refused, password, batch, addFiles, removeEntry, removeStatement, retry, markSeen, tidy])
+    entries, refused, batch, addFiles, removeEntry, removeStatement, retry, markSeen, tidy, askPassword,
+  }), [entries, refused, batch, addFiles, removeEntry, removeStatement, retry, markSeen, tidy, askPassword])
+
+  // The file the pop-up asks about. By itself it asks once the rest of the drop has been
+  // read, so that one password can answer for every file that turned out to be locked.
+  const reading = entries.some(e => e.status === 'ready' || e.status === 'uploading')
+  const question = entries.find(e => e.id === asked && (e.status === 'locked' || e.id === trying))
+    ?? (reading ? null : entries.find(e => e.status === 'locked' && !e.aside))
+    ?? null
 
   return (
     <AddQueueContext.Provider value={{ ...value, sendEntry }}>
       {children}
+      <PasswordDialog
+        entry={question}
+        others={entries.filter(e => e.status === 'locked' && e.id !== question?.id).length}
+        wrong={wrong?.id === question?.id ? wrong?.text : null}
+        byHand={question !== null && question.id === asked}
+        busy={question !== null && question.id === trying}
+        onOpen={password => unlock(question, password)}
+        onLeave={() => removeEntry(question.id)}
+        onClose={setAside}
+      />
     </AddQueueContext.Provider>
   )
 }

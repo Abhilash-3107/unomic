@@ -73,13 +73,13 @@ describe('Layout and the card in the corner', () => {
 
   it('makes way for the large line, but not for a download or a file that needs the person', () => {
     Object.assign(jobCtx, { job: { kind: 'annotate' }, lineShown: true })
-    queue.entries = [{ id: 1, status: 'uploading' }, { id: 2, status: 'needs' }]
+    queue.entries = [{ id: 1, status: 'uploading' }, { id: 2, status: 'needs' }, { id: 3, status: 'locked' }]
     const { unmount } = renderAt('/month')
-    expect(card()).toBe('none 1')
+    expect(card()).toBe('none 2')
     unmount()
     jobCtx.job = { kind: 'model_download' }
     renderAt('/month')
-    expect(card()).toBe('model_download 1')
+    expect(card()).toBe('model_download 2')
   })
 })
 

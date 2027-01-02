@@ -13,6 +13,7 @@ from finance_copilot.db.queries.common import (
     effective_subcategory_sql,
     unsorted_sql,
     waiting_on_pair_sql,
+    waiting_reason_sql,
 )
 from finance_copilot.db.queries.embeddings import delete_embeddings
 from finance_copilot.db.queries.payee import payee_groups, payee_labels
@@ -585,6 +586,7 @@ def list_transactions(
     such row also says `waiting_on_pair`: its category is a guess held back because
     the payment could be a move between the user's accounts (common.waiting_on_pair_sql),
     so the money figures file it under Uncategorized while `category` keeps the guess,
+    with `waiting_reason`, in words, when it waits for another reason than a pair,
     and `guess`: it is a best guess waiting to be checked (annotations.guess_condition).
     after/limit give keyset pagination: pass the last row's id to get the next
     page in (txn_date, id) order.
@@ -595,7 +597,7 @@ def list_transactions(
         is_guess, select_params = _guess_sql(conn)
         columns += f""", a.id AS annotation_id, a.merchant, a.category, a.subcategory,
                    a.tags, a.confidence, a.source, a.original_source, a.annotated_at,
-                   {waiting_on_pair_sql('a')} AS waiting_on_pair,
+                   {waiting_on_pair_sql('a')} AS waiting_on_pair, {waiting_reason_sql('a')} AS waiting_reason,
                    {is_guess} AS guess"""
     query = f"SELECT {columns} FROM transactions t LEFT JOIN annotations a ON a.transaction_id = t.id"
     conditions, params = _filter_conditions(conn, **filters)
@@ -638,7 +640,7 @@ def get_transaction_row(conn: sqlite3.Connection, transaction_id: str) -> dict |
         f"""
         SELECT t.*, a.id AS annotation_id, a.merchant, a.category, a.subcategory,
                a.tags, a.confidence, a.source, a.annotated_at, a.reasoning,
-               {waiting_on_pair_sql('a')} AS waiting_on_pair
+               {waiting_on_pair_sql('a')} AS waiting_on_pair, {waiting_reason_sql('a')} AS waiting_reason
         FROM transactions t
         LEFT JOIN annotations a ON a.transaction_id = t.id
         WHERE t.id = ?

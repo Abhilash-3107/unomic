@@ -2,7 +2,7 @@
 // a percentage of money: not in the text, a tooltip, a toast, the command
 // palette, a chart, a field, the accessibility tree, or a title or aria-label.
 import { test, expect } from '../fixtures.js'
-import { accessibleMoneyLeaks, fewWaiting, moneyLeaks, open, openSettingsView, skipToPayment, withFilters, pressShellButton, openEveryTotal } from '../lib/ui.js'
+import { accessibleMoneyLeaks, fewWaiting, moneyLeaks, open, openSettingsView, skipToPayment, withFilters, pressShellButton, openEveryTotal, lendToSomeone } from '../lib/ui.js'
 import { sortedByServer, uploadFixture } from '../lib/statement.js'
 import { pdfText, printed } from '../lib/pdf.js'
 import { CLEAN_REASON } from '../stub-model.js'
@@ -50,7 +50,7 @@ const SETTINGS_TABS = {
   Categories: (page) => expect(page.getByRole('heading', { name: 'Categories', exact: true })).toBeVisible(),
   // The policy row is the only one whose figure is a field.
   'Payees and rules': (page) => expect(page.getByLabel('Amount limit')).toBeVisible(),
-  Assistant: (page) => expect(page.getByRole('heading', { name: 'Always allowed' })).toBeVisible(),
+  Assistant: (page) => expect(page.getByRole('heading', { name: 'Assistant apps' })).toBeVisible(),
   'Your data': (page) => expect(page.getByRole('heading', { name: 'Sample data' })).toBeVisible(),
 }
 
@@ -60,6 +60,8 @@ test.describe('J6 privacy mode', () => {
   })
 
   test('the screens show no amount once hidden', async ({ page, app }) => {
+    // Something owed, so that People has totals and figures to hide at every width.
+    await lendToSomeone(app)
     const { month } = await app.api.get('/insights')
     await open(page, '/month')
     await figuresLoaded(page)

@@ -64,6 +64,7 @@ async def lifespan(app: FastAPI):
     from finance_copilot.clock import today
     from finance_copilot.db.lifecycle import reconcile_database
     from finance_copilot.db.restore_points import remove_left_uploads
+    from finance_copilot.pipeline.intake import remove_left_copies
 
     today()  # a malformed FC_TODAY should stop the app here, not on the first demo load
     # Before anything touches the ledger or its jobs: a second copy on this
@@ -81,6 +82,7 @@ async def lifespan(app: FastAPI):
         finally:
             conn.close()
         remove_left_uploads()
+        remove_left_copies()
         # Sorting jobs wait in the database; this one thread runs them in turn,
         # starting with any a previous run left queued.
         from finance_copilot.api.routes.annotations import runner

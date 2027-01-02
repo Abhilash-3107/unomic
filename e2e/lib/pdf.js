@@ -10,15 +10,19 @@ import { serverMode, wheelBin } from '../global-setup.js'
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const READ = 'import sys, pdfplumber\nwith pdfplumber.open(sys.argv[1]) as pdf:\n    print("\\n".join(p.extract_text() or "" for p in pdf.pages))'
 
+/** Run python (the installed wheel's, or the checkout's) and return what it prints, as bytes. */
+export function runPython(args, options = {}) {
+  const wheel = serverMode() === 'wheel'
+  const cmd = wheel ? path.join(path.dirname(wheelBin()), 'python') : 'uv'
+  return execFileSync(cmd, wheel ? ['-I', ...args] : ['run', 'python', ...args], { cwd: wheel ? os.tmpdir() : repoRoot, ...options })
+}
+
 export function pdfText(buffer) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'fc-e2e-pdf-'))
   try {
     const file = path.join(dir, 'page.pdf')
     writeFileSync(file, buffer)
-    const wheel = serverMode() === 'wheel'
-    const cmd = wheel ? path.join(path.dirname(wheelBin()), 'python') : 'uv'
-    const args = wheel ? ['-I', '-c', READ, file] : ['run', 'python', '-c', READ, file]
-    return execFileSync(cmd, args, { cwd: wheel ? dir : repoRoot, encoding: 'utf8' })
+    return runPython(['-c', READ, file], { encoding: 'utf8' })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

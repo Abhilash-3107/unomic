@@ -1,8 +1,10 @@
+import { useId, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { Link } from 'react-router-dom'
 import Amount, { Percent } from '../Amount.jsx'
 import CategoryIcon from '../CategoryIcon.jsx'
 import { commitments } from '../month/parts.jsx'
-import { Card, Section } from '../ui'
+import { Button, Card, Section } from '../ui'
 import { cx } from '../ui/cx.js'
 import { txnFilterPath } from '../../lib/txnLink.js'
 import { monthName } from '../../lib/months.js'
@@ -12,6 +14,29 @@ import { categoryLabel, changeKind, comparedWords, monthValue, spanWords } from 
 
 const Money = ({ value, className }) => <Amount value={value} decimals={0} className={className} />
 const ROW = 'flex min-h-13 items-center justify-between gap-4 border-t border-rule py-2'
+
+// A long list shows its first rows. The rest are kept off the screen only, so a printed
+// page still has them all. A single row is never kept back: the button would take its room.
+const LATER = 'hidden print:block'
+const CATEGORIES_FIRST = 6
+const REPEATS_FIRST = 5
+const worthShortening = (total, shown) => total - shown > 1
+
+function ShowAll({ open, total, controls, onToggle }) {
+  function toggle(e) {
+    const button = e.currentTarget
+    flushSync(() => onToggle(!open))
+    // A list that closes takes its button up with it, and one that opens pushes it down,
+    // perhaps out of sight. A pointer that opens it stays where the new rows are. A click
+    // with no count is the keyboard's.
+    if (open || e.detail === 0) button.scrollIntoView?.({ block: 'nearest' })
+  }
+  return (
+    <Button variant="ghost" size="sm" className="mt-1 -ml-3 print:hidden" aria-expanded={open} aria-controls={controls} onClick={toggle}>
+      {open ? 'Show fewer' : `Show all ${total}`}
+    </Button>
+  )
+}
 
 // A category over the months compared: a thin line, its last point marked. The figures are
 // in the chart's table, and in the panel the row opens.
@@ -41,7 +66,8 @@ const PAIR = 'grid grid-cols-[1.25rem_minmax(0,1fr)_auto_1rem] items-center gap-
 // Under the name while the card is narrow, in its own column once it is not.
 const UNDER = 'col-span-2 col-start-2 row-start-2'
 
-// Every kind of spending. With three or more months to compare: its line, its average and
+// Every kind of spending, the largest first, with any that changed and the one asked for
+// kept among those shown. With three or more months to compare: its line, its average and
 // what changed. With two: the two months side by side.
 export function Categories({ categories, months, compared, average, only, chosen, onChoose }) {
   const at = key => months.find(m => m.month === key)
@@ -57,6 +83,21 @@ export function Categories({ categories, months, compared, average, only, chosen
     : only
       ? `In ${spanWords([only])}`
       : [average && 'Average month', compared && comparedWords(compared)].filter(Boolean).join(', and ')
+  const [all, setAll] = useState(false)
+  const listId = useId()
+  // With no average the server has no order of size, so the only month's figures give it.
+  const ordered = only ? [...categories].sort((a, b) => monthValue(only, b.key) - monthValue(only, a.key)) : categories
+  const marked = ordered.map((c, i) => {
+    // Two months compared have no change from the server: it is one less the other.
+    const difference = two ? monthValue(two[1], c.key) - monthValue(two[0], c.key) : c.change
+    // `unsaid`: the server will not say this change (the No category row could be it).
+    const kind = c.unsaid ? null : two ? (difference ? 'changed' : 'same') : compared ? changeKind(c) : null
+    // Two months differ in nearly every category, so there a difference keeps no row.
+    const moved = !two && (kind === 'changed' || kind === 'varies')
+    return { c, difference, kind, first: i < CATEGORIES_FIRST || moved || chosen === c.key }
+  })
+  const shortened = worthShortening(marked.length, marked.filter(r => r.first).length)
+  const rows = shortened ? marked : marked.map(r => ({ ...r, first: true }))
   return (
     <Section title="Categories" className="@container">
       {about && <p className="-mt-2 mb-3 text-sm text-muted">{about}</p>}
@@ -66,20 +107,16 @@ export function Categories({ categories, months, compared, average, only, chosen
           {pair.map(m => <span key={m.month} className="text-right">{monthName(m.month).slice(0, 3)}</span>)}
         </div>
       )}
-      <ul>
-        {categories.map(c => {
+      <ul id={listId}>
+        {rows.map(({ c, difference, kind, first }) => {
           const values = (pair ?? []).map(m => monthValue(m, c.key))
-          // Two months compared have no change from the server: it is one less the other.
-          const difference = two ? monthValue(two[1], c.key) - monthValue(two[0], c.key) : c.change
-          // `unsaid`: the server will not say this change (the No category row could be it).
-          const kind = c.unsaid ? null : two ? (difference ? 'changed' : 'same') : compared ? changeKind(c) : null
           return (
-            <li key={c.key}>
+            <li key={c.key} className={cx(!all && !first && LATER)}>
               <button
                 type="button"
                 aria-pressed={chosen === c.key}
                 onClick={() => onChoose(chosen === c.key ? null : c.key)}
-                className={cx(pair ? PAIR : GRID, 'min-h-14 w-full cursor-pointer border-t border-rule py-2 text-left transition-colors duration-base hover:bg-hover', chosen === c.key ? 'font-semibold text-accent' : 'text-ink')}
+                className={cx(pair ? PAIR : GRID, 'relative min-h-14 w-full cursor-pointer border-t border-rule py-2 text-left transition-colors duration-base hover:bg-hover', chosen === c.key ? 'font-semibold text-accent' : 'text-ink')}
               >
                 {/* The row for transfers and cash is no category: it takes the Transfers icon, as on This month. */}
                 <CategoryIcon category={c.kind === 'extra' && c.key === 'transfers' ? 'Transfers' : c.key} size={18} />
@@ -100,9 +137,11 @@ export function Categories({ categories, months, compared, average, only, chosen
                     <span className="text-right">{(only || c.average != null) && <Money value={only ? monthValue(only, c.key) : c.average} />}</span>
                   </>
                 )}{' '}
-                <span className={cx('text-sm', kind === 'changed' ? 'text-ink' : 'text-muted', UNDER, pair
+                {/* Only a change is there to read. A screen reader is still told of none, and
+                    the words take no place, so the name stays in the middle of its row. */}
+                <span className={kind === 'changed' || kind === 'varies' ? cx('text-sm', kind === 'changed' ? 'text-ink' : 'text-muted', UNDER, pair
                   ? '@min-[34rem]:col-span-1 @min-[34rem]:col-start-auto @min-[34rem]:row-start-auto @min-[34rem]:text-right'
-                  : '@min-[28rem]:col-span-1 @min-[28rem]:col-start-auto @min-[28rem]:row-start-auto @min-[28rem]:text-right')}
+                  : '@min-[28rem]:col-span-1 @min-[28rem]:col-start-auto @min-[28rem]:row-start-auto @min-[28rem]:text-right') : 'sr-only'}
                 >
                   {kind && <Change kind={kind} amount={difference} />}
                 </span>
@@ -112,20 +151,27 @@ export function Categories({ categories, months, compared, average, only, chosen
           )
         })}
       </ul>
+      {shortened && <ShowAll open={all} total={rows.length} controls={listId} onToggle={setAll} />}
     </Section>
   )
 }
 
 // What goes out every month, with what that is in a year. Money invested every month is not
 // spending, so it is listed apart and no total here takes it.
-function Repeats({ recurring, average, changed, account }) {
+function Repeats({ recurring, average, changed, account, all, onAll }) {
   const spending = commitments(recurring.filter(r => r.spending))
   const invested = commitments(recurring.filter(r => !r.spending))
   const monthly = spending.reduce((sum, r) => sum + r.amount, 0)
   // No share of an average month that the charges exceed, or that is of other accounts.
   const share = !changed && average?.money_out > 0 && monthly <= average.money_out ? monthly / average.money_out : null
+  const total = spending.length + invested.length
+  const shortened = worthShortening(total, REPEATS_FIRST)
+  // The charges come first, as the line over them and the finding speak of them.
+  const shown = [...spending, ...invested].slice(0, shortened ? REPEATS_FIRST : total)
+  const id = useId()
+  const later = rows => cx(!all && !rows.some(r => shown.includes(r)) && LATER)
   const row = r => (
-    <li key={r.name}>
+    <li key={r.name} className={later([r])}>
       <Link to={txnFilterPath({ payeeKeys: r.keys, month: ALL_TIME, account })} state={{ payeeName: r.name }} className={cx(ROW, 'hover:bg-hover')} data-row="repeat">
         <Named figure={<Money value={r.amount} className="text-ink" />}>
           <span className="block w-0 min-w-full truncate text-ink" title={r.name}>{r.name}</span>
@@ -141,20 +187,23 @@ function Repeats({ recurring, average, changed, account }) {
         <p className="text-muted">Nothing repeats every month yet. It shows up after a few months of statements.</p>
       ) : (
         <>
-          {spending.length > 0 && (
-            <>
-              <p className="-mt-2 mb-3 text-sm text-muted">
-                Spending only{share != null && <>, <Percent value={share} /> of an average month</>}
-              </p>
-              <ul>{spending.map(row)}</ul>
-            </>
-          )}
-          {invested.length > 0 && (
-            <>
-              <h3 className={cx('mb-2 text-sm text-muted', spending.length > 0 && 'mt-5')}>Invested every month, not counted above</h3>
-              <ul>{invested.map(row)}</ul>
-            </>
-          )}
+          <div id={id}>
+            {spending.length > 0 && (
+              <div className={later(spending)} data-part="spending">
+                <p className="-mt-2 mb-3 text-sm text-pretty text-muted">
+                  Spending only, <Money value={monthly} /> in all{share != null && <>, <Percent value={share} /> of an average month</>}
+                </p>
+                <ul>{spending.map(row)}</ul>
+              </div>
+            )}
+            {invested.length > 0 && (
+              <div className={later(invested)}>
+                <h3 className={cx('mb-2 text-sm text-muted', spending.length > 0 && 'mt-5')}>Invested every month, not counted above</h3>
+                <ul>{invested.map(row)}</ul>
+              </div>
+            )}
+          </div>
+          {shortened && <ShowAll open={all} total={total} controls={id} onToggle={onAll} />}
         </>
       )}
     </>
@@ -184,12 +233,12 @@ function Frequent({ payees, windowWords, older, account }) {
 }
 
 // What goes out again and again, in one card: the charges that repeat, then the places gone to.
-export function Habits({ recurring, average, changed, payees, windowWords, older, account, repeatsRef }) {
+export function Habits({ recurring, average, changed, payees, windowWords, older, account, repeatsRef, allRepeats, onAllRepeats }) {
   return (
     <Card>
       <section ref={repeatsRef} tabIndex={-1} aria-labelledby="repeats" className="rounded-control">
         <h2 id="repeats" className="mb-3 font-medium text-ink">Repeats every month</h2>
-        <Repeats recurring={recurring} average={average} changed={changed} account={account} />
+        <Repeats recurring={recurring} average={average} changed={changed} account={account} all={allRepeats} onAll={onAllRepeats} />
       </section>
       {payees.length > 0 && (
         <section aria-labelledby="places" className="mt-6">

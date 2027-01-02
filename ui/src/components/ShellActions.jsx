@@ -17,7 +17,8 @@ export default function ShellActions({ className, onReplace = open => open() }) 
       <button type="button" onClick={toggle} aria-pressed={hidden} title="Shift+P" className={className}>
         {hidden ? 'Show amounts' : 'Hide amounts'}
       </button>
-      <button type="button" onClick={() => onReplace(openShortcuts)} className={className}>
+      {/* A touch screen has no keys to list. By touch, not width: a narrow window on a computer has them. */}
+      <button type="button" onClick={() => onReplace(openShortcuts)} className={`${className} pointer-coarse:hidden`}>
         Keyboard shortcuts
       </button>
     </>

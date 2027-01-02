@@ -22,7 +22,13 @@ from collections import Counter
 from datetime import date
 
 from finance_copilot.config import settings
-from finance_copilot.db.queries.common import UNCATEGORIZED
+from finance_copilot.db.queries.common import (
+    OWN_ENTRY_REASON,
+    OWN_ENTRY_STAGE,
+    OWN_NAME_CONFIDENCE,
+    OWN_NAME_REASON,
+    UNCATEGORIZED,
+)
 from finance_copilot.db.queries.embeddings import find_similar, stored_embeddings
 from finance_copilot.db.queries.transfers import SELF_CATEGORY, SELF_SUBCATEGORY
 from finance_copilot.parsers.description import parse_description
@@ -98,8 +104,17 @@ def _similar_reason(payee: str) -> str:
     return f"Similar to {payee}, which you categorised this way"
 
 
+def _by_own_name(item: dict) -> bool:
+    return (item["source"] == "rule" and item.get("category") == SELF_CATEGORY
+            and item["confidence"] <= OWN_NAME_CONFIDENCE)
+
+
 def _guess_reason(item: dict) -> str:
     source = item["source"]
+    if _by_own_name(item):
+        raw = item.get("reasoning") or {}
+        stage = (json.loads(raw) if isinstance(raw, str) else raw).get("stage")
+        return OWN_ENTRY_REASON if stage == OWN_ENTRY_STAGE else OWN_NAME_REASON
     if source in ("llm", "model", "rag_prompted"):
         if _is_weak(item):
             return "A weak guess"

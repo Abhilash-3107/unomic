@@ -60,8 +60,8 @@ Solon is the assistant inside Unomic.
 Ask it which payments repeat, or how this month compares with the last one, and it looks the answer up in your ledger.
 Ask it to tidy something and it prepares the change, shows you before and after, and waits for your approval.
 
-Solon needs an AI model that passes a 24-question check first.
-At the moment that means an online one: GPT-6 Luna passes, and the 4B model we tried on a Mac did not.
+Solon works with any model you connect, and warns you if it hasn't passed our check.
+GPT-6 Luna, which is cloud hosted, passes, and the 4B model we tried on a Mac did not.
 [More about Solon](https://github.com/Abhilash-3107/unomic/blob/main/docs/assistants.md#solon)
 
 ### And the rest
