@@ -92,9 +92,11 @@ def agreed(conn: sqlite3.Connection) -> list[str]:
 
 
 def change_settings(
-    conn: sqlite3.Connection, *, hide: bool | None = None, keep: bool | None = None, agree: bool = False,
-    only_answers: bool | None = None,
+    conn: sqlite3.Connection, *, hide: bool | None = None, keep: bool | None = None,
+    agree: tuple[str, str] | None = None, only_answers: bool | None = None,
 ) -> None:
+    """`agree` is the host and the model that were on the screen. Another window may have
+    connected a different one since, and nobody has agreed to that."""
     now = status(conn)
     with ledger_write(), write_transaction(conn):
         if hide is not None:
@@ -103,7 +105,7 @@ def change_settings(
             _set(conn, store.SAVE_KEY, "true" if keep else "false")
         if only_answers is not None:
             _set(conn, store.ONLY_ANSWERS_KEY, "true" if only_answers else "false")
-        if agree and now["hosted"] and now["host"] not in agreed(conn):
+        if now["hosted"] and agree == (now["host"], now["model"]) and now["host"] not in agreed(conn):
             _set(conn, _CONSENT_KEY, json.dumps([*agreed(conn), now["host"]]))
 
 
@@ -141,6 +143,25 @@ def sends_away(conn: sqlite3.Connection, provider: ChatProvider) -> bool:
     else:
         _elsewhere.discard(model)
     return away
+
+
+def look_again(conn: sqlite3.Connection) -> None:
+    """Ask the connected model's server once more where the model runs."""
+    provider = current_provider() if connected() else None
+    if provider:
+        try:
+            sends_away(conn, provider)
+        except Unreachable:
+            pass  # nothing new is known
+
+
+def settings_changed(before: Connected | None) -> None:
+    """The model's settings were saved, or its file removed; `before` is what was connected
+    until then. Answers under way stop if they come from somewhere no longer connected."""
+    _elsewhere.clear()  # a model is asked about again when it is next used
+    now = connected()
+    if (now and (now.provider, now.address)) != (before and (before.provider, before.address)):
+        turn.stop(reason="model_changed")
 
 
 # --- status ------------------------------------------------------------------------------
@@ -202,10 +223,12 @@ def status(conn: sqlite3.Connection) -> dict:
         state = "ready"
     else:
         state, warning = "not_checked", NOT_CHECKED
-    if model and job:
+    if model and model.provider == "local" and turn.checking_locally():
+        state, can_answer, reason = "checking", False, turn.BEING_CHECKED
+    elif job and job.model == model:
         state = "checking"
-        if model.provider == "local" and turn.checking_locally():
-            can_answer, reason = False, turn.BEING_CHECKED
+    else:
+        job = None  # a check of a model that is no longer connected
     found = None
     if row is not None:
         found = {
@@ -237,12 +260,15 @@ def start() -> None:
     if provider is None:
         raise CannotCheck("Add a model in Settings first.")
     with _lock:
-        if _job:
+        if _job and _job.model == model:
             raise CannotCheck("A check is already running.")
         if model.provider == "local" and turn.answering_locally():
             raise CannotCheck("The built-in model is answering a question. Check it when it finishes.")
-        _job = job = _Job(model, Cancel())
+        before, _job = _job, _Job(model, Cancel())
+        job = _job
         _failed.pop(model, None)
+    if before:  # of a model no longer connected
+        before.cancel.set()
     threading.Thread(target=_run, args=(job, provider), name="fc-chat-check", daemon=True).start()
 
 
@@ -262,12 +288,16 @@ def _run(job: _Job, provider: ChatProvider) -> None:
     failure = None
     try:
         hosted = provider.hosted
+        if getattr(provider, "untold", False):
+            failure = turn.STOPPED["unreachable"]
+            return
 
         def progress(done: int, total: int, run) -> None:
             job.done, job.total = done, total
 
         result = run_suite(
-            provider, progress, workers=HOSTED_AT_ONCE if hosted else 1, hide_amounts=hosted, stop=job.cancel)
+            provider, progress, workers=HOSTED_AT_ONCE if hosted else 1, hide_amounts=hosted, stop=job.cancel,
+            shared=lambda since: turn.asked_since(provider, since))
         if not job.cancel.event.is_set():
             if result.errors:
                 errors = [r.error for r in result.runs if r.error]

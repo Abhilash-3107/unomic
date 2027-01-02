@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { Button, Card } from '../ui'
 import { useChat } from '../../contexts/ChatContext.jsx'
 import { useToast } from '../../contexts/ToastContext.jsx'
@@ -7,11 +7,14 @@ import { api } from '../../lib/api.js'
 import { couldnt } from '../../lib/errors.js'
 import CheckProgress from './CheckProgress.jsx'
 
+const WHERE = '/settings/categorising'
+
 // In place of the message box while no question can be taken: with no model connected, and
 // while the built-in one, which does one thing at a time, is being checked. `takesFocus`: the
 // box would have had the keyboard, which a phone leaves to a tap.
 export default function CannotAnswer({ takesFocus }) {
-  const { status, refreshStatus } = useChat()
+  const { status, refreshStatus, closePanel } = useChat()
+  const { pathname } = useLocation()
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const checking = status.state === 'checking'
@@ -26,6 +29,13 @@ export default function CannotAnswer({ takesFocus }) {
       queueMicrotask(() => document.querySelector('[data-composer]')?.focus({ preventScroll: true }))
     }
   }, [])
+
+  // Beside that page already: it is uncovered.
+  function add(event) {
+    if (pathname !== WHERE) return
+    event.preventDefault()
+    closePanel()
+  }
 
   async function stop() {
     if (busy) return
@@ -45,7 +55,7 @@ export default function CannotAnswer({ takesFocus }) {
       <p aria-live="polite" className="text-ink">{status.reason}</p>
       {checking
         ? <CheckProgress stopRef={action} progress={status.progress} className="" onStop={stop} />
-        : <Button ref={action} as={Link} to="/settings/categorising" variant="primary">Add a model</Button>}
+        : <Button ref={action} as={Link} to={WHERE} onClick={add} variant="primary">Add a model</Button>}
     </Card>
   )
 }

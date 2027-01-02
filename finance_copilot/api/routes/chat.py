@@ -28,7 +28,10 @@ _BUSY = "Your data is busy. Try again in a moment."
 
 
 @router.get("/status")
-def get_status(conn: sqlite3.Connection = Depends(get_db)):
+def get_status(look: bool = False, conn: sqlite3.Connection = Depends(get_db)):
+    """`look` asks the model's server where the model runs. Without it nothing is asked."""
+    if look:
+        check.look_again(conn)
     return check.status(conn)
 
 
@@ -47,16 +50,24 @@ def stop_check(conn: sqlite3.Connection = Depends(get_db)):
     return check.status(conn)
 
 
+class Shown(BaseModel):
+    """The model that was on the screen."""
+
+    host: str
+    model: str
+
+
 class Settings(BaseModel):
     hide_amounts: bool | None = None
     save: bool | None = None
-    agree: bool | None = None
+    agree: Shown | None = None
     only_answers: bool | None = None
 
 
 @router.put("/settings")
 def put_settings(body: Settings, conn: sqlite3.Connection = Depends(get_db)):
-    check.change_settings(conn, hide=body.hide_amounts, keep=body.save, agree=bool(body.agree),
+    check.change_settings(conn, hide=body.hide_amounts, keep=body.save,
+                          agree=(body.agree.host, body.agree.model) if body.agree else None,
                           only_answers=body.only_answers)
     return check.status(conn)
 

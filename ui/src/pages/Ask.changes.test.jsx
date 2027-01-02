@@ -275,6 +275,33 @@ describe('what the review found no test for', () => {
     window.removeEventListener(UNDONE_EVENT, told)
   })
 
+  it.each([['found out by the server', false], ['known before', true]])(
+    'goes on by itself from an approved change once the model is agreed to, %s', async (_, known) => {
+      const server = chatServer()
+      await app()
+      await asked(server)
+      later()
+      const needed = { ...READY, consent_needed: true }
+      if (known) server.status = needed
+      else {
+        // Only the refusal tells it.
+        let refusal = { status: 409, detail: 'Agree to send your questions to api.openai.com first.' }
+        Object.defineProperty(server, 'refuse', {
+          get() { if (refusal) server.status = needed; return refusal }, set(to) { refusal = to },
+        })
+      }
+      if (known) await act(async () => { window.dispatchEvent(new Event('focus')); await new Promise(r => setTimeout(r, 0)) })
+      // Folded above the card that asks.
+      if (known) await userEvent.click(await screen.findByRole('button', { name: 'Review' }))
+      later()
+      await userEvent.click(await approveButton())
+      const before = known ? 1 : 2
+      await userEvent.click(await screen.findByRole('button', { name: 'Agree and continue' }))
+      await waitFor(() => expect(posts(server)).toHaveLength(before + 1))
+      expect(posts(server).at(-1)).toEqual({ after: 'ch1', mode: 'ask' })
+      expect(screen.queryByText(/Agree to send/)).toBeNull()
+    })
+
   it('tries again with the approval when going on never reached the server', async () => {
     const server = chatServer()
     await app()

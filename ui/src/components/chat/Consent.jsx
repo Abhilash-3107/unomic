@@ -8,13 +8,15 @@ import { modelName } from '../../lib/modelName.js'
 // Before the first question to a model somewhere else: which model it is, whether amounts are
 // hidden from it, and a yes. It takes the place of the message box.
 export default function Consent({ threadKey, waiting, onNotNow }) {
-  const { status, saveStatus, agree, setWaiting, notNow } = useChat()
+  const { status, refreshStatus, saveStatus, agree, setWaiting, notNow } = useChat()
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const titleId = useId()
   const switchId = useId()
   const questionId = useId()
   const question = useRef(null)
+  // The model may have come back to this computer since the server last asked.
+  useEffect(() => { refreshStatus({ look: true }) }, [refreshStatus])
   // It took the place of the box the question was typed in.
   useEffect(() => {
     if (document.activeElement === document.body) question.current?.focus({ preventScroll: true })
@@ -63,7 +65,7 @@ export default function Consent({ threadKey, waiting, onNotNow }) {
       </div>
       <div className="mt-4 flex flex-wrap justify-end gap-2">
         <Button variant="ghost" onClick={() => { notNow(threadKey); onNotNow() }}>Not now</Button>
-        <Button variant="primary" loading={busy} onClick={() => save(agree)}>Agree and continue</Button>
+        <Button variant="primary" loading={busy} onClick={() => save(() => agree({ host: status.host, model: status.model }))}>Agree and continue</Button>
       </div>
     </Card>
   )

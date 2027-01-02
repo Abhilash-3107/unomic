@@ -28,6 +28,12 @@ def snapshot(conn: sqlite3.Connection) -> list[str]:
     return list(conn.iterdump())
 
 
+def agree(client, **more):
+    """Agree to the model the app names now, as the card on the screen does."""
+    shown = client.get("/api/chat/status").json()
+    return client.put("/api/chat/settings", json={"agree": {"host": shown["host"], "model": shown["model"]}, **more})
+
+
 def call(name: str, arguments=None, id: str = "c1") -> ToolCall:
     return ToolCall(id=id, name=name, arguments={} if arguments is None else arguments)
 

@@ -853,7 +853,7 @@ describe('the first time with a hosted model', () => {
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Hide amounts from this cloud hosted model' })).not.toBeChecked())
     await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }))
     expect(await box()).toHaveFocus()
-    expect(server.sent('PUT /chat/settings').map(c => c.body)).toEqual([{ hide_amounts: false }, { agree: true }])
+    expect(server.sent('PUT /chat/settings').map(c => c.body)).toEqual([{ hide_amounts: false }, { agree: { host: READY.host, model: READY.model } }])
   })
 
   it('leaves the chat on Not now', async () => {
@@ -891,6 +891,66 @@ describe('the first time with a hosted model', () => {
     await waitFor(() => expect(server.turns).toHaveLength(1))
     expect(posts(server).at(-1)).toEqual({ text: 'zzq', mode: 'ask' })
     expect(within(log()).getAllByText('zzq')).toHaveLength(1)
+  })
+
+  const OTHER = { ...NEW, model: 'another-model', host: 'other.example.com' }
+  const HERE = { ...READY, hosted: false, host: null, model: 'mistral:7b', hide_amounts: false }
+  const withQuestion = async server => {
+    app('/month')
+    await userEvent.click(await screen.findByRole('button', { name: 'Ask Solon' }))
+    await fromSearch('zzq')
+    await screen.findByRole('textbox', { name: 'Your question' })
+    return server
+  }
+
+  it('agrees to the model on the screen, and asks again where another tab has changed it', async () => {
+    const server = await withQuestion(chatServer({ status: NEW }))
+    server.status = { ...OTHER }
+    await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }))
+    expect(await screen.findByText(/Solon will use another-model/)).toBeInTheDocument()
+    expect(server.sent('PUT /chat/settings').at(-1).body).toEqual({ agree: { host: NEW.host, model: NEW.model } })
+    expect(screen.getByRole('textbox', { name: 'Your question' })).toHaveValue('zzq')
+    expect(posts(server)).toEqual([])
+    await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }))
+    await waitFor(() => expect(posts(server)).toEqual([{ text: 'zzq', mode: 'ask' }]))
+  })
+
+  it('sends nothing to a model that needs no agreement but is not the one agreed to', async () => {
+    const server = await withQuestion(chatServer({ status: NEW }))
+    server.status = { ...OTHER, consent_needed: false }
+    await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }))
+    expect(await box()).toHaveValue('zzq')
+    expect(posts(server)).toEqual([])
+  })
+
+  it('puts the waiting question in the box where a model on this computer is chosen instead', async () => {
+    const server = await withQuestion(chatServer({ status: NEW }))
+    server.status = { ...HERE }
+    await act(async () => { window.dispatchEvent(new Event('focus')); await new Promise(r => setTimeout(r, 0)) })
+    expect(await box()).toHaveValue('zzq')
+    expect(posts(server)).toEqual([])
+  })
+
+  it('has the server look again where the model runs as the card opens', async () => {
+    const server = chatServer({ status: NEW })
+    app()
+    await screen.findByRole('region', { name: 'Before your first question' })
+    await waitFor(() => expect(server.sent('GET /chat/status?look=true')).toHaveLength(1))
+  })
+
+  it('asks a kept question again by itself once agreed to, without the old refusal', async () => {
+    const message = (id, role, text, stopped = null) => ({ id, role, text, created_at: '', figures: [], steps: [], blocks: [], stopped })
+    const server = chatServer({ stored: { c1: { id: 'c1', title: 'Food', mode: 'ask', messages: [
+      message('u1', 'user', 'First?'), message('a1', 'assistant', 'Half', 'You stopped this answer.')] } } })
+    app('/ask/c1')
+    await screen.findByText('First?')
+    server.status = { ...NEW }
+    server.refuse = { status: 409, detail: 'Agree to send your questions to api.openai.com first.' }
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Agree and continue' }))
+    await waitFor(() => expect(posts(server)).toHaveLength(2))
+    expect(posts(server)[1]).toEqual({ retry: true, mode: 'ask' })
+    expect(screen.queryByText(/Agree to send/)).toBeNull()
   })
 
   it('drops the waiting question on Not now, and puts its words back in the box', async () => {
@@ -1225,6 +1285,8 @@ describe('while Solon cannot answer', () => {
     expect(where()).toBe('/ask')
     expect(screen.queryByRole('textbox')).toBeNull()
     expect(screen.queryByRole('list', { name: 'Examples' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'What would you like to know?' })).toBeNull()
+    expect(screen.getByText(/^Solon is your AI assistant/)).toBeInTheDocument()
     const add = screen.getByRole('link', { name: 'Add a model' })
     expect(add).toHaveFocus()
     await userEvent.keyboard('{Enter}')
@@ -1239,7 +1301,7 @@ describe('while Solon cannot answer', () => {
     expect(screen.getByRole('button', { name: 'Copy answer' })).toBeInTheDocument()
   })
 
-  it('says it beside a question asked as the model was taken away, which can be asked again after', async () => {
+  it('gives back the words of a question asked as the model was taken away, and says so once', async () => {
     const server = chatServer()
     app('/month')
     await userEvent.click(await screen.findByRole('button', { name: 'Ask Solon' }))
@@ -1250,12 +1312,13 @@ describe('while Solon cannot answer', () => {
     await ask('Hi')
     const panel = screen.getByRole('complementary', { name: 'Ask Solon' })
     expect(await within(panel).findByRole('link', { name: 'Add a model' })).toBeInTheDocument()
-    expect(within(log()).getByText('Hi')).toBeInTheDocument()
+    expect(within(panel).getAllByText(NO_MODEL.reason)).toHaveLength(1)
+    expect(within(log()).queryByText('Hi')).toBeNull()
     expect(within(panel).queryByRole('button', { name: 'Try again' })).toBeNull()
     server.status = { ...READY }
     await refocus()
-    await userEvent.click(within(panel).getByRole('button', { name: 'Try again' }))
-    await waitFor(() => expect(server.turns).toHaveLength(1))
+    expect(await box()).toHaveValue('Hi')
+    expect(server.turns).toHaveLength(0)
   })
 
   it('shows how far the check of the built-in model is, and gives the keyboard and the words back', async () => {
@@ -1271,6 +1334,33 @@ describe('while Solon cannot answer', () => {
     await refocus()
     expect(await box()).toHaveFocus()
     expect(await box()).toHaveValue('half a question')
+  })
+
+  it.each([
+    ['no model is connected', NO_MODEL, { role: 'link', name: 'Add a model' }],
+    ['another model is to be agreed to', { ...READY, consent_needed: true }, { role: 'button', name: 'Not now' }],
+  ])('keeps a Stop for the answer being written once %s', async (_, status, next) => {
+    const server = chatServer()
+    app()
+    await ask('Hi')
+    await server.turns[0].send('text', { delta: 'One ' })
+    server.status = { ...status }
+    await refocus()
+    await screen.findByRole(next.role, { name: next.name })
+    await userEvent.click(screen.getByRole('button', { name: 'Stop answering' }))
+    expect(server.turns[0].signal.aborted).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Stop answering' })).toBeNull()
+    expect(document.activeElement.closest('[data-cannot-answer], [data-consent]')).not.toBeNull()
+  })
+
+  it('closes the panel where the page beside it is the one to add a model on', async () => {
+    chatServer({ status: NO_MODEL })
+    app('/settings/categorising')
+    await fromSearch('')
+    const panel = await screen.findByRole('complementary', { name: 'Ask Solon' })
+    await userEvent.click(await within(panel).findByRole('link', { name: 'Add a model' }))
+    expect(screen.queryByRole('complementary')).toBeNull()
+    expect(screen.getByText('Model settings')).toBeInTheDocument()
   })
 
   it('stops that check at a press', async () => {

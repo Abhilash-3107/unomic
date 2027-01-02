@@ -9,7 +9,7 @@ import time
 import httpx
 import pytest
 from assistant_helpers import serve
-from chat_helpers import FakeServer, delta, sse
+from chat_helpers import FakeServer, agree, delta, sse
 from fastapi.testclient import TestClient
 
 from finance_copilot.chat import check, store, tools, turn
@@ -52,7 +52,7 @@ def client(model):
 def hosted(model, client, monkeypatch):
     monkeypatch.setattr(settings, "llm_model", "m-cloud")  # a name that says it runs elsewhere
     passed()
-    assert client.put("/api/chat/settings", json={"agree": True}).status_code == 200
+    assert agree(client).status_code == 200
     return model
 
 
@@ -156,10 +156,34 @@ def test_consent_is_asked_once_for_each_host(model, client, monkeypatch):
     conversation = new(client)
     refused = client.post(f"/api/chat/conversations/{conversation}/messages", json={"text": "hi"})
     assert refused.status_code == 409 and "api.example.com" in refused.json()["detail"]
-    agreed = client.put("/api/chat/settings", json={"agree": True, "hide_amounts": False}).json()
+    agreed = agree(client, hide_amounts=False).json()
     assert not agreed["consent_needed"] and not agreed["hide_amounts"]
     monkeypatch.setattr(settings, "llm_base_url", "https://other.example.com/v1")
     assert client.get("/api/chat/status").json()["consent_needed"]
+
+
+def test_what_was_agreed_to_is_what_was_on_the_screen(model, client, monkeypatch):
+    """The model is changed in another window while the card of the first one is open."""
+    monkeypatch.setattr(settings, "llm_base_url", "https://api.example.com/v1")
+    shown = client.get("/api/chat/status").json()
+    seen = {"host": shown["host"], "model": shown["model"]}
+
+    def agreeing():
+        answer = client.put("/api/chat/settings", json={"agree": seen})
+        assert answer.status_code == 200
+        return answer.json()
+
+    monkeypatch.setattr(settings, "llm_base_url", "https://other.example.com/v1")
+    fresh = agreeing()
+    assert (fresh["host"], fresh["consent_needed"]) == ("other.example.com", True)
+    monkeypatch.setattr(settings, "llm_base_url", "https://api.example.com/v1")
+    monkeypatch.setattr(settings, "llm_model", "another")
+    fresh = agreeing()
+    assert (fresh["model"], fresh["consent_needed"]) == ("another", True)
+    monkeypatch.setattr(settings, "llm_model", "m")
+    assert not agreeing()["consent_needed"]
+    # A yes that does not say to what is no yes.
+    assert client.put("/api/chat/settings", json={"agree": True}).status_code == 422
 
 
 def test_no_question_is_taken_without_a_model(model, client, monkeypatch):
@@ -458,7 +482,7 @@ def test_a_conversation_begun_here_and_continued_elsewhere_sends_no_amount(model
     ask(client, conversation)
     monkeypatch.setattr(settings, "llm_model", "m-cloud")
     passed()
-    client.put("/api/chat/settings", json={"agree": True})
+    agree(client)
     model.responses.append(answer("As before."))
     ask(client, conversation, "And now?")
     sent = json.dumps(model.requests[-1][1]["messages"])

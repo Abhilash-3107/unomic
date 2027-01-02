@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
-from chat_helpers import delta, ndjson, sse
+from chat_helpers import agree, delta, ndjson, sse
 from test_chat_routes import answer, ask, client, model, new, passed  # noqa: F401
 
 from finance_copilot import local_llm
@@ -105,7 +105,7 @@ def agreed(client, fake, monkeypatch, hidden: bool):  # noqa: F811
         monkeypatch.setattr(settings, "ollama_model", "q-cloud")
     passed(hosted_model=hidden)
     if hidden:
-        assert client.put("/api/chat/settings", json={"agree": True}).status_code == 200
+        assert agree(client).status_code == 200
 
 
 def tool_results(conversation_id: str) -> list[str]:

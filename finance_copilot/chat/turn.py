@@ -46,6 +46,7 @@ _STORE_WAIT_S = 10.0
 STOPPED = {
     "stopped": "This answer was stopped before it was finished.",
     "replaced": "Your data was restored or deleted while this was being answered. Ask again.",
+    "model_changed": "The model was changed, so this answer was stopped.",
     "out_of_time": "This took too long, so it was stopped.",
     "too_many_steps": "I could not finish this answer.",
     "bad_tool_calls": "I could not finish this answer.",
@@ -77,6 +78,7 @@ checking_locally: Callable[[], bool] = _never
 
 _lock = threading.Lock()
 _running: dict[str, Turn] = {}  # by conversation id
+_ended: dict[tuple[str, str], float] = {}  # when the last turn ended, by where it was asked
 
 
 def _claim(turn: Turn) -> None:
@@ -104,18 +106,30 @@ def answering_locally() -> bool:
         return any(t.provider.provider == "local" for t in _running.values())
 
 
+def _asked_at(provider: ChatProvider) -> tuple[str, str]:
+    return provider.provider, getattr(provider, "_url", "")
+
+
+def asked_since(provider: ChatProvider, since: float) -> bool:
+    """Whether a question was with the same server as `provider` at any time after `since`."""
+    there = _asked_at(provider)
+    with _lock:
+        return _ended.get(there, 0) > since or any(_asked_at(t.provider) == there for t in _running.values())
+
+
 def _release(turn: Turn) -> None:
     with _lock:
         if _running.get(turn.conversation_id) is turn:
             del _running[turn.conversation_id]
+            _ended[_asked_at(turn.provider)] = time.monotonic()
 
 
-def stop(conversation_id: str | None = None) -> None:
+def stop(conversation_id: str | None = None, reason: str = "stopped") -> None:
     """Stop the turn of one conversation, or with no id every turn."""
     with _lock:
         found = [t for key, t in _running.items() if conversation_id in (None, key)]
     for turn in found:
-        turn.cancel.set()
+        turn.cancel.set(reason)
 
 
 class Mode:

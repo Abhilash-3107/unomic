@@ -7,7 +7,7 @@ import re
 import time
 
 import pytest
-from chat_helpers import ScriptedProvider, asks, call, delta, ndjson, sse
+from chat_helpers import ScriptedProvider, agree, asks, call, delta, ndjson, sse
 from test_chat_changes import decide, moves, payments, the_change, told
 from test_chat_routes import (  # noqa: F401
     MARCH,
@@ -94,7 +94,7 @@ def test_developer_mode_does_not_change_one_character_of_what_is_sent(model, cli
 def test_nor_to_a_hosted_model(model, client, monkeypatch):  # noqa: F811
     monkeypatch.setattr(settings, "llm_model", "m-cloud")
     passed()
-    assert client.put("/api/chat/settings", json={"agree": True}).status_code == 200
+    assert agree(client).status_code == 200
     off, on = _requests(model, client, False), _requests(model, client, True)
     assert len(off) == 3 and off == on and "AMOUNT_1" in off[1]
 
@@ -194,7 +194,7 @@ def test_a_hosted_models_trace_holds_what_left_this_computer(model, client, monk
     monkeypatch.setattr(settings, "llm_model", "m-cloud")
     monkeypatch.setattr(settings, "llm_api_key", KEY)
     passed()
-    assert client.put("/api/chat/settings", json={"agree": True}).status_code == 200
+    assert agree(client).status_code == 200
     dev(client)
     conversation = new(client)
     caplog.set_level(logging.DEBUG)
@@ -390,7 +390,7 @@ def test_what_was_sent_is_what_went_over_the_wire(model, client, monkeypatch, pa
         monkeypatch.setattr(settings, "llm_model", "m-cloud")
         passed()
         hide = path == "hosted hidden"
-        assert client.put("/api/chat/settings", json={"agree": True, "hide_amounts": hide}).status_code == 200
+        assert agree(client, hide_amounts=hide).status_code == 200
         model.responses += [searches(), replies("You spent <much>.")]
     elif path.startswith("ollama"):
         for key, value in (("llm_provider", "ollama"), ("ollama_url", model.url), ("ollama_model", "q")):
@@ -563,7 +563,7 @@ def test_what_is_recorded_is_what_was_trimmed_to_the_window(client, scripted):  
 def test_hidden_is_what_this_turn_hid_not_where_the_model_is(model, client, monkeypatch):  # noqa: F811
     monkeypatch.setattr(settings, "llm_model", "m-cloud")
     passed()
-    assert client.put("/api/chat/settings", json={"agree": True, "hide_amounts": False}).status_code == 200
+    assert agree(client, hide_amounts=False).status_code == 200
     dev(client)
     model.responses.append(replies("Hi."))
     assert ask(client, new(client))[-1][1]["message"]["trace"]["hidden"] is False

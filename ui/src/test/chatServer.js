@@ -82,10 +82,12 @@ export function chatServer({ status = READY, conversations = [], stored = {}, ch
       found.can_undo = body.approve
       return json({ id: found.id, status: found.status })
     }
-    if (path === '/chat/status') return json(server.status)
+    if (path.split('?')[0] === '/chat/status') return json(server.status)
     if (path === '/chat/settings') {
       const { agree, ...rest } = body
-      server.status = { ...server.status, ...rest, ...(agree ? { consent_needed: false } : {}) }
+      // Agreed to only while it is still the model that was on the screen.
+      const same = agree && agree.host === server.status.host && agree.model === server.status.model
+      server.status = { ...server.status, ...rest, ...(same ? { consent_needed: false } : {}) }
       return json(server.status)
     }
     if (path === '/chat/check') {

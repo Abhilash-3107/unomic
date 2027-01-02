@@ -70,11 +70,12 @@ function Examples({ onPick, wide, mode }) {
 const HERO = 'text-[1.5625rem] font-medium tracking-[-0.015em] text-ink @min-[35rem]:text-[1.875rem]'
 
 // Before the first question. The name alone does not say that an AI answers, so this does.
-function Welcome({ className }) {
+// Nothing is asked for (`asks`) where no model could answer.
+function Welcome({ className, asks }) {
   return (
     <div className={className}>
-      <h2 className={HERO}>What would you like to know?</h2>
-      <p className="mt-2 text-balance text-base text-muted">Solon is your AI assistant for getting your personal finances in order.</p>
+      {asks && <h2 className={cx(HERO, 'mb-2')}>What would you like to know?</h2>}
+      <p className="text-balance text-base text-muted">Solon is your AI assistant for getting your personal finances in order.</p>
     </div>
   )
 }
@@ -82,7 +83,7 @@ function Welcome({ className }) {
 // One conversation with its message box: the body of the full screen and of the side panel
 // (`panel`). `focusRequest` puts the keyboard in the box each time it changes.
 export default function Conversation({ threadKey, panel = false, focusRequest, onNotNow }) {
-  const { status, canAnswer, threads, send, retry, goOn, open, reload, setOnScreen } = useChat()
+  const { status, canAnswer, threads, send, retry, goOn, stop, open, reload, setOnScreen } = useChat()
   const thread = threads.get(threadKey)
   const drawn = Boolean(thread?.loaded && !thread.loadError)
   useEffect(() => {
@@ -104,6 +105,8 @@ export default function Conversation({ threadKey, panel = false, focusRequest, o
       send={send}
       retry={retry}
       goOn={goOn}
+      stop={stop}
+      noModel={status?.state === 'no_model'}
       refresh={reload}
       reload={() => open(threadKey)}
     />
@@ -111,9 +114,10 @@ export default function Conversation({ threadKey, panel = false, focusRequest, o
 }
 
 function Open({
-  thread, threadKey, panel, focusRequest, onNotNow, consent, canAnswer, warning, send, retry, goOn, refresh, reload,
+  thread, threadKey, panel, focusRequest, onNotNow, consent, canAnswer, noModel, warning, send, retry, goOn, stop, refresh, reload,
 }) {
   const box = useRef(null)
+  const standIn = useRef(null)
   const warningId = useId()
   const scroll = useRef(null)
   const atEnd = useRef(true)
@@ -231,6 +235,12 @@ function Open({
     if (!window.matchMedia?.('(pointer: coarse)').matches) box.current?.focus()
   }
 
+  // The button goes, so the keyboard goes to the card under it.
+  function stopHere() {
+    stop(threadKey)
+    standIn.current.querySelector('[data-cannot-answer], [data-consent]')?.querySelector('a, button')?.focus()
+  }
+
   // The button goes, so the keyboard goes to the box.
   const again = useCallback(() => {
     retry(threadKey)
@@ -242,10 +252,19 @@ function Open({
 
   const gutter = panel ? 'px-4' : 'px-3 sm:px-6'
   const column = panel ? 'w-full' : 'mx-auto w-full max-w-[45rem]'
+  const boxless = consent || !canAnswer
   let composer
-  if (!canAnswer) composer = <CannotAnswer takesFocus={Boolean(focusRequest)} />
-  else if (consent) composer = <Consent threadKey={threadKey} waiting={thread.waiting} onNotNow={onNotNow} />
-  else {
+  if (boxless) {
+    composer = (
+      <div ref={standIn}>
+        {/* The box has gone with its Stop, and the answer goes on. */}
+        {writing && <div className="mb-3 flex justify-end"><Button size="sm" onClick={stopHere}>Stop answering</Button></div>}
+        {canAnswer
+          ? <Consent threadKey={threadKey} waiting={thread.waiting} onNotNow={onNotNow} />
+          : <CannotAnswer takesFocus={Boolean(focusRequest)} />}
+      </div>
+    )
+  } else {
     composer = (
       <>
         <Composer ref={box} threadKey={threadKey} thread={thread} describedBy={warning ? warningId : undefined} />
@@ -253,7 +272,6 @@ function Open({
       </>
     )
   }
-  const boxless = consent || !canAnswer
 
   let body
   if (thread.loadError) {
@@ -271,7 +289,7 @@ function Open({
       <div className={cx('flex min-h-0 flex-1 flex-col overflow-y-auto pb-6', gutter)}>
         {/* In a narrow window the box stays at the foot, with the examples above it. */}
         <div className={cx('mb-auto mt-auto flex shrink-0 flex-col text-center @max-[35rem]:min-h-full', column)}>
-          <Welcome className="mb-6 @max-[35rem]:mb-auto @max-[35rem]:mt-auto @max-[35rem]:py-6" />
+          <Welcome asks={!noModel} className="mb-6 @max-[35rem]:mb-auto @max-[35rem]:mt-auto @max-[35rem]:py-6" />
           <div className="@max-[35rem]:order-2">{composer}</div>
           {!boxless && <div className="mt-4 @max-[35rem]:mb-3 @max-[35rem]:mt-0"><Examples wide mode={mode} onPick={text => send(text, threadKey)} /></div>}
         </div>
@@ -290,7 +308,7 @@ function Open({
           <div className={cx('flex flex-col gap-6', column, !started && !consent && 'min-h-full')}>
             {!started && !consent && (
               <>
-                <Welcome className="mb-auto mt-auto text-center" />
+                <Welcome asks={!noModel} className="mb-auto mt-auto text-center" />
                 {canAnswer && <Examples mode={mode} onPick={text => send(text, threadKey)} />}
               </>
             )}

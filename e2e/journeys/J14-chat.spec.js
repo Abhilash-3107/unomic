@@ -238,7 +238,7 @@ test.describe('J14 Ask Solon', () => {
     // Somewhere else, such as another window: this one has not heard of it.
     await app.api.put('/config/llm', { llm_provider: 'none' })
     await say(page, 'two')
-    await expect(page.getByText(NO_MODEL, { exact: true }).first()).toBeVisible()
+    await expect(page.getByText(NO_MODEL, { exact: true })).toHaveCount(1)
     await expect(box(page)).toHaveCount(0)
     await expect(log(page).getByText('Hello to one')).toBeVisible()
     await expect(page.getByRole('link', { name: 'Add a model' })).toBeInViewport({ ratio: 1 })
@@ -246,9 +246,48 @@ test.describe('J14 Ask Solon', () => {
 
     await app.api.put('/config/llm', { llm_provider: 'ollama' })
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-    await expect(box(page)).toBeVisible()
-    await log(page).getByRole('button', { name: 'Try again' }).last().click()
+    await expect(box(page)).toHaveValue('two')
+    await page.getByRole('button', { name: 'Send' }).click()
     await expect(log(page).getByText('Hello to two')).toBeVisible()
+  })
+
+  test('a model taken away while it answers is stopped there and then', async ({ page, app }) => {
+    await app.loadDemo()
+    const never = held()
+    app.stub.chat.script = () => ({ text: 'The beginning of an answer', chunk: 4, delay: 20, end: never.gate })
+    await newChat(page)
+    await say(page, 'one')
+    await expect(log(page).getByText('The beginning of an answer')).toBeVisible()
+    await app.api.put('/config/llm', { llm_provider: 'none' })
+    await expect(log(page).getByText('The model was changed, so this answer was stopped.')).toBeVisible()
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(page.getByText(NO_MODEL, { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: /^Stop/ })).toHaveCount(0)
+    never.release()
+  })
+
+  test('a yes holds for the model on the screen, and not for one connected meanwhile', async ({ page, app, tolerate }) => {
+    tolerate(/\/messages$/, 409)
+    app.stub.chat.hosted = true
+    await app.loadDemo()
+    await newChat(page)
+    await say(page, 'one')
+    const consent = page.getByRole('region', { name: 'Before your first question' })
+    await expect(consent.getByRole('textbox')).toHaveValue('one')
+
+    // In another window. Nothing is ever sent to this address.
+    await app.api.put('/config/llm', { llm_provider: 'openai', llm_base_url: 'https://other.example.com/v1', llm_model: 'another-model' })
+    await consent.getByRole('button', { name: 'Agree and continue' }).click()
+    await expect(consent).toContainText('Solon will use another-model')
+    await expect(consent.getByRole('textbox')).toHaveValue('one')
+    expect((await app.api.get('/chat/status')).consent_needed).toBe(true)
+
+    // And back to one on this computer, which needs no yes: the words are in the box.
+    app.stub.chat.hosted = false
+    await app.api.put('/config/llm', { llm_provider: 'ollama' })
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(box(page)).toHaveValue('one')
+    expect(app.stub.chatRequests()).toEqual([])
   })
 
   test('a figure in an answer is the ledger\'s, and one the ledger does not hold is marked', async ({ page, app }) => {
